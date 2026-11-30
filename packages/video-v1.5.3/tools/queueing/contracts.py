@@ -107,8 +107,11 @@ def is_reusable_analysis_row(row: object) -> bool:
                        and row.get("action_complete") is False
                        and row.get("status") == "pending_analysis"
                        and row.get("evidence_tags") == [])
+    observation = (row.get("material_protocol") == "material-observations-v1"
+                   and row.get("visual_observation_complete") is True
+                   and row.get("status") == "ready_for_matching")
     if not (str(row.get("description") or "").strip()
-            and row.get("visual_tags") and (row.get("evidence_tags") or empty_rejection)):
+            and row.get("visual_tags") and (observation or row.get("evidence_tags") or empty_rejection)):
         return False
     try:
         return float(row.get("analysis_confidence") or 0) > 0

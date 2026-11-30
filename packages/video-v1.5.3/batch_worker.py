@@ -1756,7 +1756,8 @@ def process_task(task: dict, *, retry_partial: bool = False,
             "bgm": _meeting_bgm_spec(task.get("bgm"), base_dir=PIPE_ROOT),
             "bgm_state_dir": str(WORK / "bgm-selection"),
             "batch_id": str(task.get("batch_id") or task.get("batch_identity")
-                             or task.get("worker_batch_identity") or task.get("task_id") or rid),
+                             or task.get("worker_batch_identity") or os.environ.get("JY_EDIT_BATCH_ID")
+                             or task.get("task_id") or rid),
             # 音色/BGM 已由飞书表格给定（运营已选定），等于运营侧确认，必须显式
             # 声明 —— 否则引擎会进 audio_selection_gate，要求可播放的试听候选，
             # 批量环境下会直接 BGM_PREVIEW_UNAVAILABLE。与 R3 可跑通稿口径一致。

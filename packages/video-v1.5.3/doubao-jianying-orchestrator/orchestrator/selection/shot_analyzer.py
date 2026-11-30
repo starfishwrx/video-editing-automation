@@ -745,6 +745,9 @@ def analyze_manifest(manifest: dict[str, Any], base_dir: Path, report_dir: Path,
 
 def build_analysis_prompt(manifest: dict[str, Any], shots: list[dict[str, Any]]) -> str:
     rows = "\n".join(f"- {s['shot_id']}: {s['frame_path']} ({s['video']} {s['source_start']}-{s['source_end']}s)" for s in shots)
+    from ..vision import material_catalog
+    if material_catalog.enabled(manifest):
+        return material_catalog.INSTRUCTIONS + "\n" + rows
     return ("请只分析本次商品任务的临时镜头候选，不读取历史素材库。\n"
             "对每个抽帧文件输出一句客观画面描述、visual_tags、可证明的卖点 evidence_tags、"
             "action_complete、head_waste、tail_waste。没有看到的卖点不要填写。\n"

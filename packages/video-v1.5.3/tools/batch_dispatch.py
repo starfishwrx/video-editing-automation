@@ -264,6 +264,7 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
     if not sources:
         raise ValueError("MATERIAL_PREP_NO_SOURCES")
     manifest = dict(task.get("manifest") or {})
+    manifest.update(task_runtime_overrides(task))
     manifest.update(material_sources=sources, full_script=str(task.get("script") or "").strip(),
                     draft_name=str(task.get("title") or task.get("record_id") or "").strip(),
                     **task_product_fields(task))
@@ -299,6 +300,10 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
 def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     env = dict(env, JY_FIRST_PASS_COHORT=str(task.get("_dispatch_first_pass_cohort") or ""),
                JY_FIRST_PASS_RECORD=task["record_id"])
+    if task.get("_dispatch_history_root"):
+        env["JY_EDIT_HISTORY_ROOT"] = task["_dispatch_history_root"]
+    if task.get("_dispatch_edit_batch"):
+        env["JY_EDIT_BATCH_ID"] = task["_dispatch_edit_batch"]
     task = {key: value for key, value in task.items() if not key.startswith("_dispatch_")}
     task_dir = work / task["record_id"]
     task_dir.mkdir(parents=True, exist_ok=True)
@@ -364,6 +369,10 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
              dry_run: bool = False, resume_stage: str | None = None,
              on_task_start: Callable | None = None) -> list[dict]:
     from tools import first_pass
+    batch = first_pass.queue_identity(tasks)
+    tasks = [{**task, "_dispatch_edit_batch": task.get("_dispatch_edit_batch") or batch,
+              "_dispatch_history_root": task.get("_dispatch_history_root") or str(work.resolve())}
+             for task in tasks]
     routes = {}
     for task in tasks:
         destination = first_pass.revision_work_root(task, work)

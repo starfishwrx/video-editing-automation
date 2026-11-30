@@ -38,6 +38,7 @@ from ..runtime.json_extract import extract_json, is_blank
 from ..runtime.proc_slots import env_float, env_int
 from ..runtime.vision_config import transport as _vision_transport
 from ..runtime import runtime_policy
+from . import material_catalog
 
 
 def _number(value: Any, default: float = 0.0) -> float:
@@ -61,7 +62,7 @@ _DEMO_PHASES = ("prep", "perform", "result", "static")
 VISION_ANALYSIS_VERSION = "product-visual-v3"
 _VISION_CACHE_FIELDS = (
     "description", "visual_description", "visual_tags", "evidence_tags",
-    "action_complete", "head_waste", "tail_waste", "analysis_confidence",
+    "material_protocol", "action_complete", "head_waste", "tail_waste", "analysis_confidence",
     "analysis_source", "status", "analysis_error", "action", "object",
     "result", "role", "evidence_strength", "action_phase", "setup_id",
     "has_subject", "readable_claims", "packaging_claims", "pointed_claims",
@@ -533,6 +534,8 @@ _SHEET_BOUNDARY_RULE = ("每个 shot_id 只能依据映射给它的编号格子�
 
 
 def _analysis_rules(manifest: dict[str, Any]) -> list[str]:
+    if material_catalog.enabled(manifest):
+        return []
     try:
         from .. import rulepack
         rules = list(rulepack.prompt_rules(manifest, "analysis"))
@@ -542,6 +545,8 @@ def _analysis_rules(manifest: dict[str, Any]) -> list[str]:
 
 
 def _keyed_rules(manifest: dict[str, Any]) -> list[str]:
+    if material_catalog.enabled(manifest):
+        return [material_catalog.PROTOCOL]
     try:
         from .. import rulepack
         return rulepack.keyed_analysis_rules(manifest)
@@ -550,6 +555,8 @@ def _keyed_rules(manifest: dict[str, Any]) -> list[str]:
 
 
 def _rule_checks(manifest: dict[str, Any]) -> dict[str, list[str]]:
+    if material_catalog.enabled(manifest):
+        return {}
     try:
         from .. import rulepack
         pairs = rulepack.analysis_rechecks(manifest)
@@ -786,8 +793,8 @@ def _ocr_protocol():
 
 
 def _needs_text_backfill(row: dict[str, Any]) -> bool:
-    return (_text_pass_enabled() and row.get("action_complete") is True
-            and (row.get("text_pass") not in ("hires", "not_applicable")
+    return (_text_pass_enabled() and (row.get("action_complete") is True or material_catalog.enabled(row))
+            and (row.get("text_pass") not in ("hires", "not_applicable", "unconfirmed")
                  or (row.get("text_pass") == "hires" and row.get("ocr_protocol")
                      and row["ocr_protocol"] != _ocr_protocol())
                  or (row.get("text_pass") == "hires" and not row.get("ocr_protocol")
@@ -795,6 +802,9 @@ def _needs_text_backfill(row: dict[str, Any]) -> bool:
 
 
 def _reusable_visual_observation(row: dict[str, Any]) -> bool:
+    if material_catalog.enabled(row):
+        return (row.get("status") == "ready_for_matching" and row.get("visual_observation_complete") is True
+                and bool(row.get("description")) and bool(row.get("visual_tags")))
     if row.get("status") == "ready_for_matching" and row.get("action_complete") is True:
         return True
     # An explicit unusable observation is still a completed model call. Reuse
@@ -870,6 +880,9 @@ def _retain_exclusion(shot, warning, cached, key):
 
 
 def _apply_cached_visual(row: dict[str, Any], cached: dict[str, Any], key: str) -> None:
+    if material_catalog.enabled(cached):
+        for field in _VISION_CACHE_FIELDS:
+            row.pop(field, None)
     for field in _VISION_CACHE_FIELDS:
         if field in cached:
             row[field] = cached[field]
@@ -879,6 +892,8 @@ def _apply_cached_visual(row: dict[str, Any], cached: dict[str, Any], key: str) 
 
 def _annotate_shot_labels(manifest: dict[str, Any], shots: list[dict[str, Any]]) -> None:
     """品类规则把可见卖点补进标签（不读文件夹名）；缓存命中和新分析都走这里。"""
+    if material_catalog.enabled(manifest):
+        return
     try:
         from .. import rulepack
         rules = rulepack.for_manifest(manifest)
@@ -1512,6 +1527,10 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
     stale = 0
     rechecked = 0
     recheck_reused = 0
+    neutral = material_catalog.enabled(manifest)
+    if neutral:
+        analysis["material_protocol"] = material_catalog.PROTOCOL
+    make_prompt = material_catalog.prompt if neutral else _vision_prompt
     checks = _rule_checks(manifest)
     every_rule = _analysis_rules(manifest)
     for shot in shots:
@@ -1601,7 +1620,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                              "action_complete_source": "model",
                              "analysis_error": "action_complete=false：模型判定该镜头动作未完成，"
                                                "定位到的动作段没有看得见的结果，未进入匹配池"})
-            else:
+            elif not neutral:
                 try:
                     from .. import rulepack as _rp
                     _rp.annotate_shot_labels(shot, _rp.for_manifest(manifest))
@@ -1795,9 +1814,13 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                         "pointed_agreed": [], "text_pass": "failed"})
             text_errors.append({"type": "VISION_TEXT_PASS_FAILED", "shot_id": shot_id,
                                 "message": str(text)[-1000:]})
+            if neutral:
+                row["text_pass"] = "unconfirmed"
+                row["status"] = "ready_for_matching"
             _remember(shot_id)
             _flush_cache()
-            exclude_format_failure({shot_id}, "text", text)
+            if not neutral:
+                exclude_format_failure({shot_id}, "text", text)
             return
         row["text_agreed"] = agreed_text(
             [_as_list(p.get("readable_claims")) for p in payloads])
@@ -1873,7 +1896,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
 
         def _batch_validator(batch: list[dict[str, Any]]):
             return material_response.object_validator(material_response.validate_shots,
-                expected={str(item["shot_id"]) for item in batch})
+                expected={str(item["shot_id"]) for item in batch}, observations_only=neutral)
 
         def _call_batch(job):
             batch_index, batch, sheet, response_file = job
@@ -1882,7 +1905,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             validate = _batch_validator(batch)
             result = _run_vision_with_retry(
                 sheet,
-                _vision_prompt(batch, batch_index, len(batches), analysis_rules),
+                make_prompt(batch, batch_index, len(batches), analysis_rules),
                 response_file,
                 timeout=timeout,
                 validator=validate,
@@ -1900,7 +1923,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 parameters=parameters, prepare=lambda target: _write_sheet(tiles, target,
                     ffmpeg=ffmpeg, **parameters))
             return batch_index, (batch_index, batch, sheet,
-                _call_path(_vision_prompt(batch, batch_index, len(batches), analysis_rules), sheet, "vision")
+                _call_path(make_prompt(batch, batch_index, len(batches), analysis_rules), sheet, "vision")
                 if sheet is not None else None)
 
         jobs = list(enumerate(batches, 1))
@@ -1932,7 +1955,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 # selling point. Preserve that observation as unusable instead
                 # of repeatedly treating the absence of evidence as an error.
                 empty_rejection = raw.get("action_complete") is False and raw.get("evidence_tags") == []
-                if not description or not visual_tags or (not evidence_tags and not empty_rejection) or confidence <= 0:
+                if not description or not visual_tags or (not neutral and not evidence_tags and not empty_rejection) or confidence <= 0:
                     row["status"] = "pending_analysis"
                     row["analysis_error"] = UNAUDITABLE_ERROR
                     flagged.append(shot_id)
@@ -1940,6 +1963,9 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 row.pop("excluded_from_pool", None)
                 row.pop("exclusion_reason", None)
                 row.pop("exclusion_cache_key", None)
+                if neutral:
+                    for field in _VISION_CACHE_FIELDS:
+                        row.pop(field, None)
                 row.update({
                     "description": description,
                     "visual_description": description,
@@ -1958,11 +1984,10 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     # 未覆盖而放行。
                     **_demo_action_fields(raw),
                 })
-                try:
-                    from .. import rulepack as _rp
-                    _rp.annotate_shot_labels(row, _rp.for_manifest(manifest))
-                except Exception:
-                    pass
+                if neutral:
+                    row.update(material_protocol=material_catalog.PROTOCOL, status="ready_for_matching")
+                else:
+                    _annotate_shot_labels(manifest, [row])
                 frames = shot_frames.get(shot_id) or _shot_frames(row)
                 row["vision_frames"] = []
                 for f in frames:
@@ -1993,7 +2018,12 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                                 "action_complete_source": "evidence_interval"})
                 else:
                     row["action_complete_source"] = "model"
-                if not action_complete:
+                if neutral:
+                    for field in ("action_complete", "action_complete_source", "head_waste", "tail_waste",
+                                  "role", "evidence_strength", "evidence_intervals", "evidence_tags"):
+                        row.pop(field, None)
+                    row.pop("analysis_error", None)
+                elif not action_complete:
                     # 视觉结果本身已通过校验（description/tags/confidence 齐全），
                     # 这里只是动作状态不达标。必须显式写明原因，否则会被下面的
                     # setdefault 盖上 "no validated vision result" —— 那行字会让人
@@ -2007,7 +2037,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 if not wanted and (row.get("pointing_to_text") or row.get("readable_claims")
                                    or row.get("role") in ("product_display", "CTA")):
                     wanted = [frame] if frame else []
-                if wanted and action_complete and _text_pass_enabled():
+                if wanted and (neutral or action_complete) and _text_pass_enabled():
                     text_requests[shot_id] = wanted[:2]
                     _hold_text(row, wanted[:2])
                 else:
@@ -2080,7 +2110,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     entry["attempts"].append({"attempt": attempt, "result": "sheet_failed"})
                     entry["outcome"] = "call_failed"
                     break
-                prompt = (_vision_prompt(group, 1, 1, analysis_rules)
+                prompt = (make_prompt(group, 1, 1, analysis_rules)
                           + f"\n单独复核（第 {attempt} 次）：本图只有 shot_id={shot_id} 这一个镜头的 "
                             f"#1-#{len(group)} 格，编号格子都是该镜头的真实素材帧。逐格核对后按上面的字段完整作答，"
                             "visual_tags 与 confidence 必须依据实际看见的画面填写。\n")

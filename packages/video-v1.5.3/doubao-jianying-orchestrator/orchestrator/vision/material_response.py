@@ -10,7 +10,7 @@ def object_validator(check, **bindings):
     return validator
 
 
-def validate_shots(data, expected):
+def validate_shots(data, expected, *, observations_only=False):
     rows = data.get("shots") if isinstance(data, dict) else data
     if not isinstance(rows, list) or len(rows) != len(expected):
         raise ResponseShapeError(f"shots 必须是数组，按原图的镜头编号返回 {len(expected)} 条记录。")
@@ -24,7 +24,7 @@ def validate_shots(data, expected):
         seen.add(sid)
         if not isinstance(row.get("description"), str) or not row["description"].strip():
             raise ResponseShapeError(f"shots 第 {index} 项缺少非空字符串 description。")
-        if type(row.get("action_complete")) is not bool:
+        if not observations_only and type(row.get("action_complete")) is not bool:
             raise ResponseShapeError(f"shots 第 {index} 项的 action_complete 必须为 true 或 false。")
     return True
 

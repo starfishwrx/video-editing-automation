@@ -307,6 +307,8 @@ def record(manifest: dict[str, Any], segments: Iterable[dict[str, Any]], *,
     data = locked_json_update(Path(raw), mutate, default={})
     out = {"recorded": len(keys), "path": raw}
     if not reserved:
+        from . import edit_history
+        edit_history.record(manifest, cuts, segments)
         out["overlap"] = overlap_for(data, draft)
         _record_presentations(manifest, segments, task, draft)
     return out

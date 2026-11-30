@@ -30,3 +30,6 @@
 首看定位、按口播核对动作结果及同源重切见 [ADR 0002](0002-ai-selection.md)。
 
 - [0014 跨批次保存素材观察](0014-material-evidence.md)记录 SQLite 结构版本和 HTTP 槽位归还后的证据登记。
+
+
+- [0015 素材观察与任务选镜分开](0015-material-catalog-editing.md)

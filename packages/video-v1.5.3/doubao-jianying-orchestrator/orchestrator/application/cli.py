@@ -359,11 +359,16 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
     if isinstance(prior, dict):
         from ..selection import ai_editor
         ai_editor.snapshot_previous_analysis(prior, report_dir)
+    from ..vision import material_catalog
+    frozen_legacy = (manifest.get("recovery_stage") == "semantic_match" and isinstance(analysis, dict)
+                     and not material_catalog.enabled(analysis)
+                     and not any(material_catalog.enabled(r) for r in analysis.get("shots") or [] if isinstance(r, dict)))
+    observation_input = manifest if frozen_legacy else material_catalog.inputs(manifest)
     env = environment_report(refresh=True)
     if analysis is None:
         from ..vision import material_cache
         return material_cache.analyze_product(
-            manifest, input_path.parent, report_dir, ffmpeg=env.get("ffmpeg"),
+            observation_input, input_path.parent, report_dir, ffmpeg=env.get("ffmpeg"),
             ffprobe=env.get("ffprobe"), vision=bool(manifest.get("vision_analysis", True)))
     from ..vision import material_cache
     try:
@@ -376,7 +381,7 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
     if not bool(manifest.get("vision_analysis", True)):
         return analysis
     from ..vision import vision_analyzer
-    return vision_analyzer.enrich_with_vision(manifest, analysis, report_dir,
+    return vision_analyzer.enrich_with_vision(observation_input, analysis, report_dir,
                                               ffmpeg=env.get("ffmpeg"))
 
 
@@ -1233,15 +1238,16 @@ def cmd_analyze_shots(args) -> int:
     manifest = _read(input_path)
     report_dir = Path(args.report_dir).expanduser().resolve()
     env = environment_report()
-    from ..vision import material_cache
+    from ..vision import material_cache, material_catalog
     result = material_cache.analyze_product(
-        manifest, input_path.parent, report_dir,
+        material_catalog.inputs(manifest), input_path.parent, report_dir,
         ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"),
         threshold=args.threshold, min_shot_s=args.min_shot_s, vision=not args.no_vision)
-    result.update({"status": "SHOT_ANALYSIS_READY",
+    ready = bool(result.get("ok")) and bool(result.get("shots"))
+    result.update({"status": "SHOT_ANALYSIS_READY" if ready else "SHOT_ANALYSIS_PENDING",
                    "candidate_file": str(report_dir / "shot_candidates.json"),
                    "prompt_file": str(report_dir / "shot_analysis_prompt.md")})
-    return _emit(result, 0 if result.get("shots") else 1)
+    return _emit(result, 0 if ready else 1)
 
 
 def _certify_rule_experiments(mode, manifest, analysis, matched, report_dir, narration_timing):

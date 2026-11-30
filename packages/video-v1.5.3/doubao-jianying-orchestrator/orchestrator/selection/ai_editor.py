@@ -311,9 +311,16 @@ def _prior_use_by_shot(manifest, shots):
 def _inventory(manifest: dict, shots: list[dict], directory: Path) -> list[dict]:
     from . import shot_notes
     rows = timing_contract.split_sentences(manifest)
+    from . import edit_history
+    openings = []
+    from ..vision import material_catalog
+    neutral = any(material_catalog.enabled(shot) for shot in shots)
+    used_windows = edit_history.candidate_history(manifest, shots, openings=openings) if neutral else {}
     catalog = [{"shot_id": s["shot_id"], "description": s.get("visual_description") or s.get("description"),
                 "action": s.get("action"), "object": s.get("object"), "result": s.get("result"),
-                "action_segments": (s.get("action_segments") or [])[:6],
+                "action_segments": s.get("action_segments") or [],
+                "source_range_s": [s["source_start"], s["source_end"]],
+                **({"used_windows": used_windows[s["shot_id"]]} if s["shot_id"] in used_windows else {}),
                 "duration_us": round((float(s["source_end"]) - float(s["source_start"])) * 1e6)} for s in shots]
     from . import evidence_recall
     stored = evidence_recall.catalog(manifest, shots)
@@ -331,7 +338,7 @@ def _inventory(manifest: dict, shots: list[dict], directory: Path) -> list[dict]
                        "approved_visual": {k: v for k, v in (sentence_visuals.approved(
                            manifest, i, timing_contract.sentence_text(s)) or {}).items() if k in {"mode", "show"}}}
                       for i, s in sentence_rows],
-        "catalog": catalog}, ensure_ascii=False) + """
+        "previous_opening_observations": openings[-32:], "catalog": catalog}, ensure_ascii=False) + """
 输出JSON对象 {"sentences":[{"index":1,"kind":"selling_point|product_intro|hook",
 "selling_points":[{"id":"p1","text":"本句具体卖点"}],"candidate_ids":["最相关shot_id", "其余候选"],"scene_ids":[],
 "experiment_role":"absorption|rewet|followup|bridge|breathability|fluorescence|sku_change|promotion|other|uncertain"}],
@@ -339,6 +346,7 @@ def _inventory(manifest: dict, shots: list[dict], directory: Path) -> list[dict]
 纯招呼或承接语可额外给 hook_neighbor="next"（引出后句）或 "previous"（承上句）。有独立痛点、数字、功能动作、商品切换或画面备注时省略。
 每句恰好一行，不改变原文。selling_point列出本句全部具体卖点，其他kind的selling_points为空。
 结合前后句识别使用感受和功能结果。比如弹力腰围之后的“不勒”、护围之后的“翻身也安心”仍在讲具体卖点，优先召回对应结构、动作或结果。纯惊叹或招呼才用一般展示。
+used_windows列出同产品实际用过的原片区间（微秒）、交付或同批初稿数量及已知开场次数。先比较同类实拍：开场可以多次拆包，优先考虑其他贴切的实拍或不同的有效动作区间；独特合适的片段仍可复用。
 展示池在同等相关时优先覆盖陈列、拆包、取出、展开、局部展示等不同信息。比较实际展示的特征和用途，换桌面或换机位本身不足以判断重复。
 纸品scene_ids必须给出本句语义适用的semantic_contracts场景id，不适用时为空；不能只因某候选有擦拭就把包装抽数句判为清洁。
 每句candidate_ids只返回最相关的前8个，display_pool_ids也只返回前8个，避免响应被整库ID挤满。
@@ -378,7 +386,7 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
     if not isinstance(found, list) or len(found) != len(rows):
         raise ValueError("AI_EDITOR_SENTENCE_COVERAGE")
     by_index, priorities = {}, {}
-    history = _prior_use_by_shot(manifest, shots)
+    history = ({str(s["shot_id"]): (0, 0) for s in shots} if neutral else _prior_use_by_shot(manifest, shots))
     known = {str(s["shot_id"]) for s in shots}
 
     def resolve_ids(ids: list[str]) -> tuple[list[str], list[str], dict[str, str]]:
@@ -1981,7 +1989,11 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
     shots = {str(s["shot_id"]): s for s in analysis.get("shots", [])}
     rejected = qc_rejected_shots(manifest)
     inventory = []
-    history = _prior_use_by_shot(manifest, shots.values())
+    from . import edit_history
+    from ..vision import material_catalog
+    neutral = material_catalog.enabled(analysis)
+    used_windows = edit_history.candidate_history(manifest, shots.values()) if neutral else {}
+    history = {} if neutral else _prior_use_by_shot(manifest, shots.values())
     source_ids = {path: f"source{i}" for i, path in enumerate(dict.fromkeys(
         shot["video"] for shot in shots.values()), 1)}
     for sentence in plan["sentences"]:
@@ -2005,7 +2017,9 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
                 action = window_action(shot, solution.source_start_us / 1e6, solution.source_end_us / 1e6)
                 if action:
                     candidate["window_action_hint"] = action
-            source_count, scene_count = history[candidate["shot_id"]]
+            source_count, scene_count = history.get(candidate["shot_id"], (0, 0))
+            if candidate["shot_id"] in used_windows:
+                candidate["used_windows"] = used_windows[candidate["shot_id"]]
             candidate.update(prior_source_tasks=source_count, prior_scene_tasks=scene_count)
             candidate["technical_option"] = {**solution.to_dict(),
                 "playback_policy_version": contract.playback.VERSION,
@@ -2062,7 +2076,7 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
         def editorial_rank(candidate):
             seed = (contract.digest([task, sentence["index"], shots[candidate["shot_id"]]["video"]])
                     if task else "")
-            return (quality_rank(candidate), seed)
+            return (not candidate["technical_option"].get("ok"), seed) if neutral else (quality_rank(candidate), seed)
         candidates.sort(key=editorial_rank)
         for rank, candidate in enumerate(candidates, 1):
             candidate["editorial_order"] = rank
@@ -4374,6 +4388,25 @@ def _place_hook_neighbors(manifest, analysis, plan, directory, timing):
                 protected.update((index, neighbor))
 
 
+def _requested_displays(requested, searchable):
+    focused = {}
+    for item in requested[:ROUND_SIZE]:
+        if not isinstance(item, dict) or not isinstance(item.get("shot_id"), str):
+            continue
+        sid = item["shot_id"]
+        if sid not in searchable or sid in focused:
+            continue
+        shot = searchable[sid]
+        if "start_us" not in item and "end_us" not in item:
+            focused[sid] = shot
+            continue
+        lo, hi = item.get("start_us"), item.get("end_us")
+        if (type(lo) is int and type(hi) is int
+                and round(shot["source_start"] * 1e6) <= lo < hi <= round(shot["source_end"] * 1e6)):
+            focused[sid] = {**shot, "source_start": lo / 1e6, "source_end": hi / 1e6}
+    return focused
+
+
 def _edit_plan(manifest: dict, analysis: dict, plan: dict, directory: Path,
                narration_timing: dict | None = None) -> None:
     """Compile current editing instructions from frozen, pixel-reviewed candidates."""
@@ -4393,7 +4426,7 @@ def _edit_plan(manifest: dict, analysis: dict, plan: dict, directory: Path,
 候选若带usability，仅表示所选实际窗口内主体的可见性与清晰时长；质量接近时优先主体清楚、呈现充分者。主体清晰不等于证明卖点；未返回该字段表示未知。
 technical_option是按本句完整配音求出的实际可行窗口；分配多镜后程序会重新求解，不可用单镜无解淘汰组合。
 匹配质量相近时优先within_preferred_speed=true；普通完整放置短窗保留最高2倍许可，2到3倍仅限已复看的纯过程。卫品吸水组选用完整三阶段联合复核路径，可按需加速。technical_option无解时必须换完整短窗口或如实报告冲突。
-同品其他任务使用过该文件和镜头的任务数分别为prior_source_tasks和prior_scene_tasks。实际卖点、动作阶段、可读性和时长相当时，优先较少使用的文件、镜头及动作；同等条件按editorial_order选择，唯一贴切证据保留。
+同品其他任务使用过该文件和镜头的任务数分别为prior_source_tasks和prior_scene_tasks。实际卖点、动作阶段、可读性和时长相当时，优先较少使用的文件、镜头及动作；editorial_order供参考。比较used_windows中的实际起止微秒与拟选区间。连续几条都可用拆包开场，主动比较不同的实拍；保留原文和句序，开头没有卖点句时用画面吸引注意。
 根据source_identity、源区间及可见动作描述减少近重复。presentation_observation约束有效变化入点、首次到位及辨认出点，优先采用有完整变化和落点的可行候选；不能把稳定后段替代动作。无阶段事实时才用中后段偏好。
 普通展示按本句传达的信息判断重复：多次举起同一包装、没有新增信息时，优先其他同样贴切的画面。同动作展示不同特征或用途可以保留。
 吸水实验必须在同一场景完成同一次演示，允许换机位或跨文件。依次展示倒液、下渗、压纸、揭纸和结果；布景或台面不一致不能拼，无法确认同场也不能用于这组。动作去重不能打散实验。
@@ -4404,7 +4437,8 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
     if source_limit is not None:
         instructions += f"\n本任务每个源素材最多使用{source_limit}次；经验证的连续实验组按一次计算，不得以稀缺复用理由突破此上限。"
     from . import usage_ledger
-    history = usage_ledger.recent_presentations(manifest)
+    from ..vision import material_catalog
+    history = [] if material_catalog.enabled(analysis) else usage_ledger.recent_presentations(manifest)
     history_hint = ("\n同品类其他稿已经使用的实际展示如下。同一卖点或钩子有同等合格候选时，"
                     "换动作或机位。这些描述只供避免重复，不能当作本稿证据。\n"
                     + json.dumps(history, ensure_ascii=False)) if history else ""
@@ -4412,16 +4446,49 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
         return (contract.policy_prompt(manifest) + "\n你是整稿剪辑师。以下候选均已经实际看图。先保留卖点稀缺候选，再给介绍和钩子分配展示池。\n"
                 + json.dumps(current_inventory, ensure_ascii=False) + instructions + history_hint)
 
+    neutral = material_catalog.enabled(analysis)
     focus = None
     duplicate_expanded: set[int] = set()
     repair_instruction = ""
     for attempt in range(3):
         current_inventory = _build_edit_inventory(manifest, analysis, plan, narration_timing)
         prompt = make_prompt(current_inventory) + repair_instruction
+        searchable = {}
+        if neutral and attempt == 0 and any(s["kind"] != "selling_point" for s in plan["sentences"]):
+            eligible_ids = set().union(*(s["candidate_ids"] for s in plan["sentences"]))
+            searchable = {sid: shot for sid, shot in shots.items() if sid in eligible_ids}
+            catalog = {sid: [s["source_start"], s["source_end"], s.get("description") or "描述未知"]
+                       for sid, s in searchable.items()}
+            prompt += ("\n如果需要比较其他展示实拍或核对某段细节，先返回 "
+                       '{"review_display_windows":[{"shot_id":"...","start_us":1000000,"end_us":2000000}]}。'
+                       "每轮最多8个镜头，每个镜头可指定一个原片微秒区间，也可只给 shot_id。"
+                       "下面目录依次列原片起止秒和描述，必须实际复看才能选用。\n"
+                       + json.dumps(catalog, ensure_ascii=False))
         if attempt == 0 and plan.pop("_resume_rows", False):
             response = {"rows": plan["rows"]}
         else:
             response = _call(prompt, directory / f"edit_{attempt}.json")
+        requested = response.get("review_display_windows")
+        if searchable and isinstance(requested, list) and requested:
+            focused = _requested_displays(requested, searchable)
+            if focused:
+                shared = {"index": 0, "kind": "product_intro", "text": "同商品通用产品展示池",
+                          "selling_points": [], "candidate_ids": list(focused)}
+                extra_dir = directory / "requested_displays"
+                extra_dir.mkdir(exist_ok=True)
+                reviews, _ = _review_pool(manifest, shared, focused, extra_dir, narration_timing or {},
+                                          exhaustive=True)
+                combined = {r["shot_id"]: r for r in plan["display_reviews"]}
+                for review in reviews:
+                    if review["verdict"] == "matched" or review["shot_id"] not in combined:
+                        combined[review["shot_id"]] = review
+                plan["display_reviews"] = list(combined.values())
+                coverage = plan["coverage"]["display_pool"]
+                coverage.update(checked=len(combined), exhausted=len(combined) == coverage.get("total"))
+                plan["requested_display_windows"] = {sid: [s["source_start"], s["source_end"]]
+                                                     for sid, s in focused.items()}
+                _save(directory / "plan.json", plan)
+                continue
         if focus is not None:
             revised = [r for r in response.get("rows", []) if isinstance(r, dict) and r.get("index") == focus]
             if len(revised) != 1:
@@ -4456,12 +4523,14 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
             sentence_continuity.clear_conflicting_presentations(manifest, plan)
             _prefer_presentation_groups(manifest, analysis, plan, directory, narration_timing)
             _repair_reviewed_rows(manifest, analysis, plan, directory, narration_timing, duplicate_expanded)
-            _mix_repeated_displays(manifest, analysis, plan, narration_timing, current_inventory)
+            if not neutral:
+                _mix_repeated_displays(manifest, analysis, plan, narration_timing, current_inventory)
             _place_hook_neighbors(manifest, analysis, plan, directory, narration_timing)
-            _vary_repeated_actions(manifest, analysis, plan, narration_timing, current_inventory,directory=directory)
-            _vary_shared_comfort(manifest, analysis, plan, narration_timing, current_inventory)
-            from . import camera_variety
-            camera_variety.refine(manifest, analysis, plan, narration_timing, current_inventory, directory)
+            if not neutral:
+                _vary_repeated_actions(manifest, analysis, plan, narration_timing, current_inventory, directory=directory)
+                _vary_shared_comfort(manifest, analysis, plan, narration_timing, current_inventory)
+                from . import camera_variety
+                camera_variety.refine(manifest, analysis, plan, narration_timing, current_inventory, directory)
             plan["ok"] = True
             plan["phase"] = "selection_complete"
             return
@@ -4655,11 +4724,17 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                   "playback_policy_version": contract.playback.VERSION,
                   "reviews": {}, "display_reviews": [], "coverage": {}, "issues": []}
     try:
-        from ..vision.vision_analyzer import needs_vision
+        from ..vision import material_catalog
+        from ..vision.vision_analyzer import logged_pool_exclusions, needs_vision
+        unknown = logged_pool_exclusions(analysis) if material_catalog.enabled(analysis) else set()
         shots = [s for s in analysis.get("shots", []) if isinstance(s, dict)
-                 and not s.get("excluded_from_pool") and not needs_vision(s)]
+                 and ((not s.get("excluded_from_pool") and not needs_vision(s))
+                      or (s.get("shot_id") in unknown and s.get("frame_exists") is not False))]
         if not shots or len({s["shot_id"] for s in shots}) != len(shots):
             raise ValueError("AI_EDITOR_NO_UNIQUE_CANDIDATES")
+        shots = [{**s, "description": "观察未取得，可按时间回看原片", "visual_description": None,
+                  "action": None, "result": None, "object": None, "action_segments": []}
+                 if s["shot_id"] in unknown else s for s in shots]
         by_id = {str(s["shot_id"]): s for s in shots}
         editor_model = _editor_model()
         plan["identity"] = {"model": editor_model,
