@@ -34,4 +34,4 @@
 
 - [0015 素材观察与任务选镜分开](0015-material-catalog-editing.md)
 
-- [0016 入库时核对动作时间，剪辑时只读素材表](0016-window-catalog.md)
+- [0016 入库时核对动作时间，按口播时长查表选镜并核对邻镜证据](0016-window-catalog.md)

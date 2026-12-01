@@ -1145,7 +1145,7 @@ def narration_timing(items: Any, *, ffprobe: Optional[Callable[[str], Any]] = No
 def load_narration_timing(path: Any) -> dict[str, Any]:
     """读回真值表；缺失/损坏返回空表（引擎按段落自带字段降级，不炸）。"""
     try:
-        data = json.loads(open(str(path), "r", encoding="utf-8-sig").read())
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except Exception:  # noqa: BLE001
         return {}
     if not isinstance(data, dict):

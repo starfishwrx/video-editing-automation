@@ -117,3 +117,5 @@
 运行 `analyze-shots --input material.json --report-dir catalog`。输入包含同产品素材路径与产品身份，观察模型只接收源画面。目录里的 `material_catalog.json` 含全部镜头和可引用的动作时间，`shot_candidates.json` 保留切镜和初识记录。
 
 在 `match-shots --input job.json --analysis catalog/material_catalog.json --report-dir edit` 中用原文和配音句长查表。普通 build 的 manifest 也可设置 `material_catalog_file`。若时间表已有充分依据，选镜可在原片离线时完成；实际落稿需要对应原片。未知动作、缺失标称或时长不足会返回句号、原词及原因。模型参考同产品已交付及同批已剪稿的实际区间，自主选择开头。[ADR 0016](../adr/0016-window-catalog.md)
+
+独立运行时，可以在 manifest 的 `narration_timing_file` 指定逐句时长表，路径相对 manifest 或使用绝对路径。每行原文须与待剪句子相符。模型可以用邻句接续介绍或展示动作，引用的事实必须出现在最后选中的邻镜窗口内。试剪明细与正式匹配状态分别记录，以便逐句查看剪法和缺口。

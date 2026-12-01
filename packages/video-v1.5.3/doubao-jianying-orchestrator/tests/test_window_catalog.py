@@ -52,6 +52,10 @@ class WindowCatalogTest(unittest.TestCase):
         def respond(prompt, path):
             if path.name == "script.json":
                 return {"lines": [{"index": 1, "kind": "selling_point", "claims": ["抬起包装"]}]}
+            if path.name.startswith("placed-review-"):
+                payload = json.loads(prompt.rsplit("\n", 1)[-1])
+                return {"checks": [{"id": target["id"], "unseen": [], "supported": True,
+                                    "why": "事实完整可见"} for target in payload["targets"]]}
             return decision
         with mock.patch.object(ai_editor, "_review_media", side_effect=AssertionError), \
                 mock.patch.object(ai_editor, "_call", side_effect=respond) as model:
@@ -149,3 +153,59 @@ class WindowCatalogTest(unittest.TestCase):
                 "JY_VISION_TEXT_API_KEY": "unit-fixture"}, clear=True):
             self.assertEqual(vision_config.missing_required({"material_catalog_file": "catalog.json"}), [])
             self.assertIn("ARK_API_KEY (or JY_VOLC_API_KEY)", vision_config.missing_required({}))
+
+    def test_match_command_uses_frozen_timing_for_the_same_script(self):
+        from types import SimpleNamespace
+        table = self.ingest()
+        job = self.root / "job.json"
+        timing = self.root / "voice.json"
+        job.write_text(json.dumps({**self.manifest, "narration_timing_file": timing.name}), encoding="utf-8")
+        args = SimpleNamespace(input=job, report_dir=self.root / "edit", analysis=self.root / "one"/window_catalog.FILENAME)
+        with mock.patch.object(catalog_editor, "match", return_value={"ok": False}) as match, \
+                mock.patch.object(cli, "_emit", side_effect=lambda value, code: code):
+            row = {"text": "抬起包装", "audio_duration_us": 953200, "timing_certainty": "audio"}
+            timing.write_text(json.dumps({"rows": [row]}), encoding="utf-8")
+            cli.cmd_match_shots(args)
+            self.assertEqual(match.call_args.args[1]["catalog_id"], table["catalog_id"])
+            self.assertEqual(match.call_args.kwargs["timing"]["rows"], [row])
+            timing.write_text(json.dumps({"rows": [{**row, "text": "换过文案"}]}), encoding="utf-8")
+            self.assertEqual(cli.cmd_match_shots(args), 1)
+            match.assert_called_once()
+
+    def test_placement_options_change_with_the_narration_without_shortening_the_action(self):
+        from orchestrator.selection import catalog_planning
+        shot = {"shot_id": "drawer", "source_start": 0.0, "source_end": 6.0, "facts": [
+            {"start_us": 1500000, "last_frame_us": 1500000, "end_us": 1500001},
+            {"start_us": 2000000, "last_frame_us": 3200000, "end_us": 3200001},
+        ]}
+        lines = [{"index": 1, "audio_us": 500000}, {"index": 2, "audio_us": 1800000}]
+        options = catalog_planning.options(lines, {"shots": [shot]}, {"fps": 30, "tail_pad_s": 0})
+        self.assertIn(["drawer/1"], [o["facts"] for o in options[1]])
+        self.assertFalse(any("drawer/2" in o["facts"] for o in options[1]))
+        full = next(o["full_window_us"] for o in options[2] if o["facts"] == ["drawer/2"])
+        self.assertLessEqual(full["start"], 2000000)
+        self.assertGreaterEqual(full["end"], 3233333)
+
+    def test_review_reads_placed_neighbor_and_rejects_an_invented_point(self):
+        from orchestrator.selection import catalog_review
+        rows = []
+        for index, text in enumerate(("打开抽屉", "卡扣合上"), 1):
+            segment = {"shot_id": str(index), "source_start": 1, "source_end": 2,
+                       "ai_selection": {"selling_points": [{"id": "p1", "text": text}],
+                                        "supported_point_ids": ["p1"], "catalog_reference": {
+                                            "facts": [{"id": f"{index}/1", "action": text}]}}}
+            rows.append({"index": index, "text": text, "status": "selected", "segment": segment,
+                         "audio_duration_us": 1000000})
+        rows[1]["segment"]["ai_selection"]["context_evidence"] = [{"index": 1, "fact_ids": ["1/1"]}]
+        with mock.patch.object(ai_editor, "_call", return_value={"checks": [
+                {"id": "1/invented", "supported": True, "unseen": [], "why": "未知"},
+                {"id": "2/p1", "supported": True, "unseen": [], "why": "先展示抽屉，再看卡扣闭合"}]}) as call:
+            result = catalog_review.evaluate(rows, self.root)
+        self.assertEqual(result[1]["supports"], [])
+        self.assertEqual(result[2]["supports"], ["卡扣合上"])
+        payload = json.loads(call.call_args.args[0].splitlines()[-1])
+        self.assertEqual(payload["placed"][1]["context_evidence"][0]["fact_ids"], ["1/1"])
+        self.assertEqual(payload["placed"][0]["cuts"][0]["facts"][0]["action"], "打开抽屉")
+        with mock.patch.object(ai_editor, "_call", return_value={"checks": [
+                {"id": "2/p1", "supported": True, "unseen": ["闭合后的状态"], "why": "只看见手靠近卡扣"}]}):
+            self.assertEqual(catalog_review.evaluate(rows, self.root)[2]["supports"], [])

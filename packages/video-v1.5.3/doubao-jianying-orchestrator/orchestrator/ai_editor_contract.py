@@ -18,6 +18,7 @@ PLAN_SCHEMA = "chatcut-ai-selection-v1"
 RECEIPT_SCHEMA = "chatcut-ai-selection-evidence-v1"
 POLICY_VERSION = "selling-points-first-reference-quality-v5"
 POINT_COVERAGE_POLICY = "at_least_one_specific_point"
+SOURCE_WINDOW_TOLERANCE_US = 40_000
 KINDS = {"selling_point", "product_intro", "hook"}
 BASES = {"editorial_fit", "visible_result", "readable_label", "product_display"}
 if __package__:
@@ -314,9 +315,9 @@ def sequence_conflict_details(segments: list[dict], *, source_reuse_limit: int |
                                 and bool(receipt.get("scarce_reuse_reason"))
                                 and not (sensitive and was_sensitive and index <= previous + 1))
                 detail = (source, previous_part, part_index, a, b, start, end)
-                if min(end, b) - max(start, a) > 40000 and not scarce_reuse:
+                if min(end, b) - max(start, a) > SOURCE_WINDOW_TOLERANCE_US and not scarce_reuse:
                     errors.append((f"AI_EDITOR_REPEATED_SOURCE_WINDOW:{previous}:{index}", *detail))
-                if sensitive and was_sensitive and index <= previous + 1 and start < a - 40000:
+                if sensitive and was_sensitive and index <= previous + 1 and start < a - SOURCE_WINDOW_TOLERANCE_US:
                     errors.append((f"AI_EDITOR_EXPERIMENT_TIME_REVERSED:{previous}:{index}", *detail))
             used.setdefault(source, []).append((index, part_index, start, end, sensitive))
     return errors + source_reuse_conflict_details(segments, source_reuse_limit)
@@ -389,6 +390,203 @@ def catalog_cut_matches(part, candidate, catalog_id):
             and ref.get("source_sha256") == candidate["source_sha256"]
             and bool(ref.get("facts")) and all(isinstance(f, dict) and facts.get(f.get("id"))
                 == {k: v for k, v in f.items() if k != "id"} for f in ref["facts"]))
+
+
+def _preview_illustration_projection(segment, manifest):
+    """Validate the display receipt without turning its missing claims into proof."""
+    if not isinstance(segment, dict) or not isinstance(manifest, dict):
+        return None
+    receipt = segment.get("ai_selection")
+    if not isinstance(receipt, dict):
+        return None
+    mode = str(manifest.get("delivery_mode") or "").strip().lower()
+    points = segment.get("selling_points")
+    if (mode not in {"preview", "preview_only", "预览"} or segment.get("preview_only") is not True
+            or segment.get("visual_role") != "illustration" or receipt.get("judgment") != "illustration"
+            or receipt.get("sentence_kind") != "selling_point" or segment.get("sentence_kind") != "selling_point"
+            or not isinstance(points, list) or not points or segment.get("uncovered_selling_points") != points
+            or receipt.get("selling_points") != points or receipt.get("supported_point_ids")):
+        return None
+    projection = copy.deepcopy(segment)
+    parts = projection.get("span_parts") if projection.get("multi_shot") else [projection]
+    if not isinstance(parts, list) or not parts:
+        return None
+    for part in parts:
+        part_receipt = part.get("ai_selection") if isinstance(part, dict) else None
+        if (not isinstance(part_receipt, dict) or part_receipt.get("judgment") != "illustration"
+                or part_receipt.get("sentence_kind") != "selling_point"
+                or part_receipt.get("supported_point_ids") or part.get("visual_role") != "illustration"):
+            return None
+        part_receipt.update(judgment="matched", sentence_kind="product_intro", selling_points=[], supported_point_ids=[])
+    projection.update(sentence_kind="product_intro", selling_points=[], uncovered_selling_points=[])
+    projection["ai_selection"].update(judgment="matched", sentence_kind="product_intro",
+                                       selling_points=[], supported_point_ids=[])
+    return projection
+
+
+def validate_preview_illustration_receipt(segment: dict, *, index: int | None = None,
+                                           verify_source: bool = False, manifest: dict | None = None) -> dict:
+    """Check an explicitly preview-only illustration without approving its claims.
+
+    Catalog membership must still be checked with ``catalog_cut_matches``; this
+    validates the receipt and, when requested, the source identity and hash.
+    """
+    projection = _preview_illustration_projection(segment, manifest)
+    if projection is None:
+        return {"ok": False, "reasons": ["PREVIEW_ILLUSTRATION_INVALID"]}
+    return validate_segment_receipt(projection, index=index, verify_source=verify_source, manifest=manifest)
+
+
+def has_context_evidence(segments: list[dict]) -> bool:
+    """Identify new context-bearing receipts without changing legacy receipts."""
+    return isinstance(segments, list) and any(
+        isinstance(row, dict) and isinstance(row.get("ai_selection"), dict)
+        and ("context_evidence" in row["ai_selection"]
+             or row["ai_selection"].get("support_type") == "context")
+        for row in segments)
+
+
+def validate_context_evidence(segments: list[dict], table: dict, *, manifest: dict | None = None,
+                              placed_cuts: dict | None = None) -> dict:
+    """Bind optional adjacent-sentence references to the cuts actually selected.
+
+    A context reference is not new pixel evidence: it can only name facts that
+    a neighboring sentence already selected in this catalog and retained in a
+    physical cut. Explicit sentence indices avoid treating a missing sentence
+    as if it were adjacent. Historical selections without this field are left
+    unchanged.
+    """
+    if not isinstance(segments, list):
+        return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_SEGMENTS_INVALID"]}
+    owners = []
+    for row in segments:
+        selection = row.get("ai_selection") if isinstance(row, dict) else None
+        if not isinstance(selection, dict):
+            continue
+        if (selection.get("support_type") == "context"
+                and ("context_evidence" not in selection or selection["context_evidence"] == [])):
+            return {"ok": False, "reasons": [f"CONTEXT_EVIDENCE_REQUIRED:{row.get('index')}"]}
+        if "context_evidence" in selection:
+            owners.append((row, selection["context_evidence"]))
+    if not owners:
+        return {"ok": True, "reasons": []}
+
+    try:
+        from .vision import window_catalog
+        window_catalog.validate(table)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_CATALOG_INVALID"]}
+    catalog_id = table["catalog_id"]
+    if (manifest is not None and not isinstance(manifest, dict)) or not isinstance(table.get("product", {}), dict):
+        return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_SCOPE_MISMATCH"]}
+    if manifest is not None and (
+            ("catalog_id" in manifest and manifest["catalog_id"] != catalog_id)
+            or any(manifest.get(k) and manifest[k] != table.get("product", {}).get(k)
+                   for k in ("product", "sku", "product_id", "product_key"))):
+        return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_SCOPE_MISMATCH"]}
+
+    by_index = {}
+    previous = 0
+    for row in segments:
+        if not isinstance(row, dict) or type(row.get("index")) is not int or row["index"] <= previous:
+            return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_INDEX_INVALID"]}
+        previous = row["index"]
+        by_index[previous] = row
+    candidates = {row["shot_id"]: row for row in table["shots"]}
+    checked = {}
+
+    def selected_facts(index):
+        if index in checked:
+            return checked[index]
+        segment = by_index.get(index)
+        if not isinstance(segment, dict):
+            checked[index] = None
+            return None
+        receipt = segment.get("ai_selection") or {}
+        marked = (segment.get("preview_only") is True or segment.get("visual_role") == "illustration"
+                  or (isinstance(receipt, dict) and receipt.get("judgment") == "illustration"))
+        receipt_check = (validate_preview_illustration_receipt(segment, index=index, manifest=manifest)
+                         if marked else validate_segment_receipt(segment, index=index, manifest=manifest))
+        if not receipt_check["ok"]:
+            checked[index] = None
+            return None
+        parts = segment.get("span_parts") if segment.get("multi_shot") else [segment]
+        if not isinstance(parts, list) or not parts:
+            checked[index] = None
+            return None
+        selected = {}
+        try:
+            actual_parts = placed_cuts.get(index) if isinstance(placed_cuts, dict) else None
+            if placed_cuts is not None and (not isinstance(actual_parts, list) or len(actual_parts) != len(parts)):
+                checked[index] = None
+                return None
+            for part_no, part in enumerate(parts):
+                shot_id = part.get("shot_id") or part.get("temporary_shot_id")
+                candidate = candidates.get(shot_id)
+                if (not candidate or candidate.get("status") != "ready_for_matching"
+                        or part.get("video") != candidate.get("video")
+                        or not catalog_cut_matches(part, candidate, catalog_id)):
+                    checked[index] = None
+                    return None
+                window = _window(part)
+                lower = round(float(candidate["source_start"]) * 1e6)
+                upper = round(float(candidate["source_end"]) * 1e6)
+                if not lower <= window["start"] < window["end"] <= upper:
+                    checked[index] = None
+                    return None
+                actual = actual_parts[part_no] if actual_parts is not None else None
+                if actual is not None:
+                    if (not isinstance(actual, dict) or actual.get("shot_id") != shot_id
+                            or os.path.normcase(os.path.abspath(str(actual.get("video") or "")))
+                               != os.path.normcase(os.path.abspath(str(candidate["video"])))
+                            or type(actual.get("start_us")) is not int or type(actual.get("end_us")) is not int
+                            or not lower <= actual["start_us"] < actual["end_us"] <= upper):
+                        checked[index] = None
+                        return None
+                receipt = part["ai_selection"]
+                for fact, interval in zip(receipt["catalog_reference"]["facts"], receipt["evidence_intervals_us"]):
+                    if not window["start"] <= fact["start_us"] <= fact["last_frame_us"] < fact["end_us"] <= window["end"]:
+                        checked[index] = None
+                        return None
+                    if actual is not None and not actual["start_us"] <= interval["start"] < interval["end"] <= actual["end_us"]:
+                        # Only facts that survived placement can be borrowed.
+                        # Other trimmed facts are handled by the ordinary
+                        # per-sentence final-evidence gate.
+                        continue
+                    selected[fact["id"]] = fact
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            checked[index] = None
+            return None
+        checked[index] = selected
+        return selected
+
+    reasons = []
+    for owner, dependencies in owners:
+        index = owner["index"]
+        if not isinstance(dependencies, list):
+            reasons.append(f"CONTEXT_EVIDENCE_FORMAT_INVALID:{index}")
+            continue
+        if selected_facts(index) is None:
+            reasons.append(f"CONTEXT_EVIDENCE_OWNER_INVALID:{index}")
+            continue
+        for dependency in dependencies:
+            if not isinstance(dependency, dict) or type(dependency.get("index")) is not int:
+                reasons.append(f"CONTEXT_EVIDENCE_FORMAT_INVALID:{index}")
+                continue
+            neighbor = dependency["index"]
+            ids = dependency.get("fact_ids")
+            if (not isinstance(ids, list) or not ids
+                    or any(not isinstance(fid, str) or not fid.strip() for fid in ids)):
+                reasons.append(f"CONTEXT_EVIDENCE_FORMAT_INVALID:{index}")
+            elif abs(neighbor - index) != 1:
+                reasons.append(f"CONTEXT_EVIDENCE_NOT_ADJACENT:{index}:{neighbor}")
+            else:
+                selected = selected_facts(neighbor)
+                if selected is None:
+                    reasons.append(f"CONTEXT_EVIDENCE_TARGET_INVALID:{index}:{neighbor}")
+                elif any(fid not in selected for fid in ids):
+                    reasons.append(f"CONTEXT_EVIDENCE_FACT_NOT_SELECTED:{index}:{neighbor}")
+    return {"ok": not reasons, "reasons": reasons}
 
 
 def validate_segment_receipt(item: dict, *, text: str | None = None,

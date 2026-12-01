@@ -1350,7 +1350,20 @@ def cmd_match_shots(args) -> int:
             if ledger:
                 manifest["usage_ledger_path"] = str(ledger)
             from ..selection import catalog_editor
-            result = catalog_editor.match(manifest, analysis, report_dir, base_dir=input_path.parent)
+            match_options = {"base_dir": input_path.parent}
+            if manifest.get("narration_timing_file"):
+                path = input_path.parent / manifest["narration_timing_file"]
+                timing = timing_contract.load_narration_timing(path)
+                texts = [timing_contract.sentence_text(row) for row in timing_contract.split_sentences(manifest)]
+                rows = timing.get("rows", [])
+                if (not rows or not all(isinstance(row, dict) for row in rows)
+                        or [row.get("text") for row in rows] != texts
+                        or any(type(row.get("audio_duration_us")) is not int or row["audio_duration_us"] <= 0
+                               for row in rows)):
+                    return _emit({"status": "NARRATION_TIMING_INVALID",
+                                  "message": "配音时长表缺失或与当前逐句原文不一致"}, 1)
+                match_options["timing"] = timing
+            result = catalog_editor.match(manifest, analysis, report_dir, **match_options)
         elif manifest["selection_mode"] == "ai_editor":
             result = {"ok": False, "manifest": manifest, "segments": [], "reason": "CATALOG_INGEST_REQUIRED",
                       "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "请先用 analyze-shots 完成素材时间表。"}]}
@@ -1664,6 +1677,21 @@ def cmd_recover(args) -> int:
             "matched_manifest": str(cached_path),
         })
         return _emit(_compact_control_result(result), 1)
+    # New context receipts depend on the physical selections in the same
+    # match. Do not replay a different nested manifest than the match report.
+    # Older reports without context retain their historical recovery behavior.
+    from .. import ai_editor_contract
+    if ("segments" in cached_result and "segments" in cached
+            and (ai_editor_contract.has_context_evidence(cached_result["segments"])
+                 or ai_editor_contract.has_context_evidence(cached["segments"]))
+            and cached_result["segments"] != cached["segments"]):
+        result = finalize({
+            "status": "RECOVERY_MATCHED_MANIFEST_REQUIRED", "failure_class": "semantic",
+            "reason": "RECOVERY_CONTEXT_SEGMENTS_MISMATCH",
+            "message": "匹配报告与恢复写稿的上下文选镜不一致；请重新执行 semantic_match。",
+            "matched_manifest": str(cached_path),
+        })
+        return _emit(_compact_control_result(result), 1)
     stored_modes = []
     for value in (cached.get("delivery_mode"), cached_result.get("delivery_mode")):
         if value is not None and str(value).strip():
@@ -1683,7 +1711,6 @@ def cmd_recover(args) -> int:
     ledger = usage_ledger.ledger_path(recovery_input, report_dir)
     if ledger:
         manifest["usage_ledger_path"] = str(ledger)
-    from .. import ai_editor_contract
     active_rules = ai_editor_contract.rules_identity(manifest)
     for segment in manifest.get("segments") or []:
         if not isinstance(segment, dict):

@@ -493,6 +493,58 @@ class RecoveryStageTests(unittest.TestCase):
                             input=str(source), report_dir=str(report), stage="draft_write")), 1)
                     engine.assert_not_called()
 
+    def test_draft_write_rejects_context_match_and_manifest_disagreement(self):
+        from orchestrator.application import recovery_audio
+        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(raw)
+            report = root / "report"
+            report.mkdir()
+            source = self._manifest(root)
+            original = json.loads(source.read_text(encoding="utf-8"))
+            rows = [
+                {"index": 1, "video": "a.mov"},
+                {"index": 2, "video": "b.mov", "ai_selection": {
+                    "support_type": "context",
+                    "context_evidence": [{"index": 1, "fact_ids": ["a/1"]}]}},
+            ]
+            missing = json.loads(json.dumps(rows))
+            del missing[1]["ai_selection"]["context_evidence"]
+            empty = json.loads(json.dumps(rows))
+            empty[1]["ai_selection"]["context_evidence"] = []
+            changed_neighbor = json.loads(json.dumps(rows))
+            changed_neighbor[0]["video"] = "changed.mov"
+            for top, nested in ((rows, missing), (rows, empty), (rows, changed_neighbor), (missing, rows)):
+                with self.subTest(top=top, nested=nested):
+                    (report / "shot_match_report.json").write_text(json.dumps({
+                        "ok": True, "input_manifest": original,
+                        "segments": top, "manifest": {"segments": nested},
+                    }), encoding="utf-8")
+                    with mock.patch.object(cli, "_vision_configuration_gate", return_value=None), \
+                            mock.patch.object(cli, "OrchestrationEngine") as engine:
+                        self.assertEqual(cli.cmd_recover(argparse.Namespace(
+                            input=str(source), report_dir=str(report), stage="draft_write")), 1)
+                    engine.assert_not_called()
+                    saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
+                    self.assertEqual(saved["reason"], "RECOVERY_CONTEXT_SEGMENTS_MISMATCH")
+
+            # Older reports did not carry context dependencies; their prior
+            # recovery behavior remains unchanged even if these arrays differ.
+            legacy_top = [{"video": "old.mov"}]
+            legacy_nested = [{"video": "stored.mov"}]
+            for top, nested in ((rows, rows), (legacy_top, legacy_nested)):
+                with self.subTest(accepted_top=top, accepted_nested=nested):
+                    (report / "shot_match_report.json").write_text(json.dumps({
+                        "ok": True, "input_manifest": original,
+                        "segments": top, "manifest": {"segments": nested},
+                    }), encoding="utf-8")
+                    with mock.patch.object(cli, "_vision_configuration_gate", return_value=None), \
+                            mock.patch.object(recovery_audio, "bind_and_record", side_effect=lambda m, *_: m), \
+                            mock.patch.object(cli, "OrchestrationEngine") as engine:
+                        engine.return_value.run.return_value = {"status": "SUCCESS"}
+                        self.assertEqual(cli.cmd_recover(argparse.Namespace(
+                            input=str(source), report_dir=str(report), stage="draft_write")), 0)
+                    self.assertEqual(engine.call_args.args[0]["segments"], nested)
+
     @offline_host
     def test_failed_semantic_attempt_invalidates_an_older_success(self):
         with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
