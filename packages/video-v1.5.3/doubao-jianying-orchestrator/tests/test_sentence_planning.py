@@ -229,8 +229,8 @@ class SentencePlanningTests(unittest.TestCase):
             self.assertEqual(match.call_args.kwargs['narration_timing'], timing)
 
     def test_match_and_semantic_recovery_bind_notes_without_rewriting_original_input(self):
-        from orchestrator.selection import ai_editor
-        from orchestrator.vision import material_cache
+        from orchestrator.selection import catalog_editor
+        from orchestrator.vision import window_catalog
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             source = {'full_script': '纸张厚实亲肤，湿水不破。立即下单', 'selection_mode': 'ai_editor',
@@ -240,20 +240,14 @@ class SentencePlanningTests(unittest.TestCase):
             input_path = root / 'manifest.json'
             input_path.write_text(json.dumps(source, ensure_ascii=False), encoding='utf8')
             analysis = root / 'analysis.json'
-            analysis.write_text('{"shots": []}', encoding='utf8')
+            analysis.write_text(json.dumps({'schema': window_catalog.SCHEMA}), encoding='utf8')
             args = argparse.Namespace(input=str(input_path), analysis=str(analysis), report_dir=str(root / 'match'),
                                       topk=3, require_selection=False)
             prepared = []
-            def prepare(manifest, facts, report_dir):
+            def match(manifest, facts, report_dir, **kwargs):
                 prepared.append(manifest)
-                return facts
-            def match(manifest, facts, **kwargs):
                 return {'ok': True, 'segments': [], 'manifest': manifest}
-            with mock.patch.object(cli, 'environment_report', return_value={}), \
-                 mock.patch.object(material_cache, 'refresh_external_analysis', side_effect=lambda a, *x, **k: a), \
-                 mock.patch.object(ai_editor, 'snapshot_previous_analysis'), \
-                 mock.patch.object(ai_editor, 'prepare', side_effect=prepare), \
-                 mock.patch.object(cli.shot_analyzer, 'match_manifest', side_effect=match):
+            with mock.patch.object(catalog_editor, 'match', side_effect=match):
                 self.assertEqual(cli.cmd_match_shots(args), 0)
             self.assertEqual(prepared[0]['shot_notes_by_index'], {'3': '展示包装'})
             self.assertEqual(prepared[0]['source_reuse_policy'], 'strict-v1')

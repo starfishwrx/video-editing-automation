@@ -379,6 +379,18 @@ def make_receipt(segment: dict, *, index: int, sentence: dict, observation: dict
     return receipt
 
 
+def catalog_cut_matches(part, candidate, catalog_id):
+    """Verify the selected facts against the archived input table."""
+    receipt = part.get("ai_selection") or {}
+    ref = receipt.get("catalog_reference") or {}
+    facts = {f"{candidate['shot_id']}/{i}": fact for i, fact in enumerate(candidate["facts"], 1)}
+    return (receipt.get("basis") == "catalog_window" and ref.get("catalog_id") == catalog_id
+            and receipt.get("source_identity") == candidate["source_identity"]
+            and ref.get("source_sha256") == candidate["source_sha256"]
+            and bool(ref.get("facts")) and all(isinstance(f, dict) and facts.get(f.get("id"))
+                == {k: v for k, v in f.items() if k != "id"} for f in ref["facts"]))
+
+
 def validate_segment_receipt(item: dict, *, text: str | None = None,
                              index: int | None = None, verify_source: bool = False,
                              manifest: dict | None = None) -> dict:
@@ -398,7 +410,18 @@ def validate_segment_receipt(item: dict, *, text: str | None = None,
             reasons.append("AI_SELECTION_CONTRACT_MISMATCH")
         if receipt.get("judgment") != "matched" or receipt.get("sentence_kind") not in KINDS:
             reasons.append("AI_SELECTION_NOT_MATCHED")
-        if receipt.get("basis") not in BASES:
+        if receipt.get("basis") == "catalog_window":
+            ref = receipt.get("catalog_reference") or {}
+            facts = ref.get("facts") or []
+            observed = receipt.get("evidence_intervals_us") or []
+            if (not ref.get("catalog_id") or ref["catalog_id"] != (receipt.get("identity") or {}).get("catalog_id")
+                    or (manifest is not None and manifest.get("catalog_id", ref["catalog_id"]) != ref["catalog_id"])
+                    or not ref.get("source_sha256") or not facts or len(facts) != len(observed)
+                    or any(not f["id"].startswith(str(receipt.get("shot_id")) + "/")
+                           or not v["start"] == f["start_us"] <= f["last_frame_us"] < f["end_us"] <= v["end"]
+                           for f,v in zip(facts, observed))):
+                reasons.append("CATALOG_REFERENCE_INVALID")
+        elif receipt.get("basis") not in BASES:
             reasons.append("AI_SELECTION_BASIS_INVALID")
         if receipt.get("text") != str(text if text is not None else item.get("text") or ""):
             reasons.append("AI_SELECTION_TEXT_CHANGED")
@@ -529,6 +552,13 @@ def validate_segment_receipt(item: dict, *, text: str | None = None,
                     break
         if window["start"] < 0 or window["end"] <= window["start"]:
             reasons.append("AI_SELECTION_WINDOW_INVALID")
+        if verify_source and receipt.get("basis") == "catalog_window":
+            if __package__:
+                from .vision.evidence_store import identity as hash_source
+            else:
+                hash_source = file_sha256
+            if hash_source(item["video"]) != receipt["catalog_reference"].get("source_sha256"):
+                reasons.append("CATALOG_SOURCE_CONTENT_CHANGED")
         if verify_source and source_identity(item["video"]) != receipt.get("source_identity"):
             reasons.append("AI_SELECTION_SOURCE_CONTENT_CHANGED")
     except (KeyError, ValueError, TypeError, OverflowError, OSError):

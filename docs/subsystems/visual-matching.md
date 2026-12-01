@@ -114,6 +114,6 @@
 
 ## 素材目录与初稿选镜
 
-默认 `ai_editor` 的 `analyze-shots` 可以只提供素材清单和商品标识。候选文件记录原片时间、动作、对象、结果与可见细节，供不同文案重复读取。候选的用途和剪法由编辑模型判断，旧分析会按新观察协议重新取证。
+运行 `analyze-shots --input material.json --report-dir catalog`。输入包含同产品素材路径与产品身份，观察模型只接收源画面。目录里的 `material_catalog.json` 含全部镜头和可引用的动作时间，`shot_candidates.json` 保留切镜和初识记录。
 
-同类实拍可多次作为开场。编辑模型可看到候选的具体历史区间，并在现有展示候选不理想时索取另一批原片复看。可编辑草稿的实际区间从写稿器取回，以成片连播观感验收。[ADR 0015](../adr/0015-material-catalog-editing.md)
+在 `match-shots --input job.json --analysis catalog/material_catalog.json --report-dir edit` 中用原文和配音句长查表。普通 build 的 manifest 也可设置 `material_catalog_file`。若时间表已有充分依据，选镜可在原片离线时完成；实际落稿需要对应原片。未知动作、缺失标称或时长不足会返回句号、原词及原因。模型参考同产品已交付及同批已剪稿的实际区间，自主选择开头。[ADR 0016](../adr/0016-window-catalog.md)

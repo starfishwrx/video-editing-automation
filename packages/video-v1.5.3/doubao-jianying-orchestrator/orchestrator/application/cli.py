@@ -338,7 +338,8 @@ def cmd_scan(args) -> int:
 def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> dict:
     """Create or consume task-local shot candidates; never writes a library."""
     report_dir.mkdir(parents=True, exist_ok=True)
-    analysis_file = manifest.get("shot_analysis_file")
+    from ..vision import window_catalog
+    analysis_file = manifest.get("material_catalog_file") or manifest.get("shot_analysis_file")
     inline = manifest.get("shot_analysis")
     analysis = dict(inline) if isinstance(inline, dict) and isinstance(inline.get("shots"), list) else None
     if analysis_file:
@@ -348,6 +349,14 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
             analysis = _read(path)
         except (OSError, ValueError) as exc:
             return {"ok": False, "pending_items": [{"type": "SHOT_ANALYSIS_FILE_INVALID", "message": str(exc)}]}
+    if window_catalog.is_table(analysis):
+        return analysis
+    if manifest.get("material_catalog_file"):
+        return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "需要已完成的素材时间表"}]}
+    from .. import ai_editor_contract
+    if (manifest.get("recovery_stage") == "semantic_match" and ai_editor_contract.selection_mode(manifest) == "ai_editor"):
+        return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED",
+                "message": "旧素材概要缺少逐窗事实；请单独运行 analyze-shots，再使用 material_catalog.json 恢复选镜。"}]}
     # Keep the exact previous observations only if their digest is the one
     # recorded by the task's old editor plan, before media metadata is refreshed.
     prior = analysis
@@ -367,9 +376,12 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
     env = environment_report(refresh=True)
     if analysis is None:
         from ..vision import material_cache
-        return material_cache.analyze_product(
+        result = material_cache.analyze_product(
             observation_input, input_path.parent, report_dir, ffmpeg=env.get("ffmpeg"),
             ffprobe=env.get("ffprobe"), vision=bool(manifest.get("vision_analysis", True)))
+        if material_catalog.enabled(observation_input) and manifest.get("vision_analysis", True):
+            return window_catalog.publish(result, report_dir, observation_input)
+        return result
     from ..vision import material_cache
     try:
         analysis = material_cache.refresh_external_analysis(
@@ -381,8 +393,10 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
     if not bool(manifest.get("vision_analysis", True)):
         return analysis
     from ..vision import vision_analyzer
-    return vision_analyzer.enrich_with_vision(observation_input, analysis, report_dir,
-                                              ffmpeg=env.get("ffmpeg"))
+    result = vision_analyzer.enrich_with_vision(observation_input, analysis, report_dir, ffmpeg=env.get("ffmpeg"))
+    if material_catalog.enabled(observation_input):
+        return window_catalog.publish(result, report_dir, observation_input)
+    return result
 
 
 _PROBE_CACHE: dict = {}
@@ -590,6 +604,10 @@ def _validate_preserved_match(manifest: dict, analysis: dict, prior: dict,
     if (not isinstance(rows, list) or len(rows) != len(sentences)
             or ai_editor_contract.digest(rows) != ai_editor_contract.digest((prior.get("manifest") or {}).get("segments"))):
         return "PRIOR_SELECTION_IDENTITY_MISMATCH"
+    from ..vision import window_catalog
+    table = window_catalog.is_table(analysis)
+    if table and (prior.get("manifest") or {}).get("catalog_id") != analysis.get("catalog_id"):
+        return "CATALOG_REFILL_INPUT_CHANGED"
     candidates = {str(s.get("shot_id")): s for s in analysis.get("shots", []) if isinstance(s, dict) and s.get("shot_id")}
     for index, (row, sentence) in enumerate(zip(rows, sentences), 1):
         if (not isinstance(row, dict) or int(row.get("index") or index) != index
@@ -603,18 +621,20 @@ def _validate_preserved_match(manifest: dict, analysis: dict, prior: dict,
             if not old_duration or abs(int(old_duration) - int(duration)) > 1000:
                 return "PRIOR_AUDIO_TIMING_MISMATCH"
         if ai_editor_contract.is_ai_segment(row):
-            checked = ai_editor_contract.validate_segment_receipt(row, index=index, verify_source=True, manifest=manifest)
+            checked = ai_editor_contract.validate_segment_receipt(row, index=index, verify_source=not table, manifest=manifest)
             if not checked.get("ok"):
                 return "PRIOR_AI_RECEIPT_INVALID"
         for part in row.get("span_parts") or [row]:
             candidate = candidates.get(str(part.get("shot_id") or part.get("temporary_shot_id") or ""))
             if not candidate or candidate.get("status") != "ready_for_matching" or str(part.get("video")) != str(candidate.get("video")):
                 return "PRIOR_SOURCE_CATALOG_MISMATCH"
+            if table and not ai_editor_contract.catalog_cut_matches(part, candidate, analysis["catalog_id"]):
+                return "PRIOR_CATALOG_FACT_CHANGED"
             try:
                 start, end = float(part["source_start"]), float(part["source_end"])
                 lower, upper = float(candidate["source_start"]), float(candidate["source_end"])
                 if (not all(math.isfinite(n) for n in (start, end, lower, upper))
-                        or not Path(str(part["video"])).is_file() or start < lower - 0.001
+                        or (not table and not Path(str(part["video"])).is_file()) or start < lower - 0.001
                         or end > upper + 0.001 or end <= start):
                     return "PRIOR_SOURCE_WINDOW_INVALID"
             except (KeyError, ValueError, TypeError, OSError):
@@ -678,7 +698,11 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
     mode = ai_editor_contract.selection_mode(manifest)
     manifest = {**manifest, "selection_mode": mode}
     analysis = _run_shot_analysis(manifest, input_path, report_dir)
-    if analysis.get("shots"):
+    from ..vision import window_catalog
+    table = window_catalog.is_table(analysis)
+    if mode == "ai_editor" and manifest.get("vision_analysis") is False and not table:
+        return manifest, {"status": "SHOT_MATCH_BLOCKED", "message": "CATALOG_INGEST_REQUIRED"}
+    if analysis.get("shots") and not table:
         from ..vision import material_corrections
         analysis = material_corrections.apply(manifest, analysis, report_dir)
     if not analysis.get("shots"):
@@ -707,7 +731,29 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
             continue
     refill_indices = sorted(set(i for i in refill_indices if i >= 1))
 
-    if mode == "ai_editor":
+    if table and mode != "ai_editor":
+        return manifest, {"status": "SHOT_MATCH_BLOCKED", "message": "素材时间表需要 ai_editor 剪辑模式。"}
+    if table:
+        from ..selection import catalog_editor
+        frozen = {}
+        if refill_indices:
+            try:
+                prior = _read(report_dir / "shot_match_report.json")
+                reason = _validate_preserved_match(manifest, analysis, prior, refill_indices, narration_timing)
+                if reason or not prior.get("ok") or (prior.get("manifest") or {}).get("catalog_id") != analysis.get("catalog_id"):
+                    raise ValueError(reason or "CATALOG_REFILL_INPUT_CHANGED")
+                sentences = timing_contract.split_sentences(manifest)
+                if any(i > len(sentences) for i in refill_indices):
+                    raise ValueError("CATALOG_REFILL_INDEX_INVALID")
+                frozen = {}
+                for i, (row, sentence) in enumerate(zip(prior["segments"], sentences), 1):
+                    if i not in refill_indices:
+                        frozen[i] = {**row, **{k: sentence[k] for k in ("audio", "audio_duration_us", "timing_certainty")
+                                              if k in sentence}}
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                return manifest, {"status": "SHOT_MATCH_BLOCKED", "message": str(exc)}
+        matched = catalog_editor.match(manifest, analysis, report_dir, narration_timing, frozen=frozen, base_dir=input_path.parent)
+    elif mode == "ai_editor":
         if refill_indices:
             prior_path = report_dir / "shot_match_report.json"
             try:
@@ -944,6 +990,8 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
 def cmd_build(args) -> int:
     input_path = Path(args.input).expanduser().resolve()
     manifest = _read(input_path)
+    if manifest.get("material_catalog_file"):
+        manifest.setdefault("auto_match_shots", True)
     trigger_phrase = getattr(args, "trigger_phrase", "")
     if trigger_phrase:
         manifest = dict(manifest)
@@ -1243,6 +1291,10 @@ def cmd_analyze_shots(args) -> int:
         material_catalog.inputs(manifest), input_path.parent, report_dir,
         ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"),
         threshold=args.threshold, min_shot_s=args.min_shot_s, vision=not args.no_vision)
+    from ..vision import window_catalog
+    if material_catalog.enabled(material_catalog.inputs(manifest)) and not args.no_vision:
+        result = window_catalog.publish(result, report_dir, material_catalog.inputs(manifest))
+        result["catalog_file"] = str(report_dir / window_catalog.FILENAME)
     ready = bool(result.get("ok")) and bool(result.get("shots"))
     result.update({"status": "SHOT_ANALYSIS_READY" if ready else "SHOT_ANALYSIS_PENDING",
                    "candidate_file": str(report_dir / "shot_candidates.json"),
@@ -1291,19 +1343,30 @@ def cmd_match_shots(args) -> int:
         from ..selection import ai_editor
         from .. import ai_editor_contract
         from ..vision import material_cache
-        ai_editor.snapshot_previous_analysis(analysis, report_dir)
-        env = environment_report(refresh=True)
-        try:
-            analysis = material_cache.refresh_external_analysis(
-                analysis, input_path.parent, ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"))
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            return _emit({"status": "SHOT_MATCH_BLOCKED", "reason": "MATERIAL_DURATION_RECHECK_FAILED",
-                          "message": str(exc)}, 1)
+        from ..vision import window_catalog
         manifest = {**manifest, "selection_mode": ai_editor_contract.selection_mode(manifest)}
-        if manifest["selection_mode"] == "ai_editor":
-            analysis = ai_editor.prepare(manifest, analysis, report_dir)
-        result = shot_analyzer.match_manifest(manifest, analysis, topk=args.topk,
-                                              auto_accept_top1=not args.require_selection)
+        if window_catalog.is_table(analysis) and manifest["selection_mode"] == "ai_editor":
+            ledger = usage_ledger.ledger_path(manifest, report_dir)
+            if ledger:
+                manifest["usage_ledger_path"] = str(ledger)
+            from ..selection import catalog_editor
+            result = catalog_editor.match(manifest, analysis, report_dir, base_dir=input_path.parent)
+        elif manifest["selection_mode"] == "ai_editor":
+            result = {"ok": False, "manifest": manifest, "segments": [], "reason": "CATALOG_INGEST_REQUIRED",
+                      "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "请先用 analyze-shots 完成素材时间表。"}]}
+        elif window_catalog.is_table(analysis):
+            result = {"ok": False, "reason": "CATALOG_SELECTION_MODE_INVALID", "segments": []}
+        else:
+            ai_editor.snapshot_previous_analysis(analysis, report_dir)
+            env = environment_report(refresh=True)
+            try:
+                analysis = material_cache.refresh_external_analysis(
+                    analysis, input_path.parent, ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"))
+            except (OSError, ValueError, TypeError, KeyError) as exc:
+                return _emit({"status": "SHOT_MATCH_BLOCKED", "reason": "MATERIAL_DURATION_RECHECK_FAILED",
+                              "message": str(exc)}, 1)
+            result = shot_analyzer.match_manifest(manifest, analysis, topk=args.topk,
+                                                  auto_accept_top1=not args.require_selection)
         _certify_rule_experiments(manifest["selection_mode"], manifest, analysis, result, report_dir, None)
         result["input_manifest"] = matching_input
         report_dir.mkdir(parents=True, exist_ok=True)
@@ -1512,8 +1575,10 @@ def cmd_recover(args) -> int:
         ledger = usage_ledger.ledger_path(manifest, report_dir)
         if ledger:
             manifest["usage_ledger_path"] = str(ledger)
-        analysis = str(manifest.get("shot_analysis_file") or "").strip()
-        analysis_path = Path(analysis).expanduser() if analysis else report_dir / "shot_candidates.json"
+        from ..vision import window_catalog
+        analysis = str(manifest.get("material_catalog_file") or manifest.get("shot_analysis_file") or "").strip()
+        default_file = window_catalog.FILENAME if (report_dir / window_catalog.FILENAME).is_file() else "shot_candidates.json"
+        analysis_path = Path(analysis).expanduser() if analysis else report_dir / default_file
         if not analysis_path.is_absolute():
             analysis_path = input_path.parent / analysis_path
         if not analysis_path.is_file():

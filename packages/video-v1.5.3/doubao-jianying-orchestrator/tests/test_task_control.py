@@ -535,7 +535,8 @@ class RecoveryStageTests(unittest.TestCase):
 
     @offline_host
     def test_match_shots_early_failure_or_exception_invalidates_its_old_result(self):
-        from orchestrator.selection import ai_editor
+        from orchestrator.selection import catalog_editor
+        from orchestrator.vision import window_catalog
         with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
             root = Path(raw)
             report = root / "report"
@@ -543,20 +544,16 @@ class RecoveryStageTests(unittest.TestCase):
             source = self._manifest(root, selection_mode="ai_editor")
             original = json.loads(source.read_text(encoding="utf-8"))
             analysis = root / "analysis.json"
-            analysis.write_text('{"shots": []}', encoding="utf-8")
+            analysis.write_text(json.dumps({"schema": window_catalog.SCHEMA}), encoding="utf-8")
             old_success = {"ok": True, "input_manifest": original,
                            "manifest": {"segments": [{"video": "old.mov"}]}}
-            for failure in ("missing-analysis", "prepare", "matcher"):
+            for failure in ("missing-analysis", "matcher"):
                 with self.subTest(failure=failure):
                     (report / "shot_match_report.json").write_text(json.dumps(old_success), encoding="utf-8")
                     args = argparse.Namespace(input=str(source), report_dir=str(report),
                         analysis=str(root / "missing.json" if failure == "missing-analysis" else analysis),
                         topk=3, require_selection=False)
-                    with mock.patch.object(ai_editor, "prepare", **(
-                            {"side_effect": RuntimeError("prepare failed")} if failure == "prepare"
-                            else {"return_value": {"shots": []}})), \
-                            mock.patch.object(cli.shot_analyzer, "match_manifest",
-                                              side_effect=RuntimeError("matcher failed")):
+                    with mock.patch.object(catalog_editor, "match", side_effect=RuntimeError("matcher failed")):
                         if failure == "missing-analysis":
                             self.assertEqual(cli.cmd_match_shots(args), 1)
                         else:

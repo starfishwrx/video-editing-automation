@@ -58,13 +58,18 @@ def product_key(task: dict) -> str:
     except ValueError:
         fields = {}  # The task preflight will report the invalid manifest.
     identity = {key: fields.get(key) for key in ("product", "product_key", "product_id", "brand", "sku", "category")}
-    from orchestrator import rulepack
-    if not rulepack.normalize_category(identity.get("category")):
+    from orchestrator import ai_editor_contract, rulepack
+    mode = ai_editor_contract.selection_mode(task_runtime_overrides(task))
+    identity["selection_mode"] = mode
+    if mode != "ai_editor" and not rulepack.normalize_category(identity.get("category")):
         # Group by the inferred category and its textual basis. The source
         # inventory/directory is already part of the product key below.
         identity["category_inference"] = rulepack.detect_category({**fields,
             "full_script": str(task.get("script") or ""),
             "draft_name": str(task.get("title") or task.get("record_id") or "")})
+    catalog_file = task.get("material_catalog_file") or manifest.get("material_catalog_file")
+    if catalog_file:
+        identity["material_catalog_file"] = str(Path(catalog_file).expanduser().resolve()).casefold()
     identity["material_dir"] = str(Path(str(task.get("material_dir") or ".")).resolve()).casefold()
     # The first source can determine the category; order also changes stable
     # candidate numbering, so reversed inventories cannot share preparation.
@@ -228,7 +233,8 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
         if "base" not in environment_cache:
             environment_cache["base"] = environment_report(refresh=True)
         base = environment_cache["base"]
-    report = _production_environment_report(base, manifest, require_vision=True)
+    check = manifest if check_narration else {k: v for k, v in manifest.items() if k != "material_catalog_file"}
+    report = _production_environment_report(base, check, require_vision=True)
     selected_media = (report.get("draft_backend_check") or {}).get("media_tools") or base
     for name in ("ffmpeg", "ffprobe"):
         facts[name] = selected_media.get(name)
@@ -260,6 +266,12 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
 def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
     """Validate hot caches or prepare a cold product through the canonical CLI."""
     import batch_worker
+    from orchestrator.vision import window_catalog
+    overrides = task_runtime_overrides(task)
+    if overrides.get("material_catalog_file"):
+        path = Path(overrides["material_catalog_file"]).expanduser().resolve()
+        window_catalog.validate(_read(path))
+        return str(path)
     sources = batch_worker.task_video_files(task)
     if not sources:
         raise ValueError("MATERIAL_PREP_NO_SOURCES")
@@ -268,6 +280,11 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
     manifest.update(material_sources=sources, full_script=str(task.get("script") or "").strip(),
                     draft_name=str(task.get("title") or task.get("record_id") or "").strip(),
                     **task_product_fields(task))
+    from orchestrator import ai_editor_contract
+    from orchestrator.vision import material_catalog
+    mode = ai_editor_contract.selection_mode(manifest)
+    if mode == "ai_editor":
+        manifest = {**material_catalog.inputs(manifest), "selection_mode": mode}
     product_dir.mkdir(parents=True, exist_ok=True)
     path = product_dir / "manifest.json"
     atomic_write_text(path, json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -275,9 +292,19 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
         "--input", str(path), "--report-dir", str(product_dir)], cwd=str(SKILL),
         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=max(1, float(env["JY_TASK_DEADLINE_EPOCH"]) - time.time()) + 30)
+    if mode == "ai_editor" and (product_dir / window_catalog.FILENAME).is_file():
+        output = product_dir / window_catalog.FILENAME
+        table = _read(output)
+        try:
+            window_catalog.validate(table)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("MATERIAL_PREP_INCOMPLETE: " + str(exc) + " " + str(table.get("pending_items", [])[:3])) from exc
+        if proc.returncode:
+            raise RuntimeError("MATERIAL_PREP_INCOMPLETE: ingest command failed")
+        return str(output)
     output = product_dir / "shot_candidates.json"
     payload = _read(output)
-    if proc.returncode or not payload.get("material_cache", {}).get("ready"):
+    if mode == "ai_editor" or proc.returncode or not payload.get("material_cache", {}).get("ready"):
         from tools.queueing.contracts import is_reusable_analysis_row
         from orchestrator.vision.vision_analyzer import logged_pool_exclusions
         excluded = logged_pool_exclusions(payload)

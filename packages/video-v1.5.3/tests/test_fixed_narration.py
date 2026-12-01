@@ -264,8 +264,15 @@ class FixedNarrationTests(unittest.TestCase):
             def fake_process(command, **_kwargs):
                 path = Path(command[command.index("--input") + 1])
                 prepared.append(json.loads(path.read_text(encoding="utf-8")))
-                output = Path(command[command.index("--report-dir") + 1]) / "shot_candidates.json"
-                output.write_text(json.dumps({"material_cache": {"ready": True}}), encoding="utf-8")
+                from orchestrator import ai_editor_contract as contract
+                from orchestrator.vision import window_catalog
+                output = Path(command[command.index("--report-dir") + 1]) / window_catalog.FILENAME
+                table = {"schema": window_catalog.SCHEMA, "ok": True, "sources": [str(source)],
+                         "shots": [{"shot_id": "s1", "source_start": 0, "source_end": 1, "video": str(source),
+                                    "source_identity": {"path": str(source)}, "source_sha256": "a"*64,
+                                    "facts": [], "unknown": [{"description": "遮挡"}], "status": "ready_for_matching"}]}
+                table["catalog_id"] = contract.digest(table)
+                output.write_text(json.dumps(table), encoding="utf-8")
                 return SimpleNamespace(returncode=0, stderr="", stdout="")
             with patch.object(batch_dispatch.subprocess, "run", side_effect=fake_process):
                 return batch_dispatch.prepare_product(task, directory, env)
@@ -302,15 +309,11 @@ class FixedNarrationTests(unittest.TestCase):
         self.assertEqual(captured[0]["material_sources"], [str(source)])
         self.assertEqual(captured[0]["bgm"]["path"], str(self.audio))
         self.assertEqual(captured[0]["delivery_mode"], "preview")
-        from orchestrator.vision import vision_analyzer
-        from orchestrator import rulepack
-        shot = {"video": str(source), "source_start": 0, "source_end": 1}
-        self.assertEqual(vision_analyzer._vision_cache_key(prepared[0], shot),
-                         vision_analyzer._vision_cache_key(captured[0], shot))
-        self.assertEqual(rulepack.detect_category(prepared[0])[0], "weipin")
-        self.assertEqual(rulepack.detect_category(prepared[0])[0], rulepack.detect_category(captured[0])[0])
-        self.assertNotEqual(batch_dispatch.product_key(self.task),
-                            batch_dispatch.product_key({**self.task, "title": "普通体验"}))
+        self.assertNotIn("full_script", prepared[0])
+        self.assertNotIn("draft_name", prepared[0])
+        self.assertEqual(prepared[0]["material_sources"], captured[0]["material_sources"])
+        self.assertEqual(batch_dispatch.product_key(self.task),
+                         batch_dispatch.product_key({**self.task, "script": "其他文案", "title": "普通体验"}))
         self.assertEqual([captured[0][k] for k in ("product_id", "brand", "sku")],
                          ["product-1", "test brand", "SKU-1"])
 

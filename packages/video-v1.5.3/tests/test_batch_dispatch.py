@@ -468,12 +468,23 @@ class BatchDispatchTests(unittest.TestCase):
         import batch_worker
         directory = self.root / "product"
         directory.mkdir()
-        output = directory / "shot_candidates.json"
-        output.write_text(json.dumps({"shots": [{"video": "first.MOV"}], "material_cache": {"ready": True}}))
+        from orchestrator.vision import window_catalog
+        from orchestrator import ai_editor_contract as contract
+        output = directory / window_catalog.FILENAME
+        payload = {"schema": window_catalog.SCHEMA, "ok": True, "pending_items": [],
+                   "sources": ["first.MOV", "new.MOV"], "shots": [
+                       {"shot_id": f"s{i}", "video": name, "source_identity": {"path": name},
+                        "source_sha256": "a"*64, "source_start": 0, "source_end": 1,
+                        "status": "ready_for_matching", "facts": [], "unknown": [{"description": "遮挡"}]}
+                       for i, name in enumerate(("first.MOV", "new.MOV"))]}
+        payload["catalog_id"] = contract.digest(payload)
+        output.write_text(json.dumps(payload))
         with patch.object(batch_worker, "task_video_files", return_value=["first.MOV", "new.MOV"]), \
              patch.object(dispatch.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as analyze:
-            dispatch.prepare_product({"record_id": "r", "script": "test"}, directory,
-                                     {"JY_TASK_DEADLINE_EPOCH": str(time.time() + 60)})
+            selected = dispatch.prepare_product({"record_id": "r", "script": "private copy"}, directory,
+                                                {"JY_TASK_DEADLINE_EPOCH": str(time.time() + 60)})
+            self.assertEqual(selected, str(output))
+            self.assertNotIn("private copy", (directory / "manifest.json").read_text(encoding="utf8"))
         self.assertIn("analyze-shots", analyze.call_args.args[0])
         self.assertIn("new.MOV", (directory / "manifest.json").read_text("utf-8"))
 

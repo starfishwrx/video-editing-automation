@@ -1,0 +1,151 @@
+import copy
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from orchestrator import ai_editor_contract as contract
+from orchestrator.application import cli
+from orchestrator.selection import ai_editor, catalog_editor
+from orchestrator.vision import window_catalog
+
+
+class WindowCatalogTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.video = self.root / "source.mp4"
+        self.video.write_bytes(b"isolated-media-fixture")
+        self.shot = {"shot_id": "s", "video": str(self.video), "source_start": 0, "source_end": 6}
+        self.raw = {"sources": [str(self.video)], "shots": [self.shot]}
+        self.manifest = {"product": "test", "segments": [{"text": "抬起包装", "audio_duration_us": 1200000}]}
+        self.fact = {"first": 1, "last": 2, "view": "正面包装", "before": "手放在桌上",
+                     "action": "手抬起包装", "after": "包装离开桌面", "continuity": "包装持续可见",
+                     "limits": "", "label": "", "confidence": .9}
+        self.decision = {"rows": [{"index": 1, "kind": "selling_point", "reason": "看到包装离开桌面",
+                                  "missing": [], "parts": [{"audio_us": 1200000, "facts": ["s/1"], "supports": ["抬起包装"]}]}]}
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.dict(os.environ, {"JY_VISION_CACHE_DIR": str(self.root/"cache")}).start()
+        mock.patch.object(ai_editor, "_editor_model", return_value="unit-test").start()
+        mock.patch.object(window_catalog.evidence_store, "identity", side_effect=contract.file_sha256).start()
+
+    def ingest(self, *, unknown=False):
+        data = {"facts": [] if unknown else [self.fact], "unknown": "遮挡" if unknown else ""}
+        view = {"sheet": self.root/"fixture.jpg", "times": [1.5, 1.7, 2.1]}
+        with mock.patch.object(ai_editor, "_review_media", return_value=view) as media, \
+                mock.patch.object(ai_editor, "_call", return_value=data) as calls:
+            table = window_catalog.publish(self.raw, self.root/"one", {"product": "test"})
+            again = window_catalog.publish(self.raw, self.root/"two", {"product": "test"})
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(media.call_count, 1)
+        self.assertNotIn("抬起包装", calls.call_args.args[0])
+        self.assertEqual(table, again)
+        return table
+
+    def select(self, table, decision):
+        def respond(prompt, path):
+            if path.name == "script.json":
+                return {"lines": [{"index": 1, "kind": "selling_point", "claims": ["抬起包装"]}]}
+            return decision
+        with mock.patch.object(ai_editor, "_review_media", side_effect=AssertionError), \
+                mock.patch.object(ai_editor, "_call", side_effect=respond) as model:
+            result = catalog_editor.match(self.manifest, table, self.root/"edit")
+        self.assertTrue(all(len(call.args) == 2 for call in model.call_args_list))
+        return result
+
+    def test_match_offline_uses_true_frame_observations_without_source_media(self):
+        table = self.ingest()
+        self.video.unlink()
+        with mock.patch.object(cli, "environment_report", side_effect=AssertionError):
+            manifest = {**self.manifest, "material_catalog_file": str(self.root/"one"/window_catalog.FILENAME)}
+            loaded = cli._run_shot_analysis(manifest, self.root/"manifest.json", self.root/"edit")
+        result = self.select(loaded, self.decision)
+        self.assertTrue(result["ok"], result["pending_items"])
+        segment = result["segments"][0]
+        ref = segment["ai_selection"]["catalog_reference"]
+        self.assertEqual(ref["facts"][0]["last_frame_us"], 1700000)
+        self.assertTrue(contract.catalog_cut_matches(segment, table["shots"][0], table["catalog_id"]))
+        self.assertTrue(contract.validate_segment_receipt(segment, index=1, manifest=result["manifest"])["ok"])
+        ref["facts"][0]["action"] = "倒水"
+        self.assertFalse(contract.catalog_cut_matches(segment, table["shots"][0], table["catalog_id"]))
+
+    def test_timing_cannot_trim_away_result(self):
+        table = self.ingest()
+        self.manifest["segments"][0]["audio_duration_us"] = 60000
+        self.decision["rows"][0]["parts"][0]["audio_us"] = 60000
+        self.manifest["tail_pad_s"] = 0
+        result = self.select(table, self.decision)
+        self.assertFalse(result["ok"])
+        self.assertIn("CATALOG_EVIDENCE_DOES_NOT_FIT", result["pending_items"][0]["message"])
+
+    def test_unknown_retained_and_gap_is_explicit(self):
+        table = self.ingest(unknown=True)
+        self.assertEqual(len(table["shots"]), 1)
+        self.assertEqual(table["shots"][0]["facts"], [])
+        self.decision["rows"][0].update(reason="手被遮挡", parts=[])
+        result = self.select(table, self.decision)
+        self.assertEqual(result["material_gaps"][0]["message"], "手被遮挡")
+        self.assertFalse(result["ok"])
+
+    def test_unknown_ids_cross_scope_and_modified_table_rejected(self):
+        table = self.ingest()
+        self.decision["rows"][0]["parts"][0]["facts"] = ["s/99"]
+        self.assertIn("CATALOG_UNKNOWN_FACT", self.select(table, self.decision)["pending_items"][0]["message"])
+        self.manifest["product"] = "another"
+        self.assertIn("CATALOG_PRODUCT_MISMATCH", self.select(table, self.decision)["pending_items"][0]["message"])
+        changed = copy.deepcopy(table)
+        changed["shots"][0]["facts"][0]["after"] = "商品未变形"
+        self.assertIn("CATALOG_CHANGED", self.select(changed, self.decision)["pending_items"][0]["message"])
+
+
+    def test_cannot_reclassify_specific_claim_as_hook(self):
+        table = self.ingest()
+        self.decision["rows"][0]["kind"] = "hook"
+        self.decision["rows"][0]["parts"][0]["supports"] = []
+        self.assertIn("CATALOG_SCRIPT_KIND_CHANGED", self.select(table, self.decision)["pending_items"][0]["message"])
+
+    def test_wrong_source_list_and_same_size_replaced_file_blocked(self):
+        table = self.ingest()
+        self.manifest["material_sources"] = [str(self.root/"other.mp4")]
+        self.assertIn("CATALOG_SOURCE_SCOPE_MISMATCH", self.select(table, self.decision)["pending_items"][0]["message"])
+        self.manifest["material_sources"] = [str(self.video)]
+        result = self.select(table, self.decision)
+        self.assertTrue(result["ok"], result["pending_items"])
+        before = self.video.stat()
+        self.video.write_bytes(b"X" * before.st_size)
+        os.utime(self.video, ns=(before.st_atime_ns, before.st_mtime_ns))
+        check = contract.validate_segment_receipt(result["segments"][0], index=1, verify_source=True, manifest=result["manifest"])
+        self.assertIn("CATALOG_SOURCE_CONTENT_CHANGED", check["reasons"])
+
+    def test_zoom_supersedes_unresolved_coarse_claim_and_label_requires_same_frame(self):
+        self.shot["text_agreed"] = ["十包"]
+        def frames(shot, *_args, **_kwargs):
+            times = [1., 2., 3.] if shot["source_start"] == 0 else [1., 1.5, 2.]
+            return {"times": times, "sheet": self.root/"sheet.jpg", "frames": [{"path": str(self.root/f"{t}.jpg")} for t in times]}
+        def answer(prompt, path, sheet):
+            if path.name.startswith("label-"):
+                self.assertEqual(sheet.name, "1.5.jpg")
+                return {"text": []}
+            if "detail" in path.name:
+                return {"facts": [{**self.fact, "action": "手抚平纸面", "label": "十包"}], "unknown": "施力不清"}
+            return {"facts": [self.fact], "unknown": "", "inspect": [{"first": 1, "last": 2}]}
+        with mock.patch.object(ai_editor, "_review_media", side_effect=frames), mock.patch.object(ai_editor, "_call", side_effect=answer):
+            table = window_catalog.publish(self.raw, self.root/"zoom", {"product": "test"})
+        window_catalog.validate(table)
+        self.assertEqual([(f["action"], f["label"]) for f in table["shots"][0]["facts"]], [("手抚平纸面", "")])
+        self.assertTrue(table["shots"][0]["unknown"])
+
+
+    def test_catalog_admission_requires_only_the_configured_text_route(self):
+        from orchestrator.runtime import vision_config
+        with mock.patch.dict(os.environ, {"JY_VISION_TRANSPORT": "volc_glm", "JY_AI_EDITOR_QWEN": "1",
+                "JY_VISION_TEXT_BASE_URL": "https://example.test", "JY_VISION_TEXT_MODEL": "text",
+                "JY_VISION_TEXT_API_KEY": "unit-fixture"}, clear=True):
+            self.assertEqual(vision_config.missing_required({"material_catalog_file": "catalog.json"}), [])
+            self.assertIn("ARK_API_KEY (or JY_VOLC_API_KEY)", vision_config.missing_required({}))

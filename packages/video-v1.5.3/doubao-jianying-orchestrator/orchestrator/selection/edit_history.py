@@ -139,6 +139,9 @@ def candidate_history(manifest, shots, *, openings=None):
     shots = list(shots)
     sources = {usage_ledger._norm_path(shot.get("video")) for shot in shots}
     by_source = defaultdict(dict)
+    catalog_signatures = {usage_ledger._norm_path(shot["video"]): [s["size"], s["mtime_ns"]]
+                          for shot in shots if isinstance(s := shot.get("source_identity"), dict)
+                          and "size" in s and "mtime_ns" in s}
     signature = lru_cache(maxsize=None)(_signature)
     for window, draft, state, opening in _placed_windows(manifest, path, sources):
         if not isinstance(window, dict) or not window.get("video"):
@@ -146,9 +149,11 @@ def candidate_history(manifest, shots, *, openings=None):
         start, end = window.get("start_us"), window.get("end_us")
         if type(start) is not int or type(end) is not int or not 0 <= start < end:
             continue
-        if window.get("signature") and signature(window["video"]) != window["signature"]:
-            continue
         source = usage_ledger._norm_path(window["video"])
+        if window.get("signature"):
+            current = catalog_signatures.get(source) or signature(window["video"])
+            if current != window["signature"]:
+                continue
         if opening and openings is not None and window.get("scene_observation"):
             observation = window["scene_observation"]
             if observation not in openings:
