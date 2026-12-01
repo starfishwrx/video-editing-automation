@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator import ai_editor_contract as contract
 from orchestrator.application import cli
 from orchestrator.selection import ai_editor, catalog_editor
-from orchestrator.vision import window_catalog
+from orchestrator.vision import source_library, window_catalog
 
 
 class WindowCatalogTest(unittest.TestCase):
@@ -62,6 +62,74 @@ class WindowCatalogTest(unittest.TestCase):
             result = catalog_editor.match(self.manifest, table, self.root/"edit")
         self.assertTrue(all(len(call.args) == 2 for call in model.call_args_list))
         return result
+
+    def test_cross_job_source_library_reuses_equal_bytes_without_vision(self):
+        table = self.ingest()
+        sha = contract.file_sha256(self.video)
+        library = self.root / "library"
+        source_library.save(library, sha, 6_000_000, table["shots"])
+        renamed = self.root / "renamed.mp4"
+        renamed.write_bytes(self.video.read_bytes())
+        shot = {**self.shot, "video": str(renamed), "shot_id": "new-window"}
+        with mock.patch.dict(os.environ, {"JY_SOURCE_LIBRARY": str(library)}), \
+                mock.patch.object(ai_editor, "_review_media", side_effect=AssertionError), \
+                mock.patch.object(ai_editor, "_call", side_effect=AssertionError):
+            row = window_catalog._observe(shot, self.root / "other-job-cache", {})
+            self.assertEqual(row["facts"], table["shots"][0]["facts"])
+            self.assertEqual(row["shot_id"], "new-window")
+            self.assertEqual(row["video"], str(renamed.resolve()))
+            self.assertIsNone(source_library.lookup(sha, 0, 6_000_001))
+            self.assertIsNone(source_library.lookup("0" * 64, 0, 1))
+            location = library / "sources" / sha[:2] / (sha + ".json")
+            corrupt = json.loads(location.read_text(encoding="utf-8"))
+            corrupt["shots"][0]["facts"][0]["action"] = "different"
+            location.write_text(json.dumps(corrupt), encoding="utf-8")
+            self.assertIsNone(source_library.lookup(sha, 0, 6_000_000))
+
+    def test_new_ingest_observes_only_unseen_files(self):
+        from orchestrator.vision import material_cache, material_catalog
+        table = self.ingest()
+        sha = contract.file_sha256(self.video)
+        library = self.root / "library"
+        source_library.save(library, sha, 6_000_000, table["shots"])
+        extra = self.root / "different.mp4"
+        extra.write_bytes(b"different video content")
+        inputs = {"material_protocol":material_catalog.PROTOCOL, "product":"test", "material_sources":[str(self.video)]}
+        dest = self.root / "repeat"
+        dest.mkdir()
+        with mock.patch.dict(os.environ, {"JY_SOURCE_LIBRARY":str(library)}), \
+                mock.patch.object(material_cache, "analyze_product") as analyze, \
+                mock.patch.object(cli, "environment_report") as env:
+            result = cli._analyze_material_sources(inputs, self.root, dest, vision=True)
+            window_catalog.validate(result)
+            self.assertEqual(result["reused_source_count"], 1)
+            analyze.assert_not_called()
+            env.assert_not_called()
+            analyze.return_value = {"shots":[]}
+            pending = {"shots":[],"pending_items":[{"type":"CATALOG_INGEST_PENDING"}],"ok":False,"sources":[str(extra)]}
+            with mock.patch.object(window_catalog, "publish", return_value=pending):
+                mixed = cli._analyze_material_sources({**inputs,"material_sources":[str(self.video),str(extra)]},
+                                                      self.root, dest, vision=True)
+            self.assertEqual(analyze.call_args.args[0]["material_sources"], [str(extra.resolve())])
+            self.assertFalse(mixed["ok"])
+            self.assertEqual(len(mixed["shots"]), 1)
+
+    def test_equal_content_at_two_new_paths_is_analyzed_once(self):
+        from orchestrator.vision import material_cache, material_catalog
+        initial = self.ingest()
+        alias = self.root / "same-footage.mp4"
+        alias.write_bytes(self.video.read_bytes())
+        inputs = {"material_protocol": material_catalog.PROTOCOL, "material_sources":[str(self.video), str(alias)]}
+        dest = self.root / "alias-report"
+        dest.mkdir()
+        with mock.patch.dict(os.environ, {"JY_SOURCE_LIBRARY":str(self.root / "empty-library")}), \
+                mock.patch.object(cli, "environment_report"), \
+                mock.patch.object(material_cache, "analyze_product") as analyze, \
+                mock.patch.object(window_catalog, "publish", return_value=initial):
+            result = cli._analyze_material_sources(inputs, self.root, dest, vision=True)
+        self.assertEqual(analyze.call_args.args[0]["material_sources"], [str(self.video.resolve())])
+        self.assertEqual({s["video"] for s in result["shots"]}, {str(self.video.resolve()),str(alias.resolve())})
+        window_catalog.validate(result)
 
     def test_match_offline_uses_true_frame_observations_without_source_media(self):
         table = self.ingest()

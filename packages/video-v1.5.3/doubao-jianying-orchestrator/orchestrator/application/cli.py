@@ -335,6 +335,30 @@ def cmd_scan(args) -> int:
     return _emit({"status": "SCANNED", "metadata": str(out)})
 
 
+def _analyze_material_sources(inputs, base, report_dir, *, vision, refresh=False, **options):
+    from ..vision import material_cache, material_catalog, source_library, window_catalog
+    collect = material_catalog.enabled(inputs) and vision
+    known, unseen, aliases = source_library.partition(inputs, base) if collect else ([], [], [])
+    if known and not unseen:
+        return window_catalog.combine_sources(known, None, report_dir, inputs)
+    env = environment_report(refresh=True) if refresh else environment_report()
+    scope = {**inputs, "material_sources": unseen} if known or aliases else inputs
+    result = material_cache.analyze_product(scope, base, report_dir, ffmpeg=env.get("ffmpeg"),
+        ffprobe=env.get("ffprobe"), vision=vision, **options)
+    if not collect:
+        return result
+    fresh = window_catalog.publish(result, report_dir, scope)
+    for original, signature, sha, index in aliases:
+        rows = [s for s in fresh.get("shots", []) if s.get("video") == original and s.get("source_sha256") == sha]
+        if not rows or not source_library.same_source(signature):
+            fresh.setdefault("pending_items", []).append({"type":"CATALOG_ALIAS_UNCONFIRMED", "source":signature["path"]})
+            fresh["ok"] = False
+            continue
+        known.extend({**s, "shot_id":f"alias_{index}_{s['shot_id']}", "video":signature["path"],
+                      "source_identity":signature} for s in rows)
+    return window_catalog.combine_sources(known, fresh, report_dir, inputs) if known or aliases else fresh
+
+
 def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> dict:
     """Create or consume task-local shot candidates; never writes a library."""
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -373,15 +397,10 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
                      and not material_catalog.enabled(analysis)
                      and not any(material_catalog.enabled(r) for r in analysis.get("shots") or [] if isinstance(r, dict)))
     observation_input = manifest if frozen_legacy else material_catalog.inputs(manifest)
-    env = environment_report(refresh=True)
     if analysis is None:
-        from ..vision import material_cache
-        result = material_cache.analyze_product(
-            observation_input, input_path.parent, report_dir, ffmpeg=env.get("ffmpeg"),
-            ffprobe=env.get("ffprobe"), vision=bool(manifest.get("vision_analysis", True)))
-        if material_catalog.enabled(observation_input) and manifest.get("vision_analysis", True):
-            return window_catalog.publish(result, report_dir, observation_input)
-        return result
+        return _analyze_material_sources(observation_input, input_path.parent, report_dir,
+                                         vision=bool(manifest.get("vision_analysis", True)), refresh=True)
+    env = environment_report(refresh=True)
     from ..vision import material_cache
     try:
         analysis = material_cache.refresh_external_analysis(
@@ -1285,15 +1304,11 @@ def cmd_analyze_shots(args) -> int:
     input_path = Path(args.input).expanduser().resolve()
     manifest = _read(input_path)
     report_dir = Path(args.report_dir).expanduser().resolve()
-    env = environment_report()
-    from ..vision import material_cache, material_catalog
-    result = material_cache.analyze_product(
-        material_catalog.inputs(manifest), input_path.parent, report_dir,
-        ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"),
-        threshold=args.threshold, min_shot_s=args.min_shot_s, vision=not args.no_vision)
-    from ..vision import window_catalog
-    if material_catalog.enabled(material_catalog.inputs(manifest)) and not args.no_vision:
-        result = window_catalog.publish(result, report_dir, material_catalog.inputs(manifest))
+    from ..vision import material_catalog, window_catalog
+    inputs = material_catalog.inputs(manifest)
+    result = _analyze_material_sources(inputs, input_path.parent, report_dir, threshold=args.threshold,
+                                       min_shot_s=args.min_shot_s, vision=not args.no_vision)
+    if material_catalog.enabled(inputs) and not args.no_vision:
         result["catalog_file"] = str(report_dir / window_catalog.FILENAME)
     ready = bool(result.get("ok")) and bool(result.get("shots"))
     result.update({"status": "SHOT_ANALYSIS_READY" if ready else "SHOT_ANALYSIS_PENDING",

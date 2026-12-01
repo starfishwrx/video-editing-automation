@@ -5,7 +5,7 @@ from pathlib import Path
 from .. import ai_editor_contract as contract
 from ..runtime.file_safety import atomic_write_text, file_lock
 from ..selection import ai_editor
-from . import evidence_store, material_cache, vision_analyzer
+from . import evidence_store, material_cache, source_library, vision_analyzer
 
 SCHEMA = "source-window-catalog-v1"
 FILENAME = "material_catalog.json"
@@ -107,6 +107,11 @@ def _observe(shot, cache, model):
     if any(shot.get(k) and shot[k] != sha for k in ("prepared_source_sha256", "source_sha256")):
         raise ValueError("CATALOG_SOURCE_CHANGED")
     lo, hi = (round(float(shot[k]) * 1e6) for k in ("source_start", "source_end"))
+    previous = source_library.lookup(sha, lo, hi)
+    if previous is not None:
+        return {"shot_id": shot["shot_id"], "video": signature["path"], "source_identity": signature,
+                "source_sha256": sha, "source_start": lo / 1e6, "source_end": hi / 1e6,
+                "status": "ready_for_matching", "overview": shot.get("description") or "", **previous}
     labels = shot.get("text_agreed") or []
     key = contract.digest([SCHEMA, PROMPT, model, sha, lo, hi, labels])
     dest = cache / key
@@ -158,7 +163,24 @@ def publish(analysis, directory, material_input):
              "shots": rows, "ok": bool(rows) and not pending, "pending_items": pending}
     table["catalog_id"] = contract.digest(table)
     atomic_write_text(directory / FILENAME, json.dumps(table, ensure_ascii=False, indent=2))
+    if not pending:
+        source_library.remember_complete(analysis.get("shots") or [], rows)
     return table
+
+
+def combine_sources(known, fresh, directory, material_input):
+    result = dict(fresh or {"schema": SCHEMA, "ok": True, "pending_items": [],
+                      "product": {k: material_input[k] for k in ("product", "sku", "product_key", "product_id") if material_input.get(k)},
+                      "observation_model": "as recorded in source library", "observation_protocol": {"mode": "source_library"}})
+    result.pop("catalog_id", None)
+    result["shots"] = [*known, *result.get("shots", [])]
+    result["sources"] = list(dict.fromkeys([s["video"] for s in known] + list(result.get("sources", []))))
+    result["reused_source_count"] = len({s["video"] for s in known})
+    result["catalog_id"] = contract.digest(result)
+    if result["ok"]:
+        validate(result)
+    atomic_write_text(directory / FILENAME, json.dumps(result, ensure_ascii=False, indent=2))
+    return result
 
 
 def validate(table):
