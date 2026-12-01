@@ -297,29 +297,36 @@ def sequence_conflict_details(segments: list[dict], *, source_reuse_limit: int |
                               ai_only: bool = False) -> list[tuple]:
     """Identify exact conflicting parts/windows so a repair cannot swap one conflict for another."""
     errors: list[tuple] = []
-    used: dict[str, list[tuple[int, int, int, int, bool]]] = {}
+    used: list[tuple[str, str, int, int, int, int, bool]] = []
     for index, segment in enumerate(segments, 1):
         if ai_only and not is_ai_segment(segment):
             continue
         for part_index, part in enumerate(segment.get("span_parts") or [segment], 1):
             receipt = part.get("ai_selection") or {}
             source = str(receipt.get("video") or part.get("video") or "")
+            source_path = os.path.normcase(os.path.normpath(source))
+            sha = str((receipt.get("catalog_reference") or {}).get("source_sha256") or "").lower()
+            if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+                sha = ""
             window = receipt.get("window_us") or {}
             try:
                 start, end = int(window["start"]), int(window["end"])
             except (KeyError, TypeError, ValueError):
                 return [("AI_EDITOR_SEQUENCE_RECEIPT_INVALID",)]
             sensitive = receipt.get("time_sensitive") is True
-            for previous, previous_part, a, b, was_sensitive in used.get(source, []):
+            for old_path, old_sha, previous, previous_part, a, b, was_sensitive in used:
+                if source_path != old_path and not (sha and sha == old_sha):
+                    continue
                 scarce_reuse = (receipt.get("sentence_kind") == "selling_point"
                                 and bool(receipt.get("scarce_reuse_reason"))
                                 and not (sensitive and was_sensitive and index <= previous + 1))
-                detail = (source, previous_part, part_index, a, b, start, end)
+                detail = ("sha256:" + sha if sha and sha == old_sha else source_path,
+                          previous_part, part_index, a, b, start, end)
                 if min(end, b) - max(start, a) > SOURCE_WINDOW_TOLERANCE_US and not scarce_reuse:
                     errors.append((f"AI_EDITOR_REPEATED_SOURCE_WINDOW:{previous}:{index}", *detail))
                 if sensitive and was_sensitive and index <= previous + 1 and start < a - SOURCE_WINDOW_TOLERANCE_US:
                     errors.append((f"AI_EDITOR_EXPERIMENT_TIME_REVERSED:{previous}:{index}", *detail))
-            used.setdefault(source, []).append((index, part_index, start, end, sensitive))
+            used.append((source_path, sha, index, part_index, start, end, sensitive))
     return errors + source_reuse_conflict_details(segments, source_reuse_limit)
 
 

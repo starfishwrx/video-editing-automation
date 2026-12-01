@@ -29,6 +29,43 @@ def _placed(row):
             "cuts": cuts, "context_evidence": receipt.get("context_evidence") or []}
 
 
+def repeated_displays(review_rows, directory):
+    """Compare placed facts across the entire cut, including distant and multi-part shots."""
+    strip = []
+    for row in review_rows:
+        placed = _placed(row)
+        for part, cut in enumerate(placed["cuts"], 1):
+            strip.append({"id": f"{placed['index']}.{part}", "copy": placed["copy"], **cut})
+    if len(strip) < 2:
+        return []
+    prompt = (
+        "你是整片审片员。按时间顺序对照已选窗口中的事实，比较片头、中段和片尾，包括同一句内的多个切镜。"
+        "找出不同镜头再次给观众展示相同的主体、动作和结果，且这次没有新增可见信息的位置。文件名、换手、换角度、"
+        "换背景及口播措辞都不能令相同展示变成新信息。观察不到的动作不要推测。"
+        "具体规格读字、数量证据、有进展的拆取过程、同一次实验的各阶段各有作用。请保留有信息的镜头。"
+        "每处冗余配一对不同的镜号，keep 是更值得保留的镜头，reconsider 是要重新选择的镜头，"
+        "reason 说明两处实际让观众看到了什么。没有冗余时填空数组。"
+        '返回 JSON {"pairs":[{"keep":"1.1","reconsider":"5.1","reason":"两镜重复的可见内容"}]}。\n'
+        + json.dumps(strip, ensure_ascii=False, separators=(",", ":"))
+    )
+    answer = ai_editor._call(prompt, directory / "whole-film-displays.json")
+    pairs = answer.get("pairs") if isinstance(answer, dict) else None
+    if not isinstance(pairs, list):
+        raise ValueError("CATALOG_VISUAL_REVIEW_INVALID")
+    valid_ids = {shot["id"] for shot in strip}
+    pending = []
+    for pair in pairs:
+        if not isinstance(pair, dict):
+            raise ValueError("CATALOG_VISUAL_REVIEW_INVALID")
+        keep, reconsider, why = (pair.get(k) for k in ("keep", "reconsider", "reason"))
+        if (not isinstance(keep, str) or not isinstance(reconsider, str) or keep == reconsider
+                or keep not in valid_ids or reconsider not in valid_ids or not isinstance(why, str) or not why.strip()):
+            raise ValueError("CATALOG_VISUAL_REVIEW_INVALID")
+        pending.append({"type": "CATALOG_REPEATED_VISUAL_ACTION", "keep": keep, "reconsider": reconsider,
+                        "index": int(reconsider.split(".")[0]), "message": why.strip()})
+    return pending
+
+
 def evaluate(review_rows, directory, *, frozen=()):
     """Return the supported subset for each proposed selling-point row.
 
