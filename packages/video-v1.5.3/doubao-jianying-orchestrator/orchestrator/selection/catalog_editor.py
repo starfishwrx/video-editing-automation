@@ -8,11 +8,17 @@ from ..policy import sentence_visuals
 from ..vision import window_catalog
 from . import ai_editor, catalog_planning, edit_history, shot_analyzer, shot_notes, timing_contract
 
-DIRECTIONS = """你是短视频剪辑员。只依据提供的素材事实、原文、真实句长和候选窗口进行完整编排。
+NARRATION_ALIGNMENT = (
+    "先按口播顺序判断每句此刻要让观众看到什么。在真实句长内，优先让主体、动作或结果随这句话出现。"
+    "同等可行的镜头，优先选关键内容更早看清、在屏时间足够的。邻镜可补充推论前提。"
+    "已有镜头贴合原句时优先保留；若改选，说明本句此时新增了什么可见信息。"
+)
+
+DIRECTIONS = NARRATION_ALIGNMENT + "\n" + """你是短视频剪辑员。只依据提供的素材事实、原文、真实句长和候选窗口进行完整编排。
 逐句看前后文和已经选定的画面：普通介绍或衔接可以用贴切的商品展示；卖点必须区分画面直接支持、依赖上下文、部分支持和仅展示。
 静态包装标称只能支持该标称，不能当成实验结果；动作及实验应保留必要条件、过程与结果。不同来源不能仅凭相似画面假定是同一次实验。
 证据可以来自相邻句实际选中的画面。上下文依赖须明确列出相邻句索引及该句实际选中的事实ID，不得引用未选入邻句真实窗口的事实。
-参考全文决定哪些事实共同表达含义，但不能用补充画面掩盖事实中明确的不确定或缺失。多个前提可以在相邻一句的真实选窗中共同成立，本句只需引用那些已选事实并用适当画面承接。
+参考全文决定哪些事实共同表达含义。借用前提时，本句仍应展示与当前口播相符的对象、动作或结果。画面未覆盖的内容要留在审片记录里。
 每句候选option_id已由原生窗口求解器检查；一次多镜需将audio_us分配给多个候选，总和必须等于本句audio_us，每段仍须包含全部引用事实及末帧。
 使用整数claim序号表明各段支持哪些已冻结卖点；未覆盖项自动保留为缺口。无需证明的展示镜，supports为空；卖点毫无依据时用illustration而非声称证明。
 返回 JSON {"rows":[{"index":1,"kind":"沿用输入类型","relation":"direct|context|partial|illustration|gap","reason":"具体画面与依据",
@@ -382,7 +388,9 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
     left, right = sorted(indices)
     if right - left != 1 or left not in selected or right not in selected:
         return None
-    required = _chosen_fact_ids(selected[left]) | _chosen_fact_ids(selected[right])
+    left_facts = _chosen_fact_ids(selected[left])
+    right_facts = _chosen_fact_ids(selected[right])
+    required = left_facts | right_facts
     if len(required) < 2:
         return None
     other = {i: segment for i, segment in selected.items() if i not in {left, right}}
@@ -439,7 +447,9 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
     if len(feasible) > 128:
         chosen = {round(i * (len(feasible) - 1) / 127) for i in range(128)}
         feasible = [feasible[i] for i in sorted(chosen)]
-    pairs = [{"pair_id": f"p{i}", "left_option_id": a["id"], "right_option_id": b["id"]}
+    pairs = [{"pair_id": f"p{i}", "left_option_id": a["id"], "right_option_id": b["id"],
+              "left_facts_in_original_line": sorted(left_facts.intersection(a["facts"])),
+              "right_facts_in_original_line": sorted(right_facts.intersection(b["facts"]))}
              for i, (a, b) in enumerate(feasible, 1)]
     offered = {}
     for index, position in ((left, 0), (right, 1)):
@@ -464,7 +474,8 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
     prompt = (DIRECTIONS + "\n只修复两个相邻句的重复源窗。先从feasible_pairs中选择一个pair_id；"
               "每个pair_id的左右窗口已通过不重叠检查，并共同保留原先选中的全部事实。"
               "两句只需填写claim_indices、context_evidence和理由；程序按pair_id绑定窗口及真实句长。"
-              "若一窗集中多个前提，另一句可以用承接画面并引用该邻句实际事实。"
+              "先比较左右各句在自身时长内能看见什么。left_facts_in_original_line与right_facts_in_original_line列出仍在原句的旧事实。"
+              "替代来源也可以贴合本句。优先保留原句已经说准的画面，再考虑另一句所需的补充。"
               "不得从独立状态推断中间动作，其他句窗口保持不变。"
               "只返回 JSON {\"pair_id\":\"p1\",\"rows\":[{\"index\":1,\"claim_indices\":[],"
               "\"context_evidence\":[],\"reason\":\"...\"}]}，两句按原顺序。\n" + _json(payload))

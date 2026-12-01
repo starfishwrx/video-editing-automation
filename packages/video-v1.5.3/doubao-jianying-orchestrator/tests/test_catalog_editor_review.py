@@ -180,7 +180,8 @@ class CatalogReviewTest(unittest.TestCase):
         def model(prompt, path):
             payload = json.loads(prompt.rsplit("\n", 1)[-1])
             self.assertEqual(payload["feasible_pairs"], [
-                {"pair_id": "p1", "left_option_id": "group", "right_option_id": "other"}])
+                {"pair_id": "p1", "left_option_id": "group", "right_option_id": "other",
+                 "left_facts_in_original_line": ["a/1"], "right_facts_in_original_line": []}])
             self.assertEqual(list(payload["facts"]), sorted(payload["facts"]))
             return {"pair_id": "p1", "rows": [
                 {"index": 1, "claim_indices": [1], "reason": "合并"},
