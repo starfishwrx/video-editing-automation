@@ -129,10 +129,14 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     from tools.first_pass import revision_work_root
     if revision_work_root(task, work) != work:
         return "build", "NEW_SCRIPT_REVISION"
+    amendment = None
     if prior and prior.get("input_key") != _input_key(task):
+        from tools.workflow.bgm_preflight_recovery import authorized_amendment
+        amendment = authorized_amendment(task, work, prior)
         # A scheduled tick is not permission to overwrite a frozen run. Queue
         # edits require a new record or explicit, targeted recovery/reset.
-        return None, "TASK_INPUT_CHANGED_REQUIRES_RESET"
+        if not amendment:
+            return None, "TASK_INPUT_CHANGED_REQUIRES_RESET"
     if done.get("status") == "OK":
         return None, "ALREADY_COMPLETED"
     if done.get("drafts"):
@@ -160,7 +164,7 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     attempts = int(prior.get("build_attempts", 0))
     repair = False
     if done or attempts:
-        retryable = done.get("retryable") is True or prior.get("retryable") is True
+        retryable = done.get("retryable") is True or prior.get("retryable") is True or bool(amendment)
         if not retryable:
             from tools.workflow import selection_recovery
             name = str(task.get("title") or rid).strip()
@@ -171,7 +175,8 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
                 return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
     if attempts >= MAX_BUILD_ATTEMPTS:
         return None, "BUILD_RETRY_LIMIT"
-    return "build", ("OPERATOR_CLASSIFICATION_REPAIR" if repair else
+    return "build", ("OPERATOR_BGM_AUTO_AFTER_PREFLIGHT" if amendment else
+                     "OPERATOR_CLASSIFICATION_REPAIR" if repair else
                      "NEW_TASK" if not attempts else "BOUNDED_TRANSIENT_RETRY")
 
 
@@ -251,6 +256,13 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             if "attempt" in row:
                 return
             prior = records.setdefault(rid.casefold(), {"input_key": _input_key(tasks_by_id[rid])})
+            if row.get("reason") == "OPERATOR_BGM_AUTO_AFTER_PREFLIGHT":
+                from tools.workflow.bgm_preflight_recovery import authorized_amendment
+                amendment = authorized_amendment(tasks_by_id[rid], work, prior)
+                if not amendment:
+                    raise ValueError("BGM_PREFLIGHT_AMENDMENT_CHANGED")
+                prior.setdefault("input_amendments", []).append({**amendment, "applied_at": _now()})
+                prior["input_key"] = amendment["new_input_key"]
             key = actual_stage + "_attempts"
             prior[key] = int(prior.get(key, 0)) + 1
             prior.update(last_stage=actual_stage, last_attempt_at=_now(), retryable=False)

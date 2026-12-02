@@ -43,6 +43,12 @@ def revision_work_root(task, work):
         return work
     original = read(work / rid / "task.json", {})
     done = read(work / rid / "done.json", {})
+    # A missing-music preflight correction must retain the existing budget;
+    # routing it to a fresh revision would bypass the approval/receipt checks.
+    from tools.workflow.bgm_preflight_recovery import is_bgm_only_preflight_edit
+    if is_bgm_only_preflight_edit(task, original, done,
+                                  has_request=(work / rid / "bgm_preflight_recovery_request.json").is_file()):
+        return work
     old = done.get("first_pass_script_sha256") or (revision(original["script"]) if original.get("script") else None)
     current = revision(script)
     scope = visual_scope(task)
