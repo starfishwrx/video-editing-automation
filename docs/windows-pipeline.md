@@ -37,6 +37,8 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 队列是 JSON 任务列表，或 `{"tasks": [...]}`。沿用既有 worker 字段：`record_id`、`title`、`script`、`product`、`category`、`sku`、`material_dir`、`count`、`voice`、`bgm` 等。素材目录必须对运行账号可读，支持本机目录和已可访问的共享目录；脚本不依赖宿主私有的挂载辅助文件。任务获取方负责把任务写入此本地队列，本入口不自行拉取飞书任务。
 
+独立执行 `tools.eval_bootstrap` 冻结输入时，标准队列的 `material_dir` 即为素材目录；只有显式提供 `material_dir_z` 时才优先使用后者。两个字段都为空时直接报 `MATERIAL_DIRECTORY_MISSING`，不会扫描当前工作目录。商品身份仍按原任务的 `material_dir` 核对。
+
 需要固定已有逐句配音时，任务可在 `manifest.segments` 中提供按顺序排列的 `{"text": "原句", "audio": "绝对音频文件路径", "audio_mode": "file"}`；`script` 仍须完整填写，逐句拼接必须与原文一致。每句都须提供真实可读的音频，字段只接受这三项，不导入旧选镜或自报时长。入口在素材视觉分析前校验文件；使用原音频及实测时长，不重新合成。缺失、损坏或文案不一致会明确阻断。
 
 需要固定素材范围时，可在任务中提供非空的 `material_sources` 绝对路径列表；素材准备和建稿共用该列表，目录中后来增加的文件不会自动加入。清单缺失、重复、不可读或与素材索引筛选结果冲突时会阻断，不自动扩大范围。

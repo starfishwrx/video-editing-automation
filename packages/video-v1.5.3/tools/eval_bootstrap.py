@@ -42,7 +42,11 @@ def resolve_identity(task: dict, mapping: dict) -> dict:
 
 
 def source_files(task: dict, runtime_root: Path, index_path: Path | None) -> list[Path]:
-    root = Path(str(task.get("material_dir_z") or ""))
+    override = str(task.get("material_dir_z") or "").strip()
+    root_value = override or str(task.get("material_dir") or "").strip()
+    if not root_value:
+        raise ValueError("MATERIAL_DIRECTORY_MISSING")
+    root = Path(root_value)
     if not root.is_dir() or root.is_symlink():
         raise ValueError("MATERIAL_DIRECTORY_MISSING")
     if index_path is not None:
