@@ -33,6 +33,82 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
+BRIEF_RULES = (
+    "按语境判断每句的沟通目的：普通衔接、号召或产品介绍可用 hook 或 product_intro，"
+    "明确规格、性能、数字、比较或其他客观承诺应使用 selling_point，问句也不例外。"
+    "selling_point 必须有一个或多个 claims；hook 和 product_intro 的 claims 必须是空数组。"
+    "每项 claim 必须是本句原文中连续出现的非空原词，不得重复、改写或遗漏关键条件和结果。"
+    "分开可独立展示的卖点，同一实验证明所需条件及结果保留在一起。不要按单一词语机械分类。"
+    '返回 JSON {"lines":[{"index":1,"kind":"selling_point|hook|product_intro","claims":["原文中的连续词句"]}]}。'
+)
+
+
+def _brief_row_issue(entry, line):
+    if not isinstance(entry, dict) or type(entry.get("index")) is not int or entry["index"] != line["index"]:
+        return "INDEX_OR_ROW_INVALID"
+    kind, claims = entry.get("kind"), entry.get("claims")
+    if not isinstance(kind, str) or kind not in contract.KINDS or not isinstance(claims, list):
+        return "KIND_OR_CLAIMS_INVALID"
+    if any(not isinstance(c, str) or not c.strip() or c not in line["text"] for c in claims):
+        return "CLAIM_NOT_LITERAL"
+    if len(set(claims)) != len(claims):
+        return "DUPLICATE_CLAIMS"
+    if (kind == "selling_point") != bool(claims):
+        return "KIND_CLAIMS_CONFLICT"
+    return None
+
+
+def _brief_lines(brief, lines, calls):
+    """Keep valid decisions and ask the model once to repair only invalid rows."""
+    rows = brief.get("lines") if isinstance(brief, dict) else None
+    rows = rows if isinstance(rows, list) else []
+    expected = {line["index"]: line for line in lines}
+    by_index = {index: [] for index in expected}
+    unbound = []
+    for row in rows:
+        index = row.get("index") if isinstance(row, dict) else None
+        if type(index) is int and index in by_index:
+            by_index[index].append(row)
+        else:
+            unbound.append(row)
+    accepted, repairs = {}, []
+    for line in lines:
+        candidates = by_index[line["index"]]
+        issue = ("MISSING_OR_DUPLICATE_INDEX" if len(candidates) != 1
+                 else _brief_row_issue(candidates[0], line))
+        if not issue:
+            accepted[line["index"]] = candidates[0]
+            continue
+        # A malformed classification cannot erase any verbatim claim already
+        # proposed for this sentence; only the model may supply the repair.
+        keep = []
+        for candidate in candidates:
+            claims = candidate.get("claims") if isinstance(candidate, dict) else None
+            for claim in claims if isinstance(claims, list) else []:
+                if isinstance(claim, str) and claim.strip() and claim in line["text"] and claim not in keep:
+                    keep.append(claim)
+        repairs.append({"index": line["index"], "text": line["text"], "issue": issue,
+                        "previous": candidates, "must_retain_claims": keep})
+    if repairs or unbound:
+        prompt = ("只修复下列不合规句子的分类；其他句已有合法结果，不要重新输出或修改。"
+                  + BRIEF_RULES + "不得删除 must_retain_claims 中原已提出且逐字成立的卖点。"
+                  "无匹配原句的多余行不能作为任何句的结论。只返回待修复 index，数量和顺序与待修复列表一致。\n"
+                  + _json({"script_context": lines, "repairs": repairs, "unbound_rows": unbound}))
+        response = ai_editor._call(prompt, calls / "script-repair-1.json")
+        repaired = response.get("lines") if isinstance(response, dict) else None
+        if (not isinstance(repaired, list) or len(repaired) != len(repairs)
+                or any(_brief_row_issue(row, expected[spec["index"]])
+                       or not set(spec["must_retain_claims"]).issubset(row["claims"])
+                       for row, spec in zip(repaired, repairs))):
+            raise ValueError("CATALOG_BRIEF_INVALID_AFTER_REPAIR")
+        accepted.update({row["index"]: row for row in repaired})
+    resolved = [accepted[line["index"]] for line in lines]
+    if repairs or unbound:
+        atomic_write_text(calls / "script-resolved.json", _json({"lines": resolved,
+            "repaired_indices": [row["index"] for row in repairs], "unbound_rows": unbound}))
+    return resolved
+
+
 def _inventory(manifest, table):
     openings = []
     history = edit_history.candidate_history(manifest, table["shots"], openings=openings)
@@ -867,20 +943,11 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                   "catalog_id": table["catalog_id"], "ok": False}
         atomic_write_text(directory / "state.json", _json(marker))
         calls = directory / contract.digest([ai_editor._editor_model(), table["catalog_id"]])[:16]
-        brief = ai_editor._call("只读原稿及画面备注，逐句确定类型和必须对照的卖点原词，包含数字、条件、比较对象和结果。"
-            "按语境区分沟通目的：普通衔接或号召可以作为hook并承接展示，明确规格、性能或客观承诺仍是卖点，问句也不例外；不要按单一词语机械分类。分开可独立展示的卖点，同一实验证明所需条件及结果保留在一起。"
-            '返回 JSON {"lines":[{"index":1,"kind":"selling_point 或 hook 或 product_intro","claims":["原文中的连续词句"]}]}。'
-            + _json(lines), calls / "script.json")
-        outline = brief["lines"]
-        if not isinstance(outline, list) or len(outline) != len(lines):
-            raise ValueError("CATALOG_BRIEF_INVALID")
+        brief = ai_editor._call("只读原稿及画面备注，逐句确定类型和必须对照的卖点原词。"
+                                + BRIEF_RULES + "\n" + _json(lines), calls / "script.json")
+        outline = _brief_lines(brief, lines, calls)
         for line, entry in zip(lines, outline):
-            claims, kind = entry["claims"], entry["kind"]
-            if (entry["index"] != line["index"] or kind not in contract.KINDS or not isinstance(claims, list)
-                    or (kind == "selling_point") != bool(claims) or len(set(claims)) != len(claims)
-                    or any(not isinstance(c, str) or not c.strip() or c not in line["text"] for c in claims)):
-                raise ValueError("CATALOG_BRIEF_INVALID")
-            line.update(kind=kind, claims=claims)
+            line.update(kind=entry["kind"], claims=entry["claims"])
         inventory, evidence, openings = _inventory(manifest, table)
         frozen_context = []
         for index, segment in frozen.items():

@@ -63,6 +63,51 @@ class WindowCatalogTest(unittest.TestCase):
         self.assertTrue(all(len(call.args) == 2 for call in model.call_args_list))
         return result
 
+    def test_brief_repairs_only_invalid_line_and_keeps_literal_claims(self):
+        lines = [{"index": 1, "text": "先开箱"},
+                 {"index": 2, "text": "这是100%纯棉的超薄产品"},
+                 {"index": 3, "text": "现在看一看"}]
+        brief = {"lines": [{"index": 1, "kind": "hook", "claims": []},
+                 {"index": 2, "kind": "product_intro", "claims": ["100%纯棉", "超薄"]},
+                 {"index": 3, "kind": "hook", "claims": []}]}
+        repaired = {"lines": [{"index": 2, "kind": "selling_point", "claims": ["100%纯棉", "超薄"]}]}
+        calls = self.root / "brief"; calls.mkdir()
+        with mock.patch.object(ai_editor, "_call", return_value=repaired) as model:
+            result = catalog_editor._brief_lines(brief, lines, calls)
+        model.assert_called_once()
+        self.assertEqual(model.call_args.args[1].name, "script-repair-1.json")
+        self.assertEqual(result, [brief["lines"][0], repaired["lines"][0], brief["lines"][2]])
+        self.assertEqual(json.loads((calls / "script-resolved.json").read_text(encoding="utf-8"))["repaired_indices"], [2])
+        prompt = model.call_args.args[0]
+        self.assertIn('"must_retain_claims":["100%纯棉","超薄"]', prompt)
+        self.assertIn("其他句已有合法结果", prompt)
+
+    def test_brief_repair_cannot_drop_existing_claim_or_retry_twice(self):
+        lines = [{"index": 1, "text": "100%纯棉的超薄产品"}]
+        brief = {"lines": [{"index": 1, "kind": "product_intro", "claims": ["100%纯棉", "超薄"]}]}
+        for broken in ({"lines": [{"index": 1, "kind": "hook", "claims": []}]},
+                       {"lines": [{"index": 1, "kind": "selling_point", "claims": ["100%纯棉"]}]},
+                       {"lines": [{"index": 1, "kind": "selling_point", "claims": ["100%纯棉", "虚构"]}]},
+                       {"lines": [{"index": 2, "kind": "hook", "claims": []}]}):
+            with self.subTest(broken=broken), mock.patch.object(ai_editor, "_call", return_value=broken) as model:
+                with self.assertRaisesRegex(ValueError, "CATALOG_BRIEF_INVALID_AFTER_REPAIR"):
+                    catalog_editor._brief_lines(brief, lines, self.root)
+                model.assert_called_once()
+
+    def test_brief_repair_handles_missing_duplicate_and_unhashable_rows(self):
+        lines = [{"index": 1, "text": "第一句"}, {"index": 2, "text": "第二句"}]
+        for brief in ({"lines": [{"index": 1, "kind": "hook", "claims": []}]},
+                      {"lines": [{"index": 1, "kind": "hook", "claims": []},
+                                 {"index": 2, "kind": ["bad"], "claims": [{}]}]},
+                      {"lines": [{"index": 1, "kind": "hook", "claims": []},
+                                 {"index": 2, "kind": "hook", "claims": []},
+                                 {"index": 2, "kind": "hook", "claims": []}]}):
+            answer = {"lines": [{"index": 2, "kind": "hook", "claims": []}]}
+            with self.subTest(brief=brief), mock.patch.object(ai_editor, "_call", return_value=answer) as model:
+                result = catalog_editor._brief_lines(brief, lines, self.root)
+                self.assertEqual(result, [brief["lines"][0], answer["lines"][0]])
+                model.assert_called_once()
+
     def test_cross_job_source_library_reuses_equal_bytes_without_vision(self):
         table = self.ingest()
         sha = contract.file_sha256(self.video)
