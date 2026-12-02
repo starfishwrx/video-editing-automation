@@ -367,6 +367,19 @@ class VisionClientTests(unittest.TestCase):
         unsafe = client._parse_response(
             b'{"error":{"code":"api_key_secret","message":"private"}}', 400, {}, None)
         self.assertNotIn("provider_error_code", unsafe.metadata)
+        self.assertNotIn("provider_error_hint", unsafe.metadata)
+
+    def test_bad_request_saves_fixed_hint_without_the_provider_message(self):
+        message = "image file size exceeds the limit; private text must not be stored"
+        with LocalHTTP({"status": 400, "payload": {"error": {"code": "invalid_request", "message": message}}}) as server:
+            result = self.call(server)
+        self.assertEqual(result.error_code, "INVALID_REQUEST")
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.metadata.get("provider_error_hint"), "IMAGE_BYTES_EXCEEDED")
+        ledger = self.output.with_suffix(".call.json").read_text(encoding="utf-8")
+        self.assertIn("IMAGE_BYTES_EXCEEDED", ledger)
+        self.assertNotIn(message, ledger)
+        self.assertEqual(len(server.calls), 1)
 
     def test_format_and_schema_repair_share_two_attempt_budget(self):
         with LocalHTTP({"payload": answer("invalid JSON")},
