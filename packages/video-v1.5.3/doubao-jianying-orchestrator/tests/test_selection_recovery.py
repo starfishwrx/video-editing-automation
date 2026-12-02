@@ -241,6 +241,48 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(review.call_count, 1)
         self.assertEqual(plan['window_repair_attempts'][key]['status'], 'reviewed')
 
+    def test_interrupted_placement_resumes_same_window_at_budget_limit(self):
+        plan = self.plan()
+        sentence, shot = plan["sentences"][0], self.analysis["shots"][0]
+        window = (2_000_000, 4_000_000)
+        bounds = {"start": window[0], "end": window[1]}
+        plan["window_repair_attempts"] = {
+            key: {"index": 1, "status": "rejected"} for key in ("first", "second")}
+
+        with patch.object(editor, "_review_placement_window", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            editor._review_proposed_window(self.manifest, plan, self.root, sentence, shot, window,
+                                           attempt_metadata={"original_source_start_us": window[0]})
+
+        interrupted = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        attempts = interrupted["window_repair_attempts"]
+        key = next(k for k, attempt in attempts.items() if attempt["status"] == "reviewing")
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[key]["window_us"], bounds)
+
+        damaged = copy.deepcopy(interrupted)
+        damaged["window_repair_attempts"][key]["window_us"]["end"] += 1
+        with patch.object(editor, "_review_placement_window") as review:
+            self.assertIsNone(editor._review_proposed_window(
+                self.manifest, damaged, self.root, sentence, shot, window))
+        review.assert_not_called()
+
+        parent = interrupted["reviews"]["1"][0]
+        reviewed = {**parent, "placement_review": True, "placement_verdict": "suitable",
+                    "review_window_us": bounds,
+                    "evidence_intervals_us": [{"start": 2_100_000, "end": 3_000_000}]}
+        with patch.object(editor, "_review_placement_window", return_value=reviewed) as review:
+            self.assertEqual(editor._review_proposed_window(
+                self.manifest, interrupted, self.root, sentence, shot, window), key)
+        self.assertEqual(review.call_args.args[2]["source_start"], 2.0)
+        self.assertEqual(review.call_args.args[2]["source_end"], 4.0)
+        review.assert_called_once()
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[key]["status"], "reviewed")
+        self.assertEqual(attempts[key]["original_source_start_us"], window[0])
+        self.assertEqual(interrupted["window_reviews"][key]["evidence_intervals_us"],
+                         reviewed["evidence_intervals_us"])
+
     def test_invalid_inapplicable_taxonomy_is_recorded_without_granting_support(self):
         model = {"sentences": [{**s, "scene_ids": ["absorb_rewet"]} for s in self.sentences], "display_pool_ids": []}
         with patch.object(editor, "_call", return_value=copy.deepcopy(model)):

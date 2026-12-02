@@ -2273,7 +2273,20 @@ def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *
     if continuation_protocol:
         identity.append(continuation_protocol)
     key = contract.digest(identity)[:24]
+    continuation = sentence.get("action_continuation") is True
+    if continuation:
+        mode = "hook_neighbor" if sentence.get("hook_neighbor_context") else "continuation"
+    else:
+        mode = "placement" if parent else "semantic"
+    proposal = {"index": index, "shot_id": shot["shot_id"], "window_us": {"start": window[0], "end": window[1]},
+                "status": "reviewing", "mode": mode}
+    if continuation_protocol:
+        proposal["review_protocol"] = continuation_protocol
+    if attempt_metadata:
+        proposal.update(attempt_metadata)
+
     attempts = plan.setdefault("window_repair_attempts", {})
+    resume_review = False
     if key in attempts:
         # A process may stop after saving a valid review but before attaching
         # it to the selected part. Resume only the exact persisted evidence.
@@ -2285,6 +2298,13 @@ def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *
         if (attempt.get("status") == "failed"
                 and failure_fields(str(attempt.get("reason") or "")).get("retryable")):
             del attempts[key]
+        elif attempt.get("status") == "reviewing":
+            # The window was registered before requesting pixels. Finish the same
+            # review using its bound response or remaining transport budget.
+            if any(attempt.get(field) != proposal.get(field)
+                   for field in ("index", "shot_id", "window_us", "mode", "review_protocol", "phase")):
+                return None
+            resume_review = True
         else:
             if not isinstance(saved, dict):
                 return None
@@ -2325,23 +2345,16 @@ def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *
                     return None
                 return key
             return None
-    continuation = sentence.get("action_continuation") is True
-    prior = [v for v in attempts.values() if isinstance(v, dict) and v.get("index") == index]
-    # Failed crops of this sentence's own shot do not spend the one look at the previous action.
-    if continuation:
-        mode = "hook_neighbor" if sentence.get("hook_neighbor_context") else "continuation"
-        if any(v.get("mode") == mode and v.get("review_protocol") == continuation_protocol for v in prior):
+    if not resume_review:
+        prior = [v for v in attempts.values() if isinstance(v, dict) and v.get("index") == index]
+        # Failed crops of this sentence's own shot do not spend the one look at the previous action.
+        if continuation:
+            if any(v.get("mode") == mode and v.get("review_protocol") == continuation_protocol for v in prior):
+                return None
+        elif len(prior) >= 3:
             return None
-    elif len(prior) >= 3:
-        return None
-    attempts[key] = {"index": index, "shot_id": shot["shot_id"],
-                     "window_us": {"start": window[0], "end": window[1]}, "status": "reviewing",
-                     "mode": mode if continuation else ("placement" if parent else "semantic")}
-    if continuation_protocol:
-        attempts[key]["review_protocol"] = continuation_protocol
-    if attempt_metadata:
-        attempts[key].update(attempt_metadata)
-    _save(directory / "plan.json", plan)
+        attempts[key] = proposal
+        _save(directory / "plan.json", plan)
     cropped = {**shot, "source_start": window[0] / 1e6, "source_end": window[1] / 1e6}
     try:
         if parent:
