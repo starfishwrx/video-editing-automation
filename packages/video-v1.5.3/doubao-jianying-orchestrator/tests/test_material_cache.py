@@ -244,6 +244,87 @@ class MaterialCacheTests(unittest.TestCase):
             self.assertEqual(got["pending_items"][0]["type"], "MATERIAL_DURATION_RECHECK_FAILED")
             api.assert_not_called()
 
+    def test_refresh_reuses_confirmed_duration_for_identical_source_and_tools(self):
+        analysis = {"shots": [{"video": str(self.video), "source_end": 4.167}]}
+        bound = {"duration_us": 4_166_667, "source": "ffprobe_video_stream", "confidence": "HIGH"}
+
+        def probe(path, *, on_confirmed, **kwargs):
+            on_confirmed(bound)
+            return bound
+
+        def refresh():
+            return material_cache.refresh_external_analysis(analysis, self.root, ffprobe="ffprobe", ffmpeg=None)
+
+        with mock.patch.dict(os.environ, {"JY_MATERIAL_EVIDENCE_DB": str(self.root / "media.sqlite3")}), \
+                mock.patch.object(material_cache, "_duration_protocol", return_value="reader-one") as protocol, \
+                mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=probe) as live:
+            original = refresh()
+            self.assertEqual(refresh(), original)
+            self.assertEqual(live.call_count, 1)
+            original_stat = self.video.stat()
+            self.video.write_bytes(b"new content")
+            os.utime(self.video, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            changed = refresh()
+            self.assertNotEqual(changed["shots"][0]["prepared_source_sha256"],
+                                original["shots"][0]["prepared_source_sha256"])
+            self.assertEqual(live.call_count, 2)
+            protocol.return_value = "reader-two"
+            self.assertEqual(refresh(), changed)
+            self.assertEqual(live.call_count, 3)
+            stale = {"shots": [{"video": str(self.video), "source_end": 4.3}]}
+            with self.assertRaisesRegex(ValueError, "MATERIAL_GEOMETRY_REQUIRES_REANALYSIS"):
+                material_cache.refresh_external_analysis(stale, self.root, ffprobe="ffprobe", ffmpeg=None)
+            self.assertEqual(live.call_count, 3)
+
+    def test_cold_preparation_seeds_the_duration_for_first_selection(self):
+        bound = {"duration_us": 9_400_000, "source": "ffprobe_video_stream", "confidence": "HIGH"}
+
+        def prepare(manifest, base, report, *, on_confirmed_duration, **kwargs):
+            on_confirmed_duration(bound)
+            outcome = self.raw(manifest, base, report, **kwargs)
+            outcome["shots"][0]["material_duration_confidence"] = "HIGH"
+            return outcome
+
+        with mock.patch.dict(os.environ, {"JY_MATERIAL_EVIDENCE_DB": str(self.root / "media.sqlite3")}), \
+                mock.patch.object(material_cache, "_duration_protocol", return_value="reader-one"), \
+                mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=prepare), \
+                mock.patch.object(timing_contract, "probe_material_duration_us") as live:
+            prepared = material_cache.analyze_product(self.manifest, self.root, self.root / "report",
+                                                      ffprobe="ffprobe", vision=False)
+            refreshed = material_cache.refresh_external_analysis(prepared, self.root,
+                                                                 ffprobe="ffprobe", ffmpeg=None)
+        live.assert_not_called()
+        self.assertEqual(refreshed["shots"][0]["material_duration_us"], 9_400_000)
+
+    def test_single_reader_result_is_not_persisted(self):
+        analysis = {"shots": [{"video": str(self.video), "source_end": 4.167}]}
+        bound = {"duration_us": 4_166_667, "source": "ffprobe_video_stream", "confidence": "HIGH"}
+        with mock.patch.dict(os.environ, {"JY_MATERIAL_EVIDENCE_DB": str(self.root / "media.sqlite3")}), \
+                mock.patch.object(material_cache, "_duration_protocol", return_value="reader-one"), \
+                mock.patch.object(timing_contract, "probe_material_duration_us", return_value=bound) as live:
+            for _ in range(2):
+                material_cache.refresh_external_analysis(analysis, self.root, ffprobe="ffprobe", ffmpeg=None)
+        self.assertEqual(live.call_count, 2)
+
+    def test_refresh_uses_independent_media_slots_and_preserves_shot_order(self):
+        other = self.root / "other.mp4"
+        other.write_bytes(b"second source")
+        paths = [self.video, other, self.video]
+        analysis = {"shots": [{"video": str(path), "source_end": 3.0} for path in paths]}
+        joined = threading.Barrier(2)
+
+        def probe(path, **kwargs):
+            joined.wait(timeout=5)
+            return {"duration_us": 4_000_000 if path == self.video else 5_000_000,
+                    "source": "ffprobe_video_stream", "confidence": "HIGH"}
+
+        with mock.patch.dict(os.environ, {"JY_VISION_PREP_SLOTS": "2", "JY_SOURCE_PREP_SLOTS": "2"}), \
+                mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=probe) as live:
+            refreshed = material_cache.refresh_external_analysis(analysis, self.root, ffprobe="ffprobe", ffmpeg=None)
+        self.assertEqual(live.call_count, 2)
+        self.assertEqual([row["video"] for row in refreshed["shots"]], [str(path) for path in paths])
+        self.assertEqual([row["material_duration_us"] for row in refreshed["shots"]], [4_000_000, 5_000_000, 4_000_000])
+
     def test_match_shots_refreshes_external_analysis_and_blocks_low_before_model(self):
         source = self.root / "manifest.json"
         source.write_text(json.dumps({"selection_mode": "ai_editor"}), encoding="utf-8")

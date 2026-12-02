@@ -951,11 +951,16 @@ def main() -> int:
         frame_issues: list[str] = []
         if not ffmpeg:
             frame_issues.append("FFMPEG_MISSING")
+        from orchestrator.vision import vision_analyzer
+
         claim_frames: dict[int, list[dict[str, Any]]] = {}
         expected_frames = 0
-        for claim, rows in claim_rows:
+        def sample_claim(job):
+            position, (claim, rows) = job
+            fps = 30.0
             if ai_mode and claim.get("selection_mode") == "ai_editor":
-                plan = ai_editor_qc.frame_plan(claim, rows, fps=float(info.get("fps") or 30))
+                fps = float(info.get("fps") or 30)
+                plan = ai_editor_qc.frame_plan(claim, rows, fps=fps)
             elif ai_mode:
                 plan = [(row, f"p{n}_{label}", fraction) for n, row in enumerate(rows, 1)
                         for label, fraction in (("start", 0.05), ("mid", 0.5), ("end", 0.95))]
@@ -964,8 +969,8 @@ def main() -> int:
             else:
                 plan = [(row, f"p{n}", 0.5) for n, row in enumerate(rows, 1)]
                 plan.append((rows[-1], "end", 0.9))
-            expected_frames += len(plan)
-            frames = claim_frames.setdefault(claim["index"], [])
+            expected = len(plan)
+            frames, errors = [], []
             sampled_outputs = set()
             part_order = {r["index"]: n for n, r in enumerate(rows)}
             for row, suffix, fraction in plan:
@@ -977,10 +982,9 @@ def main() -> int:
                 if "_output" in suffix:
                     if (row["index"], suffix) in sampled_outputs:
                         # A bounded first-tick recovery already supplied this exact display frame.
-                        expected_frames -= 1
+                        expected -= 1
                         continue
-                    located = _prepare_media(_locate_output_sample, ffmpeg, row, float(info.get("fps") or 30),
-                                             frame_dir, suffix)
+                    located = _prepare_media(_locate_output_sample, ffmpeg, row, fps, frame_dir, suffix)
                     ok, error = bool(located), "OUTPUT_FRAME_MISSING"
                     if located:
                         suffix, frame, seconds = located["suffix"], pathlib.Path(located["path"]), located["timestamp"]
@@ -992,7 +996,7 @@ def main() -> int:
                         _resume_sample_frame, ffmpeg, pathlib.Path(row["source"]), seconds, frame,
                         source_start=row["source_start"], suffix=suffix)
                 if not ok:
-                    frame_issues.append(f"FRAME_EXTRACT_FAILED:S{row['index']:02d}:{suffix}:{error}")
+                    errors.append(f"FRAME_EXTRACT_FAILED:S{row['index']:02d}:{suffix}:{error}")
                     continue
                 item = {
                     "path": str(frame), "label": f"S{claim['index']:02d} {suffix}",
@@ -1002,21 +1006,24 @@ def main() -> int:
                     "timeline_part": part_order[row["index"]], **output_evidence,
                 }
                 frames.append(item)
-                frame_items.append(item)
+            return position, (claim["index"], frames, errors, expected)
+
+        # Claim rows partition the timeline, so jobs have distinct frame paths.
+        # Sampling within each claim stays ordered for first-tick recovery.
+        sampled = vision_analyzer._call_indexed(list(enumerate(claim_rows)), sample_claim,
+                                                load_policy().prep_workers)
+        for position in range(len(claim_rows)):
+            index, frames, errors, expected = sampled[position]
+            claim_frames.setdefault(index, []).extend(frames)
+            frame_items.extend(frames)
+            frame_issues.extend(errors)
+            expected_frames += expected
         result["issues"].extend(frame_issues)
         result["checks"].append({"name": "fresh_source_frames", "status": "FAIL" if frame_issues else "PASS", "count": len(frame_items)})
         if frame_issues or not claim_rows or len(frame_items) < max(2, expected_frames):
             result["warnings"].append("FRESH_FRAME_EVIDENCE_INCOMPLETE")
             result["uncertified"] = True
         else:
-            try:
-                from orchestrator.vision import vision_analyzer
-            except ModuleNotFoundError:
-                # Direct execution puts .../orchestrator on sys.path, not its
-                # package parent.  Add the skill root so this helper works
-                # both as `python -m` and as a file path from the worker.
-                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-                from orchestrator.vision import vision_analyzer
             sheet = report_dir / "draft_visual_qc_contact_sheet.jpg"
             if not _prepare_media(vision_analyzer._write_sheet, frame_items, sheet, columns=6, tile_width=260, tile_height=190, ffmpeg=ffmpeg):
                 result["issues"].append("CONTACT_SHEET_FAILED")

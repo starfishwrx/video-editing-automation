@@ -156,6 +156,10 @@ CREATE INDEX IF NOT EXISTS usage_run ON usage(run,stage);
 CREATE TABLE IF NOT EXISTS preparations (
     sha TEXT NOT NULL, protocol TEXT NOT NULL, record_path TEXT NOT NULL,
     PRIMARY KEY(sha,protocol));
+CREATE TABLE IF NOT EXISTS duration_probes (
+    source_key TEXT NOT NULL, protocol TEXT NOT NULL,
+    duration_us INTEGER NOT NULL CHECK(duration_us>0), reader TEXT NOT NULL,
+    PRIMARY KEY(source_key,protocol));
 """
 
 
@@ -405,3 +409,19 @@ def preparation(sha, policy, save=None, *, preserve_existing=False):
         row = db.execute("SELECT record_path FROM preparations WHERE sha=? AND protocol=?",
                          (sha,policy)).fetchone()
         return Path(row[0]) if row else None
+
+
+@optional()
+def duration_probe(source_key, protocol, confirmed=None):
+    """Read or record the lower duration observed by both video readers."""
+    with connect() as db:
+        if confirmed is not None:
+            db.execute("INSERT OR REPLACE INTO duration_probes VALUES(?,?,?,?)",
+                       (source_key, protocol, confirmed["duration_us"], confirmed["source"]))
+            return None
+        row = db.execute("SELECT duration_us, reader FROM duration_probes WHERE source_key=? AND protocol=?",
+                         (source_key, protocol)).fetchone()
+    if row and type(row[0]) is int and row[0] > 0 and row[1] in {
+            "pymediainfo_video_track", "ffprobe_video_stream"}:
+        return {"duration_us": row[0], "source": row[1], "confidence": "HIGH"}
+    return None

@@ -644,7 +644,8 @@ def _existing_shot_map(payload: Any) -> dict[tuple[str, int], dict[str, Any]]:
 
 def analyze_manifest(manifest: dict[str, Any], base_dir: Path, report_dir: Path, *,
                      ffmpeg: str | None = None, ffprobe: str | None = None,
-                     threshold: float = 0.30, min_shot_s: float = 0.45) -> dict[str, Any]:
+                     threshold: float = 0.30, min_shot_s: float = 0.45,
+                     on_confirmed_duration: Callable[[dict], None] | None = None) -> dict[str, Any]:
     """Create task-local shot candidates and representative frame artifacts.
 
     ``analyze_manifest`` only performs deterministic cutting/extraction.  The
@@ -652,6 +653,7 @@ def analyze_manifest(manifest: dict[str, Any], base_dir: Path, report_dir: Path,
     for the automatic semantic step.  Keeping these phases separate makes the
     raw media inventory auditable and prevents a missing model response from
     being mistaken for a valid description.
+    ``on_confirmed_duration`` receives the dual-reader bound for each source.
     """
     report_dir.mkdir(parents=True, exist_ok=True)
     frame_dir = report_dir / "temporary_shot_frames"
@@ -667,8 +669,8 @@ def analyze_manifest(manifest: dict[str, Any], base_dir: Path, report_dir: Path,
             continue
         # 1.3.27.1：素材总长统一由 probe_material_duration_us 给出（优先使用与
         # 写入层一致的视频素材时长；只有容器时长时进入保守降级并标记 LOW）。
-        probe = timing_contract.probe_material_duration_us(
-            video, ffprobe=ffprobe, ffmpeg=ffmpeg)
+        options = {} if on_confirmed_duration is None else {"on_confirmed": on_confirmed_duration}
+        probe = timing_contract.probe_material_duration_us(video, ffprobe=ffprobe, ffmpeg=ffmpeg, **options)
         duration_us = int(probe.get("duration_us") or 0)
         if duration_us <= 0:
             not_video = classify_non_video_source(video, ffprobe=ffprobe)

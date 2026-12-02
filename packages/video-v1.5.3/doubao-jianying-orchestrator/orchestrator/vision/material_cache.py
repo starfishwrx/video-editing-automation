@@ -9,6 +9,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import copy
 import json
 import os
+import shutil
 from functools import partial
 from itertools import islice
 from pathlib import Path
@@ -48,7 +49,8 @@ def product_key(manifest: dict, sources: list[Path]) -> str:
     return contract.digest(identity)
 
 
-def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe, ffmpeg) -> dict | None:
+def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe, ffmpeg,
+                      probe=None, on_confirmed=None) -> dict | None:
     """Refresh only the media-duration ruler; keep cached pixel observations.
 
     A sub-millisecond legacy rounding difference does not alter any cached
@@ -59,7 +61,9 @@ def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe,
     from ..selection import timing_contract
     if prepared.get("duration_contract") == DURATION_CONTRACT or not ffprobe:
         return prepared
-    probe = timing_contract.probe_material_duration_us(source, ffprobe=ffprobe, ffmpeg=ffmpeg)
+    if probe is None:
+        options = {"on_confirmed": on_confirmed} if on_confirmed is not None else {}
+        probe = timing_contract.probe_material_duration_us(source, ffprobe=ffprobe, ffmpeg=ffmpeg, **options)
     duration_us = int(probe.get("duration_us") or 0)
     if duration_us <= 0:
         raise ValueError("MATERIAL_DURATION_PROBE_FAILED")
@@ -79,13 +83,40 @@ def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe,
     return refreshed
 
 
+def _duration_protocol(ffprobe) -> str | None:
+    """Identify the two binaries used to establish the shared Windows bound."""
+    from ..selection import timing_contract
+    from . import evidence_store
+
+    if not ffprobe or os.name != "nt" or not evidence_store.database():
+        return None
+    try:
+        import pymediainfo
+        probe = Path(shutil.which(str(ffprobe)) or ffprobe).resolve(strict=True)
+        wrapper = Path(pymediainfo.__file__)
+        library = wrapper.with_name("MediaInfo.dll")
+        components = [evidence_store.identity(path) for path in
+                      (probe, wrapper, library, Path(timing_contract.__file__))]
+    except (ImportError, OSError, TypeError, ValueError):
+        return None
+    return contract.digest([DURATION_CONTRACT, *components])
+
+
+def _duration_source_key(source, source_sha):
+    return contract.digest([str(source), source_sha])
+
+
 def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg) -> dict:
     """Recheck supplied/recovery candidates without revisiting visual observations."""
+    from ..runtime.runtime_policy import load_policy, media_slot
+    from . import evidence_store
+
     shots = analysis.get("shots") or []
     if not shots:
         return analysis
     if not ffprobe:
         raise ValueError("MATERIAL_DURATION_PROBE_REQUIRED")
+    protocol = _duration_protocol(ffprobe)
     refreshed = copy.deepcopy(analysis)
     groups = {}
     for row in refreshed["shots"]:
@@ -95,15 +126,31 @@ def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg
         source = (source if source.is_absolute() else base_dir / source).resolve()
         row["video"] = str(source)
         groups.setdefault(source, []).append(row)
-    for source, rows in groups.items():
-        from . import evidence_store
-        signature = contract.source_identity(source)
-        source_sha = evidence_store.identity(source)
-        result = _refresh_duration({"analysis": {"shots": rows}}, source, signature,
-                                   ffprobe=ffprobe, ffmpeg=ffmpeg)
-        if result is None:
-            raise ValueError(f"MATERIAL_GEOMETRY_REQUIRES_REANALYSIS:{source}")
-        for row, updated in zip(rows, result["analysis"]["shots"]):
+    def refresh(group):
+        source, rows = group
+        with media_slot(timeout=600, cold_source=True) as handle:
+            if not handle.acquired:
+                raise TimeoutError("MEDIA_PREPARE_SLOT_TIMEOUT")
+            signature = contract.source_identity(source)
+            source_sha = evidence_store.identity(source)
+            key = _duration_source_key(source, source_sha) if protocol else None
+            probe = evidence_store.duration_probe(key, protocol) if key else None
+            confirmed = []
+            result = _refresh_duration({"analysis": {"shots": rows}}, source, signature,
+                                       ffprobe=ffprobe, ffmpeg=ffmpeg, probe=probe,
+                                       on_confirmed=confirmed.append if key else None)
+            if key and source_sha != evidence_store.identity(source):
+                raise ValueError("MATERIAL_SOURCE_CHANGED_DURING_PREPARATION")
+            if result is None:
+                raise ValueError(f"MATERIAL_GEOMETRY_REQUIRES_REANALYSIS:{source}")
+            if confirmed:
+                evidence_store.duration_probe(key, protocol, confirmed[0])
+        return source_sha, result["analysis"]["shots"]
+
+    workers = min(len(groups), load_policy().source_prep_slots)
+    results = _prepare_sources(list(groups.items()), refresh, workers)
+    for rows, (source_sha, updated_rows) in zip(groups.values(), results):
+        for row, updated in zip(rows, updated_rows):
             row["prepared_source_sha256"] = source_sha
             row.update({key: updated[key] for key in ("material_duration_us", "material_duration_source",
                                                        "material_duration_confidence")})
@@ -138,7 +185,7 @@ def _restore_product_observations(manifest, result, prior):
 
 
 def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
-                    ffmpeg, ffprobe, threshold: float, min_shot_s: float):
+                    ffmpeg, ffprobe, threshold: float, min_shot_s: float, duration_protocol=None):
     from ..selection import shot_analyzer
     from ..runtime.runtime_policy import media_slot
 
@@ -188,16 +235,20 @@ def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
                 if refreshed is not None:
                     _save(path, refreshed)
                     return signature, {**refreshed["analysis"], "prepared_source_sha256": content}, True
+            confirmed = []
+            options = {"on_confirmed_duration": confirmed.append} if duration_protocol else {}
             result = shot_analyzer.analyze_manifest(
                 {**manifest, "material_sources": [str(source)], "shot_analysis": None},
                 base_dir, source_dir, ffmpeg=ffmpeg, ffprobe=ffprobe,
-                threshold=threshold, min_shot_s=min_shot_s)
+                threshold=threshold, min_shot_s=min_shot_s, **options)
         if signature != contract.source_identity(source) or evidence_store.identity(source) != content:
             raise ValueError("MATERIAL_SOURCE_CHANGED_DURING_PREPARATION")
         if ffprobe and any(row.get("material_duration_confidence") != "HIGH"
                            for row in result.get("shots", [])):
             raise ValueError("MATERIAL_DURATION_BOUND_UNCONFIRMED")
         if result.get("ok"):
+            if confirmed:
+                evidence_store.duration_probe(_duration_source_key(source, content), duration_protocol, confirmed[0])
             _save(path, {"identity": identity, "analysis": result, "source_sha256": content,
                          **({"duration_contract": DURATION_CONTRACT} if ffprobe else {})})
             if shared:
@@ -241,7 +292,8 @@ def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=
         hits = 0
         workers = max(1, min(len(sources), load_policy().source_prep_slots))
         prepare = partial(_prepare_source, manifest=manifest, base_dir=base_dir, root=root,
-                          ffmpeg=ffmpeg, ffprobe=ffprobe, threshold=threshold, min_shot_s=min_shot_s)
+                          ffmpeg=ffmpeg, ffprobe=ffprobe, threshold=threshold, min_shot_s=min_shot_s,
+                          duration_protocol=_duration_protocol(ffprobe))
         for index, (signature, result, reused) in enumerate(_prepare_sources(sources, prepare, workers), 1):
             if signature is not None:
                 inventory.append(signature)

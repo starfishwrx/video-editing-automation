@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261203-media-throughput 从实拍帧与正式收据核对提速
+
+- status: OPEN
+- hits: 1
+- 记录冷素材、已核验素材复用、成稿取证和整单交付的实际墙钟。并行取证前后核对有序取帧和请求字节。素材时长只复用双读结果，以当前源文件内容和探测实现绑定。独立质检、归档和飞书读回应包含在整单测速中。[Windows 实拍对照](docs/production-throughput.md#2026-12-03-windows-实拍对照)
+
 ### L-20261125-paper-spec-context 纸品规格提取须区分竞品/否定语境与植物木纤维标示
 
 - status: OPEN
