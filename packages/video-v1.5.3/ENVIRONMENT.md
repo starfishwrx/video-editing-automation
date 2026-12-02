@@ -71,8 +71,15 @@ the pipeline still keeps its drafts outside the home index.
 The private `JY_DRAFTS_ROOT` / `JY_PROJECTS_ROOT` library is outside the live
 Jianying home index. Creating new drafts does not require closing or controlling
 the editor. Old drafts are never overwritten; unsupported input/effects stop
-explicitly. `draft_backend=legacy` is an explicit historical recovery option;
-there is no automatic writer fallback.
+explicitly. `draft_backend=legacy` also selects the bundled writer explicitly.
+
+Set `JY_BACKGROUND_DRAFTS_ONLY=1` in the local configuration on hosts that
+generate drafts without opening Jianying or initializing its desktop draft index.
+When no writer is selected, this mode uses the bundled `legacy` writer.
+Use `legacy` for any explicit writer setting in the host config or task manifest.
+An explicit `headless` selection is rejected before the native backend loads.
+The background writer still requires a writable draft output directory and
+working media tools.
 
 An empty BGM value (`null`, whitespace, empty object or missing field) selects
 music automatically using the final duration and script. Explicit path, catalog

@@ -80,9 +80,14 @@ if (-not (Test-Path work/quickstart/queue.json)) {
 
 通过本机安全配置为进程提供模型凭据。默认 GLM 优先读取 `ARK_API_KEY`，其次 `JY_VOLC_API_KEY`；使用 Qwen 时提供上文所列 Qwen 配置。本地预检只检查配置是否齐全，不验证云端凭据。后续完整流程会发送实际素材帧和脚本文字，并使用模型与配音服务的额度。
 
-建稿前，按环境合同准备已授权的无头后端，配置 `JIANYING_HEADLESS_ROOT`、匹配的 `JIANYING_INSTALL_DIR` 和静态字体 `JY_HEADLESS_FONT`（或任务的 `subtitle_font_path`）；草稿库放在剪映首页库之外。
+草稿库放在剪映首页库之外。要全程后台建稿，在本地配置中设置
+`$env:JY_BACKGROUND_DRAFTS_ONLY = '1'`，使用无需打开剪映的旧版写稿器。
+使用默认原生写稿器时，按环境合同准备已授权的无头后端，配置
+`JIANYING_HEADLESS_ROOT`、匹配的 `JIANYING_INSTALL_DIR` 和静态字体
+`JY_HEADLESS_FONT`（或任务的 `subtitle_font_path`）。
 
-新机器或新的 Windows 运行账号还需要完成剪映首次初始化：用实际运行流水线的同一用户启动已安装的剪映，完成首次设置，让剪映自行建立默认本地草稿目录和首页索引。仅创建独立输出目录不能替代这一步。若预检返回 `HEADLESS_HOST_NOT_INITIALIZED`，先完成初始化再重跑；不要手工创建、复制或覆盖 `root_meta_info.json`，也不要借用其他账号的索引。
+默认原生写稿器还要求由实际运行流水线的 Windows 用户完成剪映首次初始化。预检返回
+`HEADLESS_HOST_NOT_INITIALIZED` 时，可由该用户完成初始化，或按上面的配置选用后台建稿。
 
 先检查默认生产环境，再从同一个入口运行队列中的单条任务：
 

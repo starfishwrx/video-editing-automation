@@ -10,7 +10,7 @@
 - [0002 AI 选镜与直连视觉](0002-ai-selection.md)（含逐单批复、可数商品组、成稿原图抄字、动作结果、固定配音短窗补选与整稿动作去重）
 - [0003 Windows 统一入口和功能包](0003-windows-modules.md)
 - [0004 逐句 TTS 字幕与必要校验](0004-subtitles-and-hashes.md)
-- [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)
+- [0005 原生写稿、后台建稿配置、兼容回退与独立 QC](0005-writing-qc.md)
 - [0006 短窗证据继承与放置](0006-short-window.md)
 - [0007 实验组与默认接入意图](0007-experiment-groups.md)（含吸收速度措辞、实验组分窗、提起纸巾的对象核验和同稿复看）
 - [0008 独立时间线与预览边界](0008-timeline-preview.md)

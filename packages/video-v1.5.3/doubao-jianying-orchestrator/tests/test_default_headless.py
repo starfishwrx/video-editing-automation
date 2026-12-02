@@ -178,6 +178,17 @@ class EnvironmentCommandTests(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue())['profile'], 'base')
             native.assert_not_called()
 
+    def test_background_host_can_preflight_without_native_runtime_or_desktop_index(self):
+        from orchestrator.runtime import headless
+        with patch.dict(os.environ, {'JY_BACKGROUND_DRAFTS_ONLY': '1'}, clear=True), \
+                patch.object(headless, '_prepare_media_tools', return_value={}), \
+                patch.object(headless, 'backend') as native:
+            self.assertEqual(headless.preflight()['backend'], 'legacy')
+            self.assertEqual(headless.preflight({'draft_backend': 'legacy'})['status'], 'READY')
+            with self.assertRaisesRegex(ValueError, '^BACKGROUND_DRAFT_WRITER_REQUIRED'):
+                headless.preflight({'draft_backend': 'headless'})
+            native.assert_not_called()
+
     def test_manifest_backend_override_and_new_configuration_are_rechecked(self):
         from orchestrator.application import cli
         from orchestrator.runtime import headless
@@ -296,6 +307,23 @@ class DefaultHeadlessTests(unittest.TestCase):
                     patch.object(engine, '_write_legacy_draft') as legacy:
                 self.assertEqual(engine.write_draft(clips, 'music.wav')['reason'], reason)
                 legacy.assert_not_called()
+
+    def test_background_host_enforces_writer_policy_at_draft_write(self):
+        engine = OrchestrationEngine.__new__(OrchestrationEngine)
+        engine.m = {}
+        with patch.dict(os.environ, {'JY_BACKGROUND_DRAFTS_ONLY': '1'}, clear=True), \
+                patch.object(headless_production, 'write_draft') as native, \
+                patch.object(engine, '_write_legacy_draft', return_value={'status': 'SUCCESS'}) as legacy:
+            self.assertEqual(engine.write_draft([], None)['draft_backend'], 'legacy')
+            legacy.assert_called_once_with([], None)
+            legacy.reset_mock()
+            engine.m['draft_backend'] = 'headless'
+            result = engine.write_draft([], None)
+            self.assertEqual(result['status'], 'ENV_ERROR')
+            self.assertTrue(result['reason'].startswith('BACKGROUND_DRAFT_WRITER_REQUIRED'))
+            self.assertIsNone(result['draft_path'])
+            native.assert_not_called()
+            legacy.assert_not_called()
 
     @offline_host
     def test_empty_bgm_runs_automatically_without_music_preview_confirmation(self):

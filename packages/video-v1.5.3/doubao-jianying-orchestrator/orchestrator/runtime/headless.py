@@ -98,9 +98,18 @@ def _prepare_media_tools(media=None):
     raise ValueError('HEADLESS_EXECUTABLE_PATH_CONFLICT: ffmpeg/ffprobe must be discoverable by name')
 
 
+def select_draft_backend(manifest=None):
+    requested = (manifest or {}).get('draft_backend') or os.environ.get('JY_DRAFT_BACKEND')
+    background_only = os.environ.get('JY_BACKGROUND_DRAFTS_ONLY') == '1'
+    mode = str(requested or ('legacy' if background_only else 'headless'))
+    if background_only and mode == 'headless':
+        raise ValueError('BACKGROUND_DRAFT_WRITER_REQUIRED: set draft_backend to legacy')
+    return mode
+
+
 def preflight(manifest=None, *, media=None):
     manifest = manifest or {}
-    mode = str(manifest.get('draft_backend') or os.environ.get('JY_DRAFT_BACKEND') or 'headless')
+    mode = select_draft_backend(manifest)
     if mode == 'legacy':
         return {'status': 'READY', 'backend': 'legacy', 'media_tools': _prepare_media_tools(media)}
     if mode != 'headless':

@@ -418,7 +418,7 @@ class OrchestrationEngine:
             print("[i] 建议用 UV 安装以获得 TTS 兜底/云曲库能力："
                   "uv sync（缺包时 uv add " + " ".join(self._dep_hints) + "）")
         if not rep["drafts_root_exists"]:
-            problems.append(f"剪映草稿目录不存在：{rep['drafts_root']}（请先安装并打开一次剪映让其初始化）")
+            problems.append(f"剪映草稿输出目录不存在：{rep['drafts_root']}（请检查配置并创建目录）")
         else:
             problems.extend(rep.get("drafts_root_access_issues", []))
         package = rep.get("active_package", {})
@@ -2497,7 +2497,12 @@ class OrchestrationEngine:
         gate = self._playback_gate(clips)
         if gate:
             return gate
-        backend = str(self.m.get("draft_backend") or os.environ.get("JY_DRAFT_BACKEND") or "headless")
+        from ..runtime.headless import select_draft_backend
+        try:
+            backend = select_draft_backend(self.m)
+        except ValueError as exc:
+            return {"status": "ENV_ERROR", "reason": str(exc), "draft_path": None,
+                    "formal_delivery_allowed": False}
         if backend == "headless":
             from .headless_production import write_draft
             result = write_draft(self, clips, bgm_path)

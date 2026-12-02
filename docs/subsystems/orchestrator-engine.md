@@ -67,6 +67,7 @@
 ## 8. 已知坑
 
 默认 `write_draft` 走 `application/headless_production`；可显式选择 `draft_backend=legacy`。
+使用 `JY_BACKGROUND_DRAFTS_ONLY=1` 的宿主默认走旧版写稿器，预检和写稿都拒绝显式指定的原生后端。
 无头构建的四类明确媒体兼容错误还会以新草稿名自动尝试旧写稿器，准确范围见
 [ADR 0005](../adr/0005-writing-qc.md)；不覆盖原稿。其他 `HEADLESS_BUILD_BLOCKED`、
 `HEADLESS_TARGET_EXISTS`、`DRAFT_BACKEND_INVALID` 与 `BGM_REQUIRED` 进入阻断合同。

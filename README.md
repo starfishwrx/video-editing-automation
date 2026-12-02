@@ -35,6 +35,8 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a -DryR
 2. 在 `work/batch_queue.json` 填入任务编号 `record_id`、商品 `product`、规格 `sku`、口播 `script` 和素材目录 `material_dir`。音色按需指定，背景音乐留空时自动选曲。业务系统接单后，也把任务写进这份本地队列。[队列示例](packages/video-v1.5.3/examples/queue.example.json)
 3. 加载配置并检查建稿环境。预检通过后，把最后一行的任务编号换成自己队列里的 `record_id`，即可调用配置的视觉和配音服务建稿。
 
+不方便打开剪映的机器可启用 `JY_BACKGROUND_DRAFTS_ONLY=1`，使用旧版写稿器后台生成可编辑草稿。配置见 [Windows 流水线](docs/windows-pipeline.md#默认建稿与音乐160)。
+
 ```powershell
 . ./work/config.local.ps1
 New-Item -ItemType Directory -Force $env:JY_DRAFT_ROOT | Out-Null

@@ -57,6 +57,14 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 本机配置需提供 `JIANYING_HEADLESS_ROOT`、`JIANYING_INSTALL_DIR`、
 `JY_HEADLESS_FONT`；`JY_DRAFT_ROOT` 指向不占用剪映首页的私有原生草稿库。
 队列调度在每条任务调用配音或视觉服务前，按任务实际设置检查后端、字体、媒体工具和配置；`python -m tools.headless_runtime check` 也可单独检查默认后端。
+
+需要全程后台建稿时，在 `work/config.local.ps1` 中设置
+`$env:JY_BACKGROUND_DRAFTS_ONLY = '1'`，并移除已有的 `JY_DRAFT_BACKEND=headless`
+或改成 `legacy`。这个模式使用旧版写稿器生成可编辑草稿，只需要可写的
+`JY_DRAFT_ROOT` 和常规媒体工具，不需要剪映桌面首页索引、外置原生后端或原生字体配置。
+从原生建稿切换时，移除本机配置中的 `JIANYING_HEADLESS_ROOT` 和 `JY_HEADLESS_FONT`。
+如果任务显式指定 `draft_backend=headless`，预检会提示使用 `legacy`。
+选镜、独立质检和正式交付门槛保持一致。
 配置示例仍需填写本机路径，不携带官方 DLL、业务缓存或凭据。
 
 每次任务的结果记录实际版本、选镜策略及配置来源。显式 `JY_SELECTION_MODE` 若覆盖默认 `ai_editor`，运行时会提示；`legacy` 只按显式配置使用，新策略失败不会自动切回。素材诊断命令 `analyze-shots --no-vision` 不是正式建稿入口。

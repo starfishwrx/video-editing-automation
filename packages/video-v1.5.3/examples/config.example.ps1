@@ -11,8 +11,9 @@ $env:JY_DRAFTS_ROOT = $exampleDraftRoot
 $env:JY_PROJECTS_ROOT = $exampleDraftRoot
 # The application defaults to ai_editor. An existing JY_SELECTION_MODE remains
 # visible and is reported by the task instead of being silently overwritten.
-$env:JY_DRAFT_BACKEND = 'headless'
-# Configure the separately installed, verified headless project and native font.
+# Optional: write drafts without opening Jianying or initializing its desktop library.
+# $env:JY_BACKGROUND_DRAFTS_ONLY = '1'
+# For the default native writer, configure the verified headless project and font.
 # Set JIANYING_HEADLESS_ROOT, JIANYING_INSTALL_DIR and JY_HEADLESS_FONT locally.
 # Keep JY_DRAFT_ROOT outside the editor's live home library; no UI index is used.
 $env:JY_VISION_TRANSPORT = 'volc_glm'
