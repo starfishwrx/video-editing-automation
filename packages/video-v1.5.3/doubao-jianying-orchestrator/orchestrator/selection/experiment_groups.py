@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -534,8 +535,80 @@ def assemble_member(manifest, plan, group, index, original):
     return _clear_superseded_scene(segment)
 
 
-def repair(manifest, analysis, plan, directory, narration_timing):
-    """Keep the single-source strategies; add bounded pairing for uncovered groups."""
+def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
+    """Retrieve and rank live pair hypotheses in the existing search order."""
+    from . import ai_editor as editor
+
+    indices = [s["index"] for s in members]
+    def candidates(role):
+        result = []
+        for sentence in members:
+            if sentence["experiment_role"] != role:
+                continue
+            i = sentence["index"]
+            result += [p.get("shot_id") for p in rows[i].get("parts", [])]
+            result += [r["shot_id"] for r in plan.get("reviews", {}).get(str(i), []) if r.get("verdict") == "matched"]
+            result += sentence.get("candidate_ids", [])[:editor.ROUND_SIZE]
+        return [sid for sid in dict.fromkeys(result) if sid in shots
+                and not any(sid in rejected.get(i, set()) for i in indices)][:editor.ROUND_SIZE]
+    first_ids, second_ids = candidates("absorption"), candidates("rewet")
+    # A one-clause group may have no spoken cue for the other side. Retrieve
+    # verification and pour sources from the task pool, including non-neighbours.
+    def other_side(seed, hints):
+        def score(shot):
+            facts = " ".join(str(shot.get(key, "")) for key in ("description", "action", "result",
+                              "evidence_tags", "action_segments"))
+            return -sum(word in facts for word in hints)
+        pool = [sid for sid in sorted(shots, key=lambda sid: score(shots[sid]))
+                if not any(sid in rejected.get(i, set()) for i in indices)]
+        return list(dict.fromkeys(seed + pool))[:editor.ROUND_SIZE]
+    if not second_ids:
+        second_ids = other_side([], ("纸巾", "按压", "擦拭", "提起", "反渗")) + first_ids[:1]
+    if not first_ids:
+        first_ids = other_side([], ("倾倒", "倒液", "倒水", "吸收", "蓝水")) + second_ids[:1]
+    # Consecutive files in one folder (IMG_218 -> IMG_219) are usually the
+    # pour and its verification. Retrieve them even when the per-sentence
+    # shortlist missed one side; the joint pixel review still decides.
+    def neighbours(ids, forward):
+        found = []
+        for sid in ids:
+            for other, shot in shots.items():
+                if other in ids or other in found or any(other in rejected.get(i, set()) for i in indices):
+                    continue
+                a, b = (shots[sid]["video"], shot["video"]) if forward else (shot["video"], shots[sid]["video"])
+                if experiment_contract.adjacency_hint(a, b)["adjacent"]:
+                    found.append(other)
+        return found[:ADJACENT_EXTRA]
+    first_base, second_base = list(first_ids), list(second_ids)
+    second_ids = second_base + neighbours(first_base, True)
+    first_ids = first_base + neighbours(second_base, False)
+    # A bounded search should cover different hypotheses rather than spend
+    # every review on one pour paired with several verification sources;
+    # adjacent-file pairs are tried first.
+    from ..vision import experiment_evidence
+    preferred = [pair for pair in experiment_evidence.preferred_pairs(_scope(manifest, analysis), shots)
+                 if not any(sid in rejected.get(i, set()) for sid in pair for i in indices)]
+    pending_pairs = list(dict.fromkeys(preferred + [(a, b) for a in first_ids for b in second_ids]))
+    preferred_set = set(preferred)
+    pairs, seen_a, seen_b = [], set(), set()
+    while pending_pairs:
+        chosen = min(pending_pairs, key=lambda p: (
+            p not in preferred_set,
+            not experiment_contract.adjacency_hint(shots[p[0]]["video"], shots[p[1]]["video"])["adjacent"],
+            (p[0] in seen_a) + (p[1] in seen_b),
+            (first_ids.index(p[0]) if p[0] in first_ids else len(first_ids))
+            + (second_ids.index(p[1]) if p[1] in second_ids else len(second_ids))))
+        pending_pairs.remove(chosen); pairs.append(chosen)
+        seen_a.add(chosen[0]); seen_b.add(chosen[1])
+    return pairs
+
+
+def _attempts_exhausted(attempts):
+    return len(attempts) >= PAIR_LIMIT and all(a.get("status") == "rejected" for a in attempts.values())
+
+
+def repair(manifest, analysis, plan, directory, narration_timing, *, archived_only=False):
+    """Restore bound group evidence, then try unresolved live pairs when allowed."""
     from . import ai_editor as editor
     if identity.rules_identity(manifest)["category"] != "weipin":
         return False
@@ -554,70 +627,21 @@ def repair(manifest, analysis, plan, directory, narration_timing):
         if targets and not set(indices) <= targets:
             continue  # A directed single-row refill may not replace accepted neighbours.
         rejected = editor.qc_rejected_shots(manifest)
-        def candidates(role):
-            result = []
-            for sentence in members:
-                if sentence["experiment_role"] != role:
-                    continue
-                i = sentence["index"]
-                result += [p.get("shot_id") for p in rows[i].get("parts", [])]
-                result += [r["shot_id"] for r in plan.get("reviews", {}).get(str(i), []) if r.get("verdict") == "matched"]
-                result += sentence.get("candidate_ids", [])[:editor.ROUND_SIZE]
-            return [sid for sid in dict.fromkeys(result) if sid in shots
-                    and not any(sid in rejected.get(i, set()) for i in indices)][:editor.ROUND_SIZE]
-        first_ids, second_ids = candidates("absorption"), candidates("rewet")
-        # A one-clause group may have no spoken cue for the other side. Retrieve
-        # verification and pour sources from the task pool, including non-neighbours.
-        def other_side(seed, hints):
-            def score(shot):
-                facts = " ".join(str(shot.get(key, "")) for key in ("description", "action", "result",
-                                  "evidence_tags", "action_segments"))
-                return -sum(word in facts for word in hints)
-            pool = [sid for sid in sorted(shots, key=lambda sid: score(shots[sid]))
-                    if not any(sid in rejected.get(i, set()) for i in indices)]
-            return list(dict.fromkeys(seed + pool))[:editor.ROUND_SIZE]
-        if not second_ids:
-            second_ids = other_side([], ("纸巾", "按压", "擦拭", "提起", "反渗")) + first_ids[:1]
-        if not first_ids:
-            first_ids = other_side([], ("倾倒", "倒液", "倒水", "吸收", "蓝水")) + second_ids[:1]
-        # Consecutive files in one folder (IMG_218 -> IMG_219) are usually the
-        # pour and its verification. Retrieve them even when the per-sentence
-        # shortlist missed one side; the joint pixel review still decides.
-        def neighbours(ids, forward):
-            found = []
-            for sid in ids:
-                for other, shot in shots.items():
-                    if other in ids or other in found or any(other in rejected.get(i, set()) for i in indices):
-                        continue
-                    a, b = (shots[sid]["video"], shot["video"]) if forward else (shot["video"], shots[sid]["video"])
-                    if experiment_contract.adjacency_hint(a, b)["adjacent"]:
-                        found.append(other)
-            return found[:ADJACENT_EXTRA]
-        first_base, second_base = list(first_ids), list(second_ids)
-        second_ids = second_base + neighbours(first_base, True)
-        first_ids = first_base + neighbours(second_base, False)
-        # A bounded search should cover different hypotheses rather than spend
-        # every review on one pour paired with several verification sources;
-        # adjacent-file pairs are tried first.
-        from ..vision import experiment_evidence
-        preferred = [pair for pair in experiment_evidence.preferred_pairs(_scope(manifest, analysis), shots)
-                     if not any(sid in rejected.get(i, set()) for sid in pair for i in indices)]
-        pending_pairs = list(dict.fromkeys(preferred + [(a, b) for a in first_ids for b in second_ids]))
-        preferred_set = set(preferred)
-        pairs, seen_a, seen_b = [], set(), set()
-        while pending_pairs:
-            chosen = min(pending_pairs, key=lambda p: (
-                p not in preferred_set,
-                not experiment_contract.adjacency_hint(shots[p[0]]["video"], shots[p[1]]["video"])["adjacent"],
-                (p[0] in seen_a) + (p[1] in seen_b),
-                (first_ids.index(p[0]) if p[0] in first_ids else len(first_ids))
-                + (second_ids.index(p[1]) if p[1] in second_ids else len(second_ids))))
-            pending_pairs.remove(chosen); pairs.append(chosen)
-            seen_a.add(chosen[0]); seen_b.add(chosen[1])
         scope = identity.digest({"indices": indices, "sentences": members,
                                  "rules": identity.rules_identity(manifest),
                                  "sampling_protocol": "dense-pair-v2"})[:24]
-        attempts = plan.setdefault("experiment_attempts", {}).setdefault(scope, {})
+        if archived_only:
+            attempts = plan.get("experiment_attempts", {}).get(scope, {})
+            if not _attempts_exhausted(attempts):
+                continue
+        else:
+            attempts = plan.setdefault("experiment_attempts", {}).setdefault(scope, {})
+
+        def live_pairs():
+            if not archived_only and not _attempts_exhausted(attempts):
+                for first, second in _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
+                    yield first, second, None
+
         replay = []
         archived_fit_available = False
         for recorded_key, attempt in attempts.items():
@@ -626,7 +650,7 @@ def repair(manifest, analysis, plan, directory, narration_timing):
                     and len(shot_ids) == 2 and all(sid in shots for sid in shot_ids)
                     and not any(sid in rejected.get(i, set()) for sid in shot_ids for i in indices)):
                 replay.append((shot_ids[0], shot_ids[1], recorded_key))
-        for first, second, recorded_key in replay + [(a, b, None) for a, b in pairs]:
+        for first, second, recorded_key in chain(replay, live_pairs()):
             key = identity.digest([first, second, identity.source_identity(shots[first]["video"]),
                 identity.source_identity(shots[second]["video"]),
                 [shots[s][k] for s in (first, second) for k in ("source_start", "source_end")]])[:24]
@@ -699,11 +723,13 @@ def repair(manifest, analysis, plan, directory, narration_timing):
                 editor._save(directory / "plan.json", plan)
                 if transient:
                     raise
+        if archived_only:
+            continue
         if not all(continuity.is_experiment((plan.get("continuity_reviews") or {}).get(
                 r.get("continuity_key"))) for r in plan["rows"] if r["index"] in indices):
             # Independently plausible shots cannot bypass a required same-experiment check.
             reason = f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed"
-            exhausted = len(attempts) >= PAIR_LIMIT and all(a.get("status") == "rejected" for a in attempts.values())
+            exhausted = _attempts_exhausted(attempts)
             existing = any(continuity.is_experiment(g)
                            and [m["index"] for m in g["input"]["members"]] == indices
                            for g in (plan.get("continuity_reviews") or {}).values())

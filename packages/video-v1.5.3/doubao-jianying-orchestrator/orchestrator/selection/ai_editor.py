@@ -1065,6 +1065,28 @@ def _cached_reviews_feasible(manifest, sentence, shots, reviews, audio):
     return True
 
 
+def _retain_selected_evidence_for_placement(plan, sentence):
+    """Let a frozen, supported cut reach its normal placement repair first."""
+    index = sentence["index"]
+    coverage = plan["coverage"].get(str(index), {})
+    if (coverage.get("evidence_found") is not True
+            or coverage.get("reason") not in {"READY", "KNOWN_WINDOWS_INFEASIBLE"}):
+        return False
+    row = next((r for r in plan["rows"] if r["index"] == index), {})
+    if row.get("continuity_key"):
+        return False
+    selected = {p.get("shot_id") for p in row.get("parts", [])}
+    matched = {r["shot_id"]: r for r in plan["reviews"].get(str(index), []) if r.get("verdict") == "matched"}
+    if not selected or not selected <= matched.keys():
+        return False
+    supported = {point for sid in selected for point in matched[sid].get("supported_point_ids", [])}
+    required = {p["id"] for p in sentence["selling_points"]}
+    if not required or not contract.points_supported(required, supported):
+        return False
+    coverage.update(feasible=False, reason="KNOWN_WINDOWS_INFEASIBLE")
+    return True
+
+
 def qc_rejected_shots(manifest: dict) -> dict[int, set[str]]:
     """Keep post-draft pixel rejections scoped to their original sentence."""
     out = {}
@@ -4668,6 +4690,10 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
         for sentence in plan["sentences"]:
             sentence["audio_durations_us"] = [timing_contract.duration_for(narration_timing,
                 sentence["index"], segment=original[sentence["index"] - 1])[0]]
+        if (resume_plan and (not duration_resume or identity_only_resume) and plan.get("experiment_attempts")):
+            # Reuse a closed group's own visual proof before any member falls back to individual search.
+            experiment_groups.repair(manifest, analysis, plan, directory, narration_timing, archived_only=True)
+        for sentence in plan["sentences"]:
             if sentence["kind"] == "selling_point":
                 key = str(sentence["index"])
                 excluded = rejected.get(sentence["index"], set())
@@ -4682,6 +4708,9 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                         and _cached_reviews_feasible(manifest, sentence, by_id,
                                                      plan["reviews"].get(key, []), narration_timing or {})):
                     plan["coverage"][key]["playback_policy_version"] = contract.playback.VERSION
+                    continue
+                if (plan.get("_resume_rows") and (not duration_resume or identity_only_resume) and not excluded
+                        and _retain_selected_evidence_for_placement(plan, sentence)):
                     continue
                 plan["phase"] = "selection_candidate_review"
                 reviews, coverage = _review_pool(manifest, sentence, by_id, directory, narration_timing or {},

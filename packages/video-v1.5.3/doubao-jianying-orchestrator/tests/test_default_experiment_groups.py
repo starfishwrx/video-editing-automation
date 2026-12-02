@@ -196,8 +196,10 @@ class DefaultExperimentGroupTests(unittest.TestCase):
             continuity.validate(group)
 
     def test_budget_replays_bound_archived_reply_and_skips_useless_retries_if_it_changes(self):
-        from orchestrator.vision import material_cache
+        from orchestrator.vision import material_cache, vision_analyzer
 
+        for sentence, segment in zip(self.plan["sentences"], self.manifest["segments"]):
+            sentence["audio_durations_us"] = [segment["audio_duration_us"]]
         members = next(groups.groups(self.plan["sentences"]))
         scope = contract.digest({"indices": [m["index"] for m in members], "sentences": members,
                                  "rules": contract.rules_identity(self.manifest),
@@ -210,7 +212,8 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         attempts[key] = {"status": "rejected", "reason": "CONTINUITY_BASIS_INVALID", "shot_ids": list(pair_ids)}
         self.plan["experiment_attempts"] = {scope: attempts}
         original_plan = copy.deepcopy(self.plan)
-        directory = self.root / "experiments" / scope / key
+        editor_dir = self.root / "ai_editor"
+        directory = editor_dir / "experiments" / scope / key
         directory.mkdir(parents=True)
         context = groups._context(self.manifest, self.analysis, members, None,
                                   self.fixture.evidence, self.fixture.motion, pair_ids)
@@ -240,20 +243,45 @@ class DefaultExperimentGroupTests(unittest.TestCase):
             shared.write_text(answer, encoding="utf-8")
             shared.with_suffix(".call.json").write_text('{"status":"success"}', encoding="utf-8")
             with (patch.object(groups, "observe_pair", side_effect=AssertionError("new pairing request")),
-                  patch.object(editor, "_call", side_effect=AssertionError("new editor request"))):
-                self.assertTrue(groups.repair(self.manifest, self.analysis, self.plan, self.root, None))
+                  patch.object(editor, "_call", side_effect=AssertionError("new editor request")),
+                  patch.object(groups, "_candidate_pairs", side_effect=AssertionError("pair enumeration after exhaustion"))):
+                self.assertTrue(groups.repair(self.manifest, self.analysis, self.plan, editor_dir, None))
                 saved = self.plan["experiment_attempts"][scope]
                 self.assertEqual(len(saved), groups.PAIR_LIMIT)
                 self.assertTrue(saved[key]["archived_reply_revalidated"])
                 self.assertEqual(chart.read_text(encoding="utf-8"), answer)
 
+                frozen = copy.deepcopy(original_plan)
+                frozen["presentation_policy_version"] = contract.presentation.VERSION
+                frozen["identity"].update(model=editor._editor_model(), manifest_sha256=contract.digest(self.manifest),
+                    timing_sha256=contract.digest(None), analysis_sha256=editor._analysis_digest(self.analysis),
+                    presentation_policy_version=contract.presentation.VERSION, policy_version=contract.POLICY_VERSION)
+                frozen["resume_identity"] = {**frozen["identity"],
+                    "editorial_prompt_sha256": contract.digest(contract.policy_prompt(self.manifest))}
+                editor._save(editor_dir / "plan.json", frozen)
+
+                def review_outside_group(_manifest, sentence, _shots, _directory, _audio, *, existing_reviews, **_kwargs):
+                    self.assertEqual(sentence["index"], 3, "the restored group still requested individual footage")
+                    return existing_reviews, {"feasible": True}
+
+                with (patch.object(vision_analyzer, "needs_vision", return_value=False),
+                      patch.object(editor, "_review_pool", side_effect=review_outside_group)):
+                    prepared = editor.prepare(self.manifest, self.analysis, self.root)
+                resumed = prepared["ai_editor_plan"]
+                self.assertTrue(resumed["ok"], resumed.get("issues"))
+                self.assertEqual(resumed["rows"], self.plan["rows"])
+                self.assertEqual(resumed["continuity_reviews"], self.plan["continuity_reviews"])
+
                 sheet.write_bytes(b"changed joint review sheet")
+                self.assertFalse(groups.repair(self.manifest, self.analysis, original_plan, editor_dir, None,
+                                               archived_only=True))
+                self.assertEqual(original_plan["experiment_attempts"][scope][key]["status"], "rejected")
                 original_plan["_resume_rows"] = True
                 with (patch.object(editor, "_prefer_presentation_groups"),
                       patch.object(editor, "_review_pool", side_effect=AssertionError("useless broad review"))):
                     with self.assertRaisesRegex(groups.ExhaustedExperimentGroup,
                                                 "AI_EDITOR_EXPERIMENT_GROUP_PENDING:1"):
-                        editor._edit_with_review_fallback(self.manifest, self.analysis, original_plan, self.root, None)
+                        editor._edit_with_review_fallback(self.manifest, self.analysis, original_plan, editor_dir, None)
 
     def test_default_repair_pairs_files_and_keeps_voice_and_unrelated_row(self):
         original = copy.deepcopy(self.manifest)
