@@ -416,9 +416,9 @@ def _replay_archived_group(manifest, analysis, members, narration_timing, shot_i
     return None
 
 
-def install(plan, key, group):
-    continuity.validate(group)
-    plan.setdefault("continuity_reviews", {})[key] = copy.deepcopy(group)
+def selected_rows(key, group):
+    """Derive the per-sentence editor rows from a validated group allocation."""
+    rows = {}
     for member in group["input"]["members"]:
         pad = member["target_us"] - member["audio_duration_us"]
         parts = [{"shot_id": p["shot_id"], "source_start_us": p["start_us"],
@@ -426,9 +426,16 @@ def install(plan, key, group):
                  for n, p in enumerate(member["parts"])]
         if any(p["audio_duration_us"] <= 0 for p in parts):
             raise ValueError("EXPERIMENT_PHASE_DURATION_CONFLICT")
-        row = {"index": member["index"], "continuity_key": key, "parts": parts,
-               "reason": "reviewed same-experiment phase fit"}
-        plan["rows"] = [row if r["index"] == member["index"] else r for r in plan["rows"]]
+        rows[member["index"]] = {"index": member["index"], "continuity_key": key, "parts": parts,
+                                  "reason": "reviewed same-experiment phase fit"}
+    return rows
+
+
+def install(plan, key, group):
+    continuity.validate(group)
+    selected = selected_rows(key, group)
+    plan.setdefault("continuity_reviews", {})[key] = copy.deepcopy(group)
+    plan["rows"] = [selected.get(row["index"], row) for row in plan["rows"]]
 
 
 def validate_plan(manifest, analysis, plan, group, narration_timing):

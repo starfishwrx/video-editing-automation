@@ -12,6 +12,7 @@ import os
 import re
 from collections import Counter
 from contextvars import ContextVar
+from functools import lru_cache
 from itertools import combinations
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -990,7 +991,7 @@ def _reviewed_allocations(manifest, shots, group, duration):
             if solution.ok else None)
 
 
-def _cached_row_feasible(manifest, analysis, plan, sentence, narration_timing):
+def _cached_row_feasible(manifest, analysis, plan, sentence, narration_timing, *, validate_groups):
     """Validate selected narrow observations before asking for more paid reviews."""
     from . import shot_analyzer
     try:
@@ -998,8 +999,7 @@ def _cached_row_feasible(manifest, analysis, plan, sentence, narration_timing):
         row = next(r for r in plan.get("rows", []) if r["index"] == index)
         if any(p.get("shot_id") in qc_rejected_shots(manifest).get(index, set()) for p in row["parts"]):
             return False
-        groups = sentence_continuity.validate_plan(manifest, analysis, plan, narration_timing)
-        group = groups.get(row.get("continuity_key"))
+        group = validate_groups().get(row.get("continuity_key"))
         if contract.continuity.is_experiment(group):
             experiment_groups.assemble_member(manifest, plan, group, index,
                 timing_contract.split_sentences(manifest)[index - 1])
@@ -4693,11 +4693,17 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
         if (resume_plan and (not duration_resume or identity_only_resume) and plan.get("experiment_attempts")):
             # Reuse a closed group's own visual proof before any member falls back to individual search.
             experiment_groups.repair(manifest, analysis, plan, directory, narration_timing, archived_only=True)
+
+        @lru_cache(maxsize=1)
+        def validate_frozen_groups():
+            return sentence_continuity.validate_plan(manifest, analysis, plan, narration_timing)
+
         for sentence in plan["sentences"]:
             if sentence["kind"] == "selling_point":
                 key = str(sentence["index"])
                 excluded = rejected.get(sentence["index"], set())
-                if not excluded and (_cached_row_feasible(manifest, analysis, plan, sentence, narration_timing)
+                if not excluded and (_cached_row_feasible(manifest, analysis, plan, sentence, narration_timing,
+                                                           validate_groups=validate_frozen_groups)
                         or next(_short_complete_rows(manifest, analysis, plan, sentence["index"], narration_timing), None)):
                     plan.setdefault("coverage", {}).setdefault(key, {}).update(
                         feasible=True, playback_policy_version=contract.playback.VERSION)
@@ -4717,6 +4723,8 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                                                  existing_reviews=plan["reviews"].get(key, []), excluded_ids=excluded,
                                                  early_window_repair=True)
                 plan["reviews"][str(sentence["index"])] = reviews
+                # Ordinary continuity groups can depend on this sentence's new observations.
+                validate_frozen_groups.cache_clear()
                 plan["coverage"][str(sentence["index"])] = coverage
                 supported = {p for r in reviews if r["verdict"] == "matched" for p in r.get("supported_point_ids", [])}
                 missing = [p for p in sentence["selling_points"] if p["id"] not in supported]

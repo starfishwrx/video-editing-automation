@@ -690,11 +690,19 @@ class DefaultExperimentGroupTests(unittest.TestCase):
 
     def test_frozen_group_resumes_without_new_observation(self):
         result = self.repair()
-        with patch.object(groups, "observe_pair", side_effect=AssertionError("paid call forbidden")), \
-             patch.object(groups, "review_group", side_effect=AssertionError("paid call forbidden")):
+        with (patch.object(groups, "observe_pair", side_effect=AssertionError("paid call forbidden")),
+              patch.object(groups, "review_group", side_effect=AssertionError("paid call forbidden")),
+              patch.object(groups, "validate_plan", wraps=groups.validate_plan) as validate):
             self.assertFalse(groups.repair(self.manifest, self.analysis, self.plan, self.root, None))
             resumed = editor._assemble(self.manifest, self.analysis, self.plan, narration_timing=None, verify_sources=True)
+        validate.assert_called_once()
         self.assertEqual(resumed, result)
+
+        # A later row is still checked against the same immutable allocation.
+        altered = copy.deepcopy(self.plan)
+        altered["rows"][1]["parts"][0]["source_start_us"] += 1
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_INPUT_CHANGED"):
+            editor._assemble(self.manifest, self.analysis, altered, narration_timing=None, verify_sources=True)
 
     def test_topic_boundary_cannot_borrow_promotion_or_breathability_time(self):
         self.assertEqual([[m["index"] for m in g] for g in groups.groups(self.plan["sentences"])], [[1, 2]])
