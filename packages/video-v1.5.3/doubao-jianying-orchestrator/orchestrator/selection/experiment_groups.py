@@ -22,6 +22,10 @@ PAIR_LIMIT = 6
 ADJACENT_EXTRA = 4
 
 
+class ExhaustedExperimentGroup(ValueError):
+    """The same frozen group has no remaining supported pairing attempts."""
+
+
 def groups(sentences, *, require_rewet=False):
     """Find adjacent experiment clauses, including one clause carrying the whole demonstration."""
     current = []
@@ -305,9 +309,6 @@ def review_group(manifest, context, directory):
     """Independent joint placement review of the exact proposed sentence cuts."""
     from PIL import Image, ImageDraw
     from . import ai_editor as editor
-    # The allocation and receipt retain the cap. Identical physical cuts,
-    # evidence and sentence targets present the same question to the reviewer.
-    context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
     rows, tiles = [], []
     for member in context["members"]:
         for i, cut in enumerate(member["parts"]):
@@ -325,8 +326,15 @@ def review_group(manifest, context, directory):
     for row, image in zip(rows, images):
         draw.text((8, y + 4), f"sentence {row['sentence_index']} part {row['part_index']}", fill="white")
         sheet.paste(image, (0, y + 30)); y += image.height + 30
-    path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
+    path, prompt = _group_review_request(manifest, context, directory)
     path.parent.mkdir(parents=True, exist_ok=True); sheet.save(path, quality=95)
+    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path))
+
+
+def _group_review_request(manifest, context, directory):
+    # A cap that yields identical cuts and evidence does not change the question.
+    context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
+    path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
     prompt = identity.policy_prompt(manifest) + "\n联合复核同次实验在固定逐句切片中的实际画面。\n" + json.dumps(
         context, ensure_ascii=False) + """
 图片按sentence/part顺序排列，每个part使用该源片段的实际时间戳。倒液、吸收、按压和提纸必须来自同一场景的同次实验，跨文件或换机位仍要核对布景、台面和巾体状态连续。换布景或无法确认同场时不能通过。
@@ -349,7 +357,7 @@ members和parts必须与输入逐个同序；证据区间只填各part实际源�
     if context.get("allow_experiment_phase_speedup") is True:
         prompt += ("\n卫品吸水组必须完整呈现倒液、液体吸收和纸巾接触后提起展示结果，三个阶段均可按需加速且无固定倍速上限。"
                    "仍须根据实际切片确认各阶段和结果清楚可辨，不将加速画面作为真实耗时证据。")
-    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path))
+    return path, prompt
 
 
 def _normalize_review_basis(review):
@@ -360,6 +368,43 @@ def _normalize_review_basis(review):
     return {**review, "members": [{**row, "basis": "editorial_fit"}
                                 if isinstance(row, dict) and row.get("basis") == "visual_evidence" else row
                                 for row in members]}
+
+
+def _replay_archived_group(manifest, analysis, members, narration_timing, shot_ids, directory):
+    """Revalidate an archived reply with the current cuts and original request binding."""
+    from ..vision import material_cache
+    from . import ai_editor as editor
+
+    def load(name):
+        return json.loads((directory / name).read_text(encoding="utf-8"))
+
+    try:
+        pair = load("pair.pair.json")
+        motion = load("events-complete_pour.motion.json")
+        try:
+            context = _context(manifest, analysis, members, narration_timing, pair, motion, shot_ids)
+        except ValueError as exc:
+            text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
+            if "DURATION_CONFLICT" not in str(exc) or not experiment_events.allows_absorption_focus(text):
+                return None
+            motion = load("events-absorption_focus.motion.json")
+            context = _context(manifest, analysis, members, narration_timing, pair, motion, shot_ids)
+        sheet, prompt = _group_review_request(manifest, context, directory)
+        _, _, _, request = editor._editor_request_binding(prompt, sheet)
+        local = sheet.with_suffix(".json")
+        review = editor._cached_editor_response(local, request, require_route=True)
+        if review is None:
+            return None
+        normalized = _normalize_review_basis(review)
+        if normalized == review:
+            return None
+        saved = material_cache.cache_root(directory) / "editor_calls" / (identity.digest(request) + ".json")
+        ledger = json.loads(saved.with_suffix(".call.json").read_text(encoding="utf-8"))
+        if ledger.get("status") == "success" and saved.read_bytes() == local.read_bytes():
+            return pair, motion, context, normalized
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
 
 
 def install(plan, key, group):
@@ -565,35 +610,56 @@ def repair(manifest, analysis, plan, directory, narration_timing):
                                  "rules": identity.rules_identity(manifest),
                                  "sampling_protocol": "dense-pair-v2"})[:24]
         attempts = plan.setdefault("experiment_attempts", {}).setdefault(scope, {})
-        for first, second in pairs:
+        replay = []
+        archived_fit_available = False
+        for recorded_key, attempt in attempts.items():
+            shot_ids = attempt.get("shot_ids") or []
+            if (attempt.get("status") == "rejected" and attempt.get("reason") == "CONTINUITY_BASIS_INVALID"
+                    and len(shot_ids) == 2 and all(sid in shots for sid in shot_ids)
+                    and not any(sid in rejected.get(i, set()) for sid in shot_ids for i in indices)):
+                replay.append((shot_ids[0], shot_ids[1], recorded_key))
+        for first, second, recorded_key in replay + [(a, b, None) for a, b in pairs]:
             key = identity.digest([first, second, identity.source_identity(shots[first]["video"]),
                 identity.source_identity(shots[second]["video"]),
                 [shots[s][k] for s in (first, second) for k in ("source_start", "source_end")]])[:24]
             previous = attempts.get(key)
-            if previous and previous.get("status") == "rejected":
-                continue
-            if not previous and len(attempts) >= PAIR_LIMIT:
-                break
-            attempts[key] = {"status": "reviewing", "shot_ids": [first, second]}
-            editor._save(directory / "plan.json", plan)
             root = directory / "experiments" / scope / key
+            if recorded_key is not None:
+                if key != recorded_key:
+                    continue
+                archived = _replay_archived_group(manifest, analysis, members, narration_timing, (first, second), root)
+                if archived is None:
+                    continue
+                archived_fit_available = True
+            else:
+                archived = None
+                if previous and previous.get("status") == "rejected":
+                    continue
+                if not previous and len(attempts) >= PAIR_LIMIT:
+                    break
+                attempts[key] = {"status": "reviewing", "shot_ids": [first, second]}
+                editor._save(directory / "plan.json", plan)
             try:
-                pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root)
-                try:
-                    context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
-                except ValueError as exc:
-                    absorption_text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
-                    if ("DURATION_CONFLICT" not in str(exc)
-                            or not experiment_events.allows_absorption_focus(absorption_text)):
-                        raise
-                    pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root,
-                                                focus="absorption_focus")
-                    context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
+                if archived is not None:
+                    pair, motion, context, reviewed = archived
+                else:
+                    pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root)
+                    try:
+                        context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
+                    except ValueError as exc:
+                        absorption_text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
+                        if ("DURATION_CONFLICT" not in str(exc)
+                                or not experiment_events.allows_absorption_focus(absorption_text)):
+                            raise
+                        pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root,
+                                                    focus="absorption_focus")
+                        context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
                 for member in context["members"]:
                     locked = plan.get("_locked_members", {}).get(member["index"])
                     if locked is not None and member["parts"] != locked:
                         raise ValueError("EXPERIMENT_ACCEPTED_NEIGHBOUR_CHANGED")
-                reviewed = review_group(manifest, context, root)
+                if archived is None:
+                    reviewed = review_group(manifest, context, root)
                 group = continuity.validate({"schema": continuity.EXPERIMENT_SCHEMA, "input": context,
                     "review": reviewed, "evidence": {"pair": pair, "motion": motion}})
                 group_key = identity.digest([continuity.EXPERIMENT_SCHEMA, context])[:24]
@@ -610,12 +676,16 @@ def repair(manifest, analysis, plan, directory, narration_timing):
                             raise exc
                 plan.update(trial)
                 plan["experiment_attempts"][scope][key]["status"] = "accepted"
+                if archived is not None:
+                    plan["experiment_attempts"][scope][key]["archived_reply_revalidated"] = True
                 plan.setdefault("continuity_repairs", []).append({"indices": indices, "review_key": group_key,
                     "reason": "paired experiment with observed events and local phase speeds"})
                 editor._save(directory / "plan.json", plan)
                 changed = True
                 break
             except (ValueError, KeyError, TypeError, OSError) as exc:
+                if archived is not None:
+                    continue
                 transient = editor.failure_fields(str(exc)).get("failure_class") == "vision"
                 attempts[key].update(status="retryable" if transient else "rejected", reason=str(exc))
                 editor._save(directory / "plan.json", plan)
@@ -624,7 +694,14 @@ def repair(manifest, analysis, plan, directory, narration_timing):
         if not all(continuity.is_experiment((plan.get("continuity_reviews") or {}).get(
                 r.get("continuity_key"))) for r in plan["rows"] if r["index"] in indices):
             # Independently plausible shots cannot bypass a required same-experiment check.
-            raise ValueError(f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed")
+            reason = f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed"
+            exhausted = len(attempts) >= PAIR_LIMIT and all(a.get("status") == "rejected" for a in attempts.values())
+            existing = any(continuity.is_experiment(g)
+                           and [m["index"] for m in g["input"]["members"]] == indices
+                           for g in (plan.get("continuity_reviews") or {}).values())
+            if exhausted and not existing and not archived_fit_available:
+                raise ExhaustedExperimentGroup(reason)
+            raise ValueError(reason)
     return changed
 
 

@@ -1,6 +1,7 @@
 """Default-route group fits with frozen visual responses and owned sample fixtures."""
 import copy
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 import unittest
@@ -193,6 +194,60 @@ class DefaultExperimentGroupTests(unittest.TestCase):
                     fact["observation"] = "Hand lifts away from the pad."
         with self.assertRaisesRegex(ValueError, "CONTINUITY_TISSUE_PRESS_REQUIRED"):
             continuity.validate(group)
+
+    def test_budget_replays_bound_archived_reply_and_skips_useless_retries_if_it_changes(self):
+        from orchestrator.vision import material_cache
+
+        members = next(groups.groups(self.plan["sentences"]))
+        scope = contract.digest({"indices": [m["index"] for m in members], "sentences": members,
+                                 "rules": contract.rules_identity(self.manifest),
+                                 "sampling_protocol": "dense-pair-v2"})[:24]
+        a, b = self.shots[:2]
+        pair_ids = (a["shot_id"], b["shot_id"])
+        key = contract.digest([*pair_ids, contract.source_identity(a["video"]), contract.source_identity(b["video"]),
+                               [s[k] for s in (a, b) for k in ("source_start", "source_end")]])[:24]
+        attempts = {str(i): {"status": "rejected"} for i in range(groups.PAIR_LIMIT - 1)}
+        attempts[key] = {"status": "rejected", "reason": "CONTINUITY_BASIS_INVALID", "shot_ids": list(pair_ids)}
+        self.plan["experiment_attempts"] = {scope: attempts}
+        original_plan = copy.deepcopy(self.plan)
+        directory = self.root / "experiments" / scope / key
+        directory.mkdir(parents=True)
+        context = groups._context(self.manifest, self.analysis, members, None,
+                                  self.fixture.evidence, self.fixture.motion, pair_ids)
+        (directory / "pair.pair.json").write_text(json.dumps(self.fixture.evidence), encoding="utf-8")
+        (directory / "events-complete_pour.motion.json").write_text(json.dumps(self.fixture.motion), encoding="utf-8")
+        sheet, prompt = groups._group_review_request(self.manifest, context, directory)
+        sheet.write_bytes(b"frozen joint review sheet")
+        raw = self.observed_group(self.manifest, context, directory)
+        for row in raw["members"]:
+            row["basis"] = "visual_evidence"
+        answer = json.dumps(raw)
+        chart = sheet.with_suffix(".json")
+        chart.write_text(answer, encoding="utf-8")
+        with patch.dict(os.environ, {"JY_VISION_TRANSPORT": "qwen", "JY_QWEN_API_KEY": "offline",
+                                    "JY_QWEN_MODEL": "fixture", "JY_QWEN_BASE_URL": "https://example.invalid",
+                                    "JY_VISION_CACHE_DIR": str(self.root / "cache"), "JY_MATERIAL_EVIDENCE_DB": "off"}):
+            _, _, _, binding = editor._editor_request_binding(prompt, sheet)
+            chart.with_suffix(".request.json").write_text(json.dumps(binding), encoding="utf-8")
+            shared = material_cache.cache_root(directory) / "editor_calls" / (contract.digest(binding) + ".json")
+            shared.parent.mkdir(parents=True)
+            shared.write_text(answer, encoding="utf-8")
+            shared.with_suffix(".call.json").write_text('{"status":"success"}', encoding="utf-8")
+            with (patch.object(groups, "observe_pair", side_effect=AssertionError("new pairing request")),
+                  patch.object(editor, "_call", side_effect=AssertionError("new editor request"))):
+                self.assertTrue(groups.repair(self.manifest, self.analysis, self.plan, self.root, None))
+                saved = self.plan["experiment_attempts"][scope]
+                self.assertEqual(len(saved), groups.PAIR_LIMIT)
+                self.assertTrue(saved[key]["archived_reply_revalidated"])
+                self.assertEqual(chart.read_text(encoding="utf-8"), answer)
+
+                sheet.write_bytes(b"changed joint review sheet")
+                original_plan["_resume_rows"] = True
+                with (patch.object(editor, "_prefer_presentation_groups"),
+                      patch.object(editor, "_review_pool", side_effect=AssertionError("useless broad review"))):
+                    with self.assertRaisesRegex(groups.ExhaustedExperimentGroup,
+                                                "AI_EDITOR_EXPERIMENT_GROUP_PENDING:1"):
+                        editor._edit_with_review_fallback(self.manifest, self.analysis, original_plan, self.root, None)
 
     def test_default_repair_pairs_files_and_keeps_voice_and_unrelated_row(self):
         original = copy.deepcopy(self.manifest)

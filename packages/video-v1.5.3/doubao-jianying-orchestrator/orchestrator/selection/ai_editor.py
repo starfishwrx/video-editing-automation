@@ -197,12 +197,9 @@ def _call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
         evidence_store.request_kind.reset(token)
 
 
-def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+def _editor_request_binding(prompt: str, sheet: Path | None):
     from ..vision import vision_analyzer as vision
-    from ..vision import material_cache
-    from ..runtime.file_safety import file_lock
     transport = vision._vision_transport()
-    path.parent.mkdir(parents=True, exist_ok=True)
     # Pixel reviews (a sheet) use the text-read Qwen route. Text-only edit
     # planning stays on the visual GLM route. Completed reviews stay valid
     # when only the model route changes.
@@ -219,12 +216,16 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
     identity = {"prompt_sha256": contract.digest(prompt),
                 "image_sha256": contract.file_sha256(sheet) if sheet else None,
                 "model": route_model, "endpoint": route_endpoint}
-    if sheet is not None and (images := _review_request_images.get()) is not None:
-        images[str(sheet)] = identity["image_sha256"]
     if text_cfg:
         identity["thinking"] = "enable_thinking=false"
         if sheet is None and 'json' in prompt.casefold():
             identity['response_format'] = {'type': 'json_object'}
+    return transport, text_cfg, editor_qwen, identity
+
+
+def _cached_editor_response(path: Path, identity: dict, *, require_route: bool):
+    from ..vision import vision_analyzer as vision
+
     request_path = path.with_suffix(".request.json")
     if path.is_file() and request_path.is_file():
         try:
@@ -232,13 +233,28 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
             same_input = (isinstance(previous, dict)
                           and previous.get("prompt_sha256") == identity["prompt_sha256"]
                           and previous.get("image_sha256") == identity["image_sha256"])
-            if same_input and (not editor_qwen or previous == identity):
+            if same_input and (not require_route or previous == identity):
                 cached = vision._json_from_text(path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict):
                     json.dumps(cached, allow_nan=False)
                     return cached
         except (OSError, ValueError, TypeError):
             pass
+    return None
+
+
+def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+    from ..vision import material_cache, vision_analyzer as vision
+    from ..runtime.file_safety import file_lock
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    transport, text_cfg, editor_qwen, identity = _editor_request_binding(prompt, sheet)
+    if sheet is not None and (images := _review_request_images.get()) is not None:
+        images[str(sheet)] = identity["image_sha256"]
+    cached = _cached_editor_response(path, identity, require_route=editor_qwen)
+    if cached is not None:
+        return cached
+    request_path = path.with_suffix(".request.json")
     (path.with_suffix(".prompt.txt")).write_text(prompt, encoding="utf-8")
     def valid(payload):
         if not isinstance(payload, dict):
@@ -4303,7 +4319,7 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
             plan.setdefault("repair_history", []).append({"round": attempt + 1, "reason": str(failure),
                                                            "index": failed_index(failure)})
             _save(directory / "plan.json", plan)
-            if attempt == 2:
+            if attempt == 2 or isinstance(failure, experiment_groups.ExhaustedExperimentGroup):
                 raise failure
             focus = _duplicate_repair_focus(plan, failure)
             if focus is None:
@@ -4379,6 +4395,8 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
         try:
             _edit_plan(manifest, analysis, plan, directory, narration_timing)
             return
+        except experiment_groups.ExhaustedExperimentGroup:
+            raise
         except (ValueError, KeyError, TypeError, OSError) as exc:
             index = failed_index(exc)
             coverage = plan.get('coverage', {}).get(str(index), {})

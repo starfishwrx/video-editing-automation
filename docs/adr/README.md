@@ -12,7 +12,7 @@
 - [0004 逐句 TTS 字幕与必要校验](0004-subtitles-and-hashes.md)
 - [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)
 - [0006 短窗证据继承与放置](0006-short-window.md)
-- [0007 实验组与默认接入意图](0007-experiment-groups.md)（含吸收速度措辞、实验组分窗、提起纸巾的对象核验、模型答复语言和同稿复看）
+- [0007 实验组与默认接入意图](0007-experiment-groups.md)（含吸收速度措辞、实验组分窗、纸巾对象核验与配对预算恢复）
 - [0008 独立时间线与预览边界](0008-timeline-preview.md)
 - [0009 冻结输入与有界阶段恢复](0009-frozen-input-recovery.md)（含必查复看的完成检查点）
 
