@@ -749,6 +749,24 @@ class DefaultExperimentGroupTests(unittest.TestCase):
                                               font_path="unused", frames_only=True)
         self.assertEqual(call.call_count, 2)
 
+    def test_context_inside_window_also_requires_a_new_dense_observation(self):
+        output = self.root / "prefix-in-window.json"
+        sheet = self.root / "prefix-sheet.jpg"; sheet.write_bytes(b"fixture")
+        first = facts("A")
+        first["events"][0]["first_frame"] = 5
+        first["events"].insert(0, {"kind": "context", "first_frame": 0, "last_frame": 4,
+                                    "observed": "claimed dry"})
+        corrected = facts("A"); corrected["effective_window_frame_ids"] = [2, 40]
+        corrected["events"][0].update(first_frame=2, last_frame=29)
+        corrected["events"][1]["first_frame"] = 30
+        with patch.object(experiment_event_review, "_frame_sheet", return_value=sheet) as frame_sheet, \
+                patch.object(editor, "_call", side_effect=[first, corrected, corrected, facts("B"), facts("B")]) as call:
+            motion = experiment_event_review.review(self.manifest, self.fixture.evidence, output,
+                                                     font_path="unused", frames_only=True)
+        self.assertIn("倒液起点未确认", call.call_args_list[1].args[0])
+        self.assertIn(0, frame_sheet.call_args_list[1].args[1])
+        self.assertEqual(motion["observations"][0]["effective_window_frame_ids"], [2, 40])
+
     def test_uncertain_pour_prefix_relook_remains_blocked(self):
         output = self.root / "prefix-uncertain.json"
         sheet = self.root / "prefix-sheet.jpg"; sheet.write_bytes(b"fixture")

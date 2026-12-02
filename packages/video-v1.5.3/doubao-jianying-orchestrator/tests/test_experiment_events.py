@@ -105,6 +105,15 @@ class ExperimentEventsTests(unittest.TestCase):
         incomplete=deepcopy(row);incomplete['events'].pop(1)
         self.assertIsNone(reviewer.pour_prefix_relook_ids(incomplete,self.pair['members'][0]))
 
+    def test_pour_prefix_relook_also_covers_context_inside_the_effective_window(self):
+        row=facts('A')
+        row['events'][0]['first_frame']=5
+        row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,'observed':'claimed dry'})
+        ids=reviewer.pour_prefix_relook_ids(row,self.pair['members'][0])
+        self.assertIn(0,ids); self.assertIn(5,ids); self.assertIn(40,ids)
+        noncontiguous=deepcopy(row); noncontiguous['events'][0]['last_frame']=3
+        self.assertIsNone(reviewer.pour_prefix_relook_ids(noncontiguous,self.pair['members'][0]))
+
     def test_chain_reask_is_reserved_across_restart_and_only_cached_result_is_reused(self):
         member=self.base.root/'events-A.json'; request=self.base.root/'events-A-prefix-reask.json'
         sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'actual pixels')

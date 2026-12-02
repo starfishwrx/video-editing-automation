@@ -163,15 +163,18 @@ def pour_prefix_relook_ids(row, member):
             or any(type(n) is not int for n in [*window, *bounds])):
         return None
     left, right = bounds
-    start, end = window
+    window_start, end = window
     context, pour, absorb = events
     numbers = [context.get('first_frame'), context.get('last_frame'), pour.get('first_frame'),
                pour.get('last_frame'), absorb.get('first_frame'), absorb.get('last_frame')]
-    if (any(type(n) is not int for n in numbers) or not left <= numbers[0] <= numbers[1] == start - 1
-            or not left <= start <= end <= right or numbers[2] != start
-            or not start <= numbers[3] < numbers[4] <= end
+    if (any(type(n) is not int for n in numbers) or not left <= window_start <= end <= right
+            or not left <= numbers[0] <= numbers[1] < numbers[2] <= end
+            or window_start not in (numbers[0], numbers[2])
+            or numbers[1] + 1 != numbers[2]
+            or not numbers[2] <= numbers[3] < numbers[4] <= end
             or numbers[3] + 1 != numbers[4] or numbers[5] != end):
         return None
+    start = numbers[2]
     frames = (member.get('samples') or {}).get('frames')
     if not isinstance(frames, list) or left < 0 or right >= len(frames):
         return None
