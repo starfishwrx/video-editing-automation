@@ -105,6 +105,70 @@ class ExperimentEventsTests(unittest.TestCase):
         incomplete=deepcopy(row);incomplete['events'].pop(1)
         self.assertIsNone(reviewer.pour_prefix_relook_ids(incomplete,self.pair['members'][0]))
 
+    def test_chain_reask_is_reserved_across_restart_and_only_cached_result_is_reused(self):
+        member=self.base.root/'events-A.json'; request=self.base.root/'events-A-prefix-reask.json'
+        sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'actual pixels')
+        with patch.object(reviewer.ai_editor,'_call',return_value={'verdict':'uncertain'}) as call:
+            reviewer._chain_reask_once(member,request,'same prompt',sheet)
+            reviewer._chain_reask_once(member,request,'same prompt',sheet)
+        self.assertEqual(call.call_count,2)
+        self.assertNotIn('cache_only',call.call_args_list[0].kwargs)
+        self.assertTrue(call.call_args_list[1].kwargs['cache_only'])
+        with patch.object(reviewer.ai_editor,'_call') as call:
+            with self.assertRaisesRegex(ValueError,'REASK_BUDGET_EXHAUSTED'):
+                reviewer._chain_reask_once(member,request,'changed prompt',sheet)
+            call.assert_not_called()
+
+    def test_legacy_reask_or_interrupted_other_variant_blocks_new_reask(self):
+        member=self.base.root/'events-A.json'; sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'pixels')
+        old=self.base.root/'events-A-detail-format-reask.prompt.txt'; old.write_text('prior attempt')
+        request=self.base.root/'events-A-prefix-reask.json'
+        with patch.object(reviewer.ai_editor,'_call') as call:
+            with self.assertRaisesRegex(ValueError,'REASK_BUDGET_EXHAUSTED'):
+                reviewer._chain_reask_once(member,request,'new prompt',sheet)
+            call.assert_not_called()
+
+    def test_incomplete_reservation_cannot_start_another_provider_request(self):
+        member=self.base.root/'events-A.json'; request=self.base.root/'events-A-prefix-reask.json'
+        sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'pixels')
+        with patch.object(reviewer.ai_editor,'_call',side_effect=[RuntimeError('interrupted'),
+                                                                   ValueError('AI_EDITOR_CACHE_MISMATCH')]) as call:
+            with self.assertRaisesRegex(RuntimeError,'interrupted'):
+                reviewer._chain_reask_once(member,request,'prompt',sheet)
+            with self.assertRaisesRegex(ValueError,'CACHE_MISMATCH'):
+                reviewer._chain_reask_once(member,request,'prompt',sheet)
+        self.assertTrue(call.call_args_list[1].kwargs['cache_only'])
+
+    def test_cache_only_editor_never_invokes_provider_when_cache_missing(self):
+        from orchestrator.vision import vision_analyzer as vision
+        sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'pixels')
+        with patch.object(vision,'_vision_transport',return_value='qwen'), \
+                patch.object(vision,'_qwen_settings',return_value={'model':'fixture','base_url':'https://example.test','api_key':'fixture'}), \
+                patch.object(vision,'_run_qwen_chat') as call:
+            with self.assertRaisesRegex(ValueError,'AI_EDITOR_CACHE_MISMATCH'):
+                reviewer.ai_editor._model_call('prompt',self.base.root/'missing.json',sheet,cache_only=True)
+            call.assert_not_called()
+
+    def test_cache_only_editor_reuses_matching_response_without_provider(self):
+        import json
+        from orchestrator.vision import vision_analyzer as vision
+        sheet=self.base.root/'sheet.jpg'; sheet.write_bytes(b'pixels')
+        output=self.base.root/'cached.json'; output.write_text('{"verdict":"uncertain"}',encoding='utf-8')
+        identity={'prompt_sha256':reviewer.identity.digest('prompt'),
+                  'image_sha256':reviewer.identity.file_sha256(sheet), 'model':'fixture',
+                  'endpoint':'https://example.test', 'thinking':'enable_thinking=false'}
+        output.with_suffix('.request.json').write_text(json.dumps(identity),encoding='utf-8')
+        with patch.object(vision,'_vision_transport',return_value='qwen'), \
+                patch.object(vision,'_qwen_settings',return_value={'model':'fixture','base_url':'https://example.test','api_key':'fixture'}), \
+                patch.object(vision,'_run_qwen_chat') as call:
+            row=reviewer.ai_editor._model_call('prompt',output,sheet,cache_only=True)
+            self.assertEqual(row,{'verdict':'uncertain'})
+            identity['model']='different-model'
+            output.with_suffix('.request.json').write_text(json.dumps(identity),encoding='utf-8')
+            with self.assertRaisesRegex(ValueError,'AI_EDITOR_CACHE_MISMATCH'):
+                reviewer.ai_editor._model_call('prompt',output,sheet,cache_only=True)
+            call.assert_not_called()
+
     def test_absorption_focus_supports_speed_wording_and_preserves_pour_requirements(self):
         members = self.pair["members"]
         rows = [compile_events(facts(m["part"]), m) for m in members]

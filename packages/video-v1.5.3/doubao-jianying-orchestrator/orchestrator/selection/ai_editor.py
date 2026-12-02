@@ -186,16 +186,17 @@ def _source_frame_us(shot: dict) -> int:
     return value
 
 
-def _call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+def _call(prompt: str, path: Path, sheet: Path | None = None, *, cache_only: bool = False) -> dict:
     from ..vision import evidence_store
     token = evidence_store.request_kind.set(path.parent.name)
     try:
-        return _model_call(prompt, path, sheet)
+        return (_model_call(prompt, path, sheet, cache_only=True) if cache_only
+                else _model_call(prompt, path, sheet))
     finally:
         evidence_store.request_kind.reset(token)
 
 
-def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+def _model_call(prompt: str, path: Path, sheet: Path | None = None, *, cache_only: bool = False) -> dict:
     from ..vision import vision_analyzer as vision
     from ..vision import material_cache
     from ..runtime.file_safety import file_lock
@@ -228,13 +229,15 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
             same_input = (isinstance(previous, dict)
                           and previous.get("prompt_sha256") == identity["prompt_sha256"]
                           and previous.get("image_sha256") == identity["image_sha256"])
-            if same_input and (not editor_qwen or previous == identity):
+            if same_input and ((not editor_qwen and not cache_only) or previous == identity):
                 cached = vision._json_from_text(path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict):
                     json.dumps(cached, allow_nan=False)
                     return cached
         except (OSError, ValueError, TypeError):
             pass
+    if cache_only:
+        raise ValueError("AI_EDITOR_CACHE_MISMATCH")
     (path.with_suffix(".prompt.txt")).write_text(prompt, encoding="utf-8")
     def valid(payload):
         if not isinstance(payload, dict):

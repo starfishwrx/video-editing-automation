@@ -7,6 +7,7 @@ from pathlib import Path
 from .. import ai_editor_contract as identity
 from ..media import action_frames
 from ..media.temporal_samples import guard_outputs,guard_paths,validate as validate_samples
+from ..runtime.file_safety import atomic_write_text, file_lock
 from ..selection import ai_editor
 from ..selection.experiment_events import compile_events
 from .experiment_motion_review import PROTOCOL,prepare_review,window_video
@@ -104,6 +105,45 @@ def chain_format_error(exc):
     return any(code in text for code in CHAIN_FORMAT_ERRORS)
 
 
+def _chain_reask_once(member_target, request_target, prompt, sheet):
+    """Reserve one format reask per member across restarts and variants.
+
+    An interrupted or changed request is not sent again under a new identity.
+    A completed response can be reused only when the original request and
+    current model route still match; cache-only mode cannot contact a provider.
+    """
+    member_target, request_target = Path(member_target), Path(request_target)
+    detail = member_target.with_name(member_target.stem + '-detail.json')
+    candidates = [base.with_name(base.stem + suffix + '.json')
+                  for base in (member_target, detail)
+                  for suffix in ('-format-reask', '-prefix-reask')]
+    if request_target not in candidates:
+        raise ValueError('EXPERIMENT_EVENTS_REASK_TARGET_INVALID')
+    ledger = member_target.with_name(member_target.stem + '-chain-reask.ledger.json')
+    reservation = {'schema': 'experiment-chain-reask-v1', 'target': request_target.name,
+                   'prompt_sha256': identity.digest(prompt),
+                   'image_sha256': identity.file_sha256(sheet)}
+    with file_lock(ledger, timeout=7200):
+        if ledger.exists():
+            try:
+                previous = json.loads(ledger.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                raise ValueError('EXPERIMENT_EVENTS_REASK_LEDGER_INVALID') from None
+            if previous != reservation:
+                raise ValueError('EXPERIMENT_EVENTS_REASK_BUDGET_EXHAUSTED')
+            return ai_editor._call(prompt, request_target, sheet, cache_only=True)
+        # Old versions had no shared reservation. Any earlier variant consumes
+        # this member's format reask; only the exact cached request may resume.
+        present = [path for path in candidates if any(path.with_suffix(suffix).exists()
+                   for suffix in ('.json', '.request.json', '.prompt.txt'))]
+        if present and (len(present) != 1 or present[0] != request_target):
+            raise ValueError('EXPERIMENT_EVENTS_REASK_BUDGET_EXHAUSTED')
+        atomic_write_text(ledger, json.dumps(reservation, ensure_ascii=False, sort_keys=True))
+        if present:
+            return ai_editor._call(prompt, request_target, sheet, cache_only=True)
+        return ai_editor._call(prompt, request_target, sheet)
+
+
 def pour_prefix_relook_ids(row, member):
     """Select a bounded, dense actual-frame look before a doubtful pour start.
 
@@ -194,11 +234,17 @@ def review(manifest,pair,output,*,focus='complete_pour',ffmpeg='ffmpeg',ffprobe=
         guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']],
             output.with_name(output.stem+'-'+part+'-detail.json'),
             ('.jpg','.prompt.txt','.request.json','.facts.json','.candidate.json'))
+        ledger=output.with_name(output.stem+'-'+part+'-chain-reask.ledger.json')
+        guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']], ledger)
+        guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']], Path(str(ledger)+'.lock'))
     # Validate every new destination against both members before making media.
     for samples in [m['samples'] for m in pair['members']]:
         for part in ('A','B'):
             guard_outputs(samples,output.with_name(output.stem+'-'+part+'-detail.json'),
                 ('.jpg','.prompt.txt','.request.json','.facts.json','.candidate.json'))
+            ledger=output.with_name(output.stem+'-'+part+'-chain-reask.ledger.json')
+            guard_outputs(samples,ledger)
+            guard_outputs(samples,Path(str(ledger)+'.lock'))
     observations=[];facts=[]
     for member in pair['members']:
         reasked={'done':False}
@@ -230,7 +276,7 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
             save(target.with_suffix('.candidate.json'),row)
             if row.get('coverage')!=coverage:raise ValueError('EXPERIMENT_EVENTS_COVERAGE_CHANGED')
             return bool(compile_events(row,member))
-        def chain_or_reask(row, ask_prompt, ask_target, ask_sheet, shown):
+        def chain_or_reask(row, ask_prompt, ask_target, ask_sheet, shown, member_target=target):
             try:
                 validate(row)
                 return row, shown
@@ -250,7 +296,7 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
                         '也不能直接沿用旧起点；若遮挡或无法确认完整开始和结束，返回uncertain。'
                         '有效窗口从完整倒液开始，A的events仅包含pour和absorb。边界只选本图展示编号。'
                         + json.dumps({'shown_frame_ids': prefix_ids}, ensure_ascii=False))
-                    retried = ai_editor._call(retry_prompt, target, sheet)
+                    retried = _chain_reask_once(member_target, target, retry_prompt, sheet)
                     validate(retried)
                     if unshown_boundaries(retried, prefix_ids):
                         raise ValueError('EXPERIMENT_EVENTS_BOUNDARY_NOT_SHOWN')
@@ -258,8 +304,9 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
                 if reasked['done'] or not chain_format_error(exc):
                     raise
                 reasked['done']=True
-                retried=ai_editor._call(ask_prompt+_chain_note(exc),
-                    ask_target.with_name(ask_target.stem+'-format-reask.json'), ask_sheet)
+                retried=_chain_reask_once(member_target,
+                    ask_target.with_name(ask_target.stem+'-format-reask.json'),
+                    ask_prompt+_chain_note(exc), ask_sheet)
                 validate(retried)
                 return retried, shown
         if frames_only:
