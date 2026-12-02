@@ -710,6 +710,60 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         self.assertEqual(len(motion["observations"]), 2)
         self.assertEqual(motion["method"], "actual_frame_events_with_dense_refinement")
 
+    def test_pour_prefix_rejection_uses_one_dense_relook_before_accepting_boundaries(self):
+        output = self.root / "prefix-events.json"
+        sheet = self.root / "prefix-sheet.jpg"; sheet.write_bytes(b"fixture")
+        first = facts("A"); first["effective_window_frame_ids"] = [5, 40]
+        first["events"][0]["first_frame"] = 5
+        first["events"].insert(0, {"kind": "context", "first_frame": 0, "last_frame": 4,
+                                    "observed": "before pouring"})
+        corrected = facts("A"); corrected["effective_window_frame_ids"] = [2, 40]
+        corrected["events"][0].update(first_frame=2, last_frame=29)
+        corrected["events"][1]["first_frame"] = 30
+        replies = [first, corrected, corrected, facts("B"), facts("B")]
+        with patch.object(experiment_event_review, "_frame_sheet", return_value=sheet) as frame_sheet, \
+                patch.object(editor, "_call", side_effect=replies) as call:
+            motion = experiment_event_review.review(self.manifest, self.fixture.evidence, output,
+                                                     font_path="unused", frames_only=True)
+        self.assertEqual(call.call_count, 5)
+        self.assertIn("倒液起点未确认", call.call_args_list[1].args[0])
+        dense_ids = frame_sheet.call_args_list[1].args[1]
+        self.assertIn(2, dense_ids); self.assertIn(30, dense_ids); self.assertIn(40, dense_ids)
+        self.assertEqual(motion["observations"][0]["effective_window_frame_ids"], [2, 40])
+        self.assertFalse(motion["formal_delivery_allowed"])
+
+    def test_pour_prefix_relook_does_not_accept_an_unshown_boundary_or_reask_twice(self):
+        output = self.root / "prefix-unshown.json"
+        sheet = self.root / "prefix-sheet.jpg"; sheet.write_bytes(b"fixture")
+        first = facts("A"); first["effective_window_frame_ids"] = [5, 40]
+        first["events"][0]["first_frame"] = 5
+        first["events"].insert(0, {"kind": "context", "first_frame": 0, "last_frame": 4,
+                                    "observed": "before pouring"})
+        unshown = facts("A"); unshown["effective_window_frame_ids"] = [3, 40]
+        unshown["events"][0].update(first_frame=3, last_frame=29)
+        unshown["events"][1]["first_frame"] = 30
+        with patch.object(experiment_event_review, "_frame_sheet", return_value=sheet), \
+                patch.object(editor, "_call", side_effect=[first, unshown]) as call:
+            with self.assertRaisesRegex(ValueError, "BOUNDARY_NOT_SHOWN"):
+                experiment_event_review.review(self.manifest, self.fixture.evidence, output,
+                                              font_path="unused", frames_only=True)
+        self.assertEqual(call.call_count, 2)
+
+    def test_uncertain_pour_prefix_relook_remains_blocked(self):
+        output = self.root / "prefix-uncertain.json"
+        sheet = self.root / "prefix-sheet.jpg"; sheet.write_bytes(b"fixture")
+        first = facts("A"); first["effective_window_frame_ids"] = [5, 40]
+        first["events"][0]["first_frame"] = 5
+        first["events"].insert(0, {"kind": "context", "first_frame": 0, "last_frame": 4,
+                                    "observed": "before pouring"})
+        uncertain = {**facts("A"), "verdict": "uncertain"}
+        with patch.object(experiment_event_review, "_frame_sheet", return_value=sheet), \
+                patch.object(editor, "_call", side_effect=[first, uncertain]) as call:
+            with self.assertRaisesRegex(ValueError, "EXPERIMENT_EVENTS_UNCERTAIN"):
+                experiment_event_review.review(self.manifest, self.fixture.evidence, output,
+                                              font_path="unused", frames_only=True)
+        self.assertEqual(call.call_count, 2)
+
     def test_single_source_cannot_substitute_an_ordinary_continuity_review(self):
         self.plan["sentences"][1]["candidate_ids"] = ["shot1"]
         self.plan["rows"][1]["parts"][0]["shot_id"] = "shot1"

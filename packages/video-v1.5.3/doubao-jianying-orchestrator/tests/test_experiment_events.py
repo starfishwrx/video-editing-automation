@@ -52,6 +52,59 @@ class ExperimentEventsTests(unittest.TestCase):
             row=facts('A');mutate(row)
             with self.assertRaisesRegex(ValueError,'EVENTS_'):compile_events(row,self.pair['members'][0])
 
+    def test_pour_context_before_selected_window_requires_reobservation(self):
+        row=facts('A')
+        row['effective_window_frame_ids']=[5,40]
+        row['events'][0]['first_frame']=5
+        row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,
+                                'observed':'product before pouring'})
+        original=deepcopy(row)
+        with self.assertRaisesRegex(ValueError,'EXPERIMENT_EVENTS_CHAIN_REQUIRED'):
+            compile_events(row,self.pair['members'][0])
+        self.assertEqual(row,original)
+
+    def test_pour_context_overlapping_or_disconnected_from_window_remains_blocked(self):
+        for first,last in ((0,5),(0,3),(-1,4)):
+            with self.subTest(context=(first,last)):
+                row=facts('A')
+                row['effective_window_frame_ids']=[5,40]
+                row['events'][0]['first_frame']=5
+                row['events'].insert(0,{'kind':'context','first_frame':first,'last_frame':last,
+                                        'observed':'product before pouring'})
+                with self.assertRaisesRegex(ValueError,'EXPERIMENT_EVENTS_CHAIN_REQUIRED'):
+                    compile_events(row,self.pair['members'][0])
+
+    def test_pour_prefix_relook_covers_full_lead_in_with_bounded_actual_frames(self):
+        row=facts('A');row['effective_window_frame_ids']=[5,40]
+        row['events'][0]['first_frame']=5
+        row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,'observed':'before'})
+        original=deepcopy(row)
+        member=self.pair['members'][0]
+        ids=reviewer.pour_prefix_relook_ids(row,member)
+        self.assertEqual(row,original)
+        self.assertIn(0,ids);self.assertIn(2,ids);self.assertIn(5,ids);self.assertIn(40,ids)
+        prefix=[i for i in ids if i<=20]
+        pts=member['samples']['frames']
+        self.assertTrue(all(pts[b]['pts_us']-pts[a]['pts_us']<=250_000 for a,b in zip(prefix,prefix[1:])))
+        self.assertLessEqual(len(ids),48)
+
+    def test_pour_prefix_relook_refuses_long_sparse_or_incomplete_evidence(self):
+        row=facts('A');row['effective_window_frame_ids']=[5,40]
+        row['events'][0]['first_frame']=5
+        row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,'observed':'before'})
+        member=deepcopy(self.pair['members'][0])
+        for i,frame in enumerate(member['samples']['frames']):frame['pts_us']=i*500_000
+        self.assertIsNone(reviewer.pour_prefix_relook_ids(row,member))
+        member={'part':'A','window_frame_ids':[0,120],
+                'samples':{'frames':[{'pts_us':i*100_000} for i in range(121)]}}
+        long=deepcopy(row);long['effective_window_frame_ids']=[100,120]
+        long['events'][0].update(first_frame=0,last_frame=99)
+        long['events'][1].update(first_frame=100,last_frame=105)
+        long['events'][2].update(first_frame=106,last_frame=120)
+        self.assertIsNone(reviewer.pour_prefix_relook_ids(long,member))
+        incomplete=deepcopy(row);incomplete['events'].pop(1)
+        self.assertIsNone(reviewer.pour_prefix_relook_ids(incomplete,self.pair['members'][0]))
+
     def test_absorption_focus_supports_speed_wording_and_preserves_pour_requirements(self):
         members = self.pair["members"]
         rows = [compile_events(facts(m["part"]), m) for m in members]
