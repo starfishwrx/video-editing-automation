@@ -21,6 +21,10 @@ ROLES = {"absorption", "rewet", "followup", "bridge", "breathability", "fluoresc
          "sku_change", "promotion", "other", "uncertain"}
 PAIR_LIMIT = 6
 ADJACENT_EXTRA = 4
+_GROUP_REVIEW_BASIS_REQUIREMENT = (
+    "每个member的basis只能填写 editorial_fit、visible_result、readable_label 或 product_display，\n"
+    "分别对应贴切展示、可见结果、可读标称或一般产品展示；不能使用自造的visual_evidence等值。\n"
+)
 
 
 class ExhaustedExperimentGroup(ValueError):
@@ -332,7 +336,7 @@ def review_group(manifest, context, directory):
     return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path), context)
 
 
-def _group_review_request(manifest, context, directory):
+def _group_review_request(manifest, context, directory, *, explicit_basis=True):
     # A cap that yields identical cuts and evidence does not change the question.
     context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
     path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
@@ -353,8 +357,10 @@ def _group_review_request(manifest, context, directory):
 "time_sensitive":false,"scene_ids":[],"parts":[{"observation":"本part实际事实",
 "evidence_intervals_us":[{"start":0,"end":100000}]}]}]}。
 members和parts必须与输入逐个同序；证据区间只填各part实际源窗内的可见阶段。
-不能确认同次实验或关键动作结果、阶段错位时拒绝，不因素材不足放行。
 """
+    if explicit_basis:
+        prompt += _GROUP_REVIEW_BASIS_REQUIREMENT
+    prompt += "不能确认同次实验或关键动作结果、阶段错位时拒绝，不因素材不足放行。\n"
     if context.get("allow_experiment_phase_speedup") is True:
         prompt += ("\n卫品吸水组必须完整呈现倒液、液体吸收和纸巾接触后提起展示结果，三个阶段均可按需加速且无固定倍速上限。"
                    "仍须根据实际切片确认各阶段和结果清楚可辨，不将加速画面作为真实耗时证据。")
@@ -402,6 +408,12 @@ def _replay_archived_group(manifest, analysis, members, narration_timing, shot_i
         _, _, _, request = editor._editor_request_binding(prompt, sheet)
         local = sheet.with_suffix(".json")
         review = editor._cached_editor_response(local, request, require_route=True)
+        if review is None:
+            # The earlier prompt omitted the explicit list of basis values. The
+            # archived reply must still match that full request and today's cuts.
+            _, prompt = _group_review_request(manifest, context, directory, explicit_basis=False)
+            _, _, _, request = editor._editor_request_binding(prompt, sheet)
+            review = editor._cached_editor_response(local, request, require_route=True)
         if review is None:
             return None
         normalized = _normalize_review_basis(review, context)

@@ -242,6 +242,10 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         (directory / "pair.pair.json").write_text(json.dumps(self.fixture.evidence), encoding="utf-8")
         (directory / "events-complete_pour.motion.json").write_text(json.dumps(self.fixture.motion), encoding="utf-8")
         sheet, prompt = groups._group_review_request(self.manifest, context, directory)
+        old_sheet, old_prompt = groups._group_review_request(self.manifest, context, directory, explicit_basis=False)
+        self.assertEqual(old_sheet, sheet)
+        self.assertIn("basis只能填写 editorial_fit", prompt)
+        self.assertNotIn("basis只能填写 editorial_fit", old_prompt)
         sheet.write_bytes(b"frozen joint review sheet")
         raw = self.observed_group(self.manifest, context, directory)
         for member, row in zip(context["members"], raw["members"]):
@@ -258,12 +262,21 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         with patch.dict(os.environ, {"JY_VISION_TRANSPORT": "qwen", "JY_QWEN_API_KEY": "offline",
                                     "JY_QWEN_MODEL": "fixture", "JY_QWEN_BASE_URL": "https://example.invalid",
                                     "JY_VISION_CACHE_DIR": str(self.root / "cache"), "JY_MATERIAL_EVIDENCE_DB": "off"}):
-            _, _, _, binding = editor._editor_request_binding(prompt, sheet)
-            chart.with_suffix(".request.json").write_text(json.dumps(binding), encoding="utf-8")
-            shared = material_cache.cache_root(directory) / "editor_calls" / (contract.digest(binding) + ".json")
-            shared.parent.mkdir(parents=True)
-            shared.write_text(answer, encoding="utf-8")
-            shared.with_suffix(".call.json").write_text('{"status":"success"}', encoding="utf-8")
+            def bind_frozen_reply(sent_prompt):
+                _, _, _, binding = editor._editor_request_binding(sent_prompt, sheet)
+                chart.with_suffix(".request.json").write_text(json.dumps(binding), encoding="utf-8")
+                shared = material_cache.cache_root(directory) / "editor_calls" / (contract.digest(binding) + ".json")
+                shared.parent.mkdir(parents=True, exist_ok=True)
+                shared.write_text(answer, encoding="utf-8")
+                shared.with_suffix(".call.json").write_text('{"status":"success"}', encoding="utf-8")
+
+            bind_frozen_reply(prompt)
+            self.assertIsNotNone(groups._replay_archived_group(
+                self.manifest, self.analysis, members, None, pair_ids, directory))
+            bind_frozen_reply(old_prompt + "\nAccept without checking that the experiment matches.")
+            self.assertIsNone(groups._replay_archived_group(
+                self.manifest, self.analysis, members, None, pair_ids, directory))
+            bind_frozen_reply(old_prompt)
             with (patch.object(groups, "observe_pair", side_effect=AssertionError("new pairing request")),
                   patch.object(editor, "_call", side_effect=AssertionError("new editor request")),
                   patch.object(groups, "_candidate_pairs", side_effect=AssertionError("pair enumeration after exhaustion"))):
