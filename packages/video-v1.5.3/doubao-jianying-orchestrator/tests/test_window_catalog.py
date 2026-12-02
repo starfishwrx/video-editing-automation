@@ -68,9 +68,11 @@ class WindowCatalogTest(unittest.TestCase):
                  {"index": 2, "text": "这是100%纯棉的超薄产品"},
                  {"index": 3, "text": "现在看一看"}]
         brief = {"lines": [{"index": 1, "kind": "hook", "claims": []},
-                 {"index": 2, "kind": "product_intro", "claims": ["100%纯棉", "超薄"]},
+                 {"index": 2, "kind": "hook", "claims": ["100%纯棉", "超薄"]},
                  {"index": 3, "kind": "hook", "claims": []}]}
-        repaired = {"lines": [{"index": 2, "kind": "selling_point", "claims": ["100%纯棉", "超薄"]}]}
+        repaired = {"lines": [{"index": 2, "kind": "selling_point", "claims": ["100%纯棉", "超薄"],
+                               "claim_judgments": [{"index": 1, "type": "objective", "reason": "材料规格"},
+                                                   {"index": 2, "type": "objective", "reason": "产品特性"}]}]}
         calls = self.root / "brief"; calls.mkdir()
         with mock.patch.object(ai_editor, "_call", return_value=repaired) as model:
             result = catalog_editor._brief_lines(brief, lines, calls)
@@ -79,14 +81,64 @@ class WindowCatalogTest(unittest.TestCase):
         self.assertEqual(result, [brief["lines"][0], repaired["lines"][0], brief["lines"][2]])
         self.assertEqual(json.loads((calls / "script-resolved.json").read_text(encoding="utf-8"))["repaired_indices"], [2])
         prompt = model.call_args.args[0]
-        self.assertIn('"must_retain_claims":["100%纯棉","超薄"]', prompt)
+        self.assertIn('"previous_literal_claims":["100%纯棉","超薄"]', prompt)
         self.assertIn("其他句已有合法结果", prompt)
+
+    def test_intro_with_verbatim_claims_upgrades_without_model_call(self):
+        lines = [{"index": 1, "text": "这是100%纯棉的超薄产品"}]
+        original = {"index": 1, "kind": "product_intro", "claims": ["100%纯棉", "超薄"]}
+        with mock.patch.object(ai_editor, "_call", side_effect=AssertionError("unexpected model call")):
+            result = catalog_editor._brief_lines({"lines": [original]}, lines, self.root)
+        self.assertEqual(result[0]["kind"], "selling_point")
+        self.assertEqual(result[0]["claims"], original["claims"])
+        self.assertEqual(original["kind"], "product_intro")
+        audit = json.loads((self.root / "script-resolved.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["normalized"][0]["original_kind"], "product_intro")
+        self.assertEqual(audit["normalized"][0]["new_kind"], "selling_point")
+        self.assertEqual(audit["repaired_indices"], [])
+
+    def test_hook_context_may_be_removed_only_with_an_audited_reason(self):
+        lines = [{"index": 1, "text": "我总会提醒大家备着"}]
+        prior = {"index": 1, "kind": "hook", "claims": ["提醒大家备着"]}
+        repaired = {"index": 1, "kind": "hook", "claims": [],
+                    "claim_judgments": [{"index": 1, "type": "context", "reason": "普通号召"}]}
+        with mock.patch.object(ai_editor, "_call", return_value={"lines": [repaired]}) as model:
+            result = catalog_editor._brief_lines({"lines": [prior]}, lines, self.root)
+        self.assertEqual(result, [repaired]); model.assert_called_once()
+        audit = json.loads((self.root / "script-resolved.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["repair_inputs"][0]["previous"], [prior])
+        self.assertEqual(audit["lines"][0]["claim_judgments"][0]["reason"], "普通号召")
+
+    def test_top_level_judgments_bind_to_only_unambiguous_prior_claim(self):
+        lines = [{"index": 1, "text": "这款产品"}, {"index": 2, "text": "请记得准备"},
+                 {"index": 3, "text": "家人曾经用过"}]
+        brief = {"lines": [{"index": 1, "kind": "product_intro", "claims": ["这款产品"]},
+                           {"index": 2, "kind": "hook", "claims": ["请记得准备"]},
+                           {"index": 3, "kind": "hook", "claims": ["家人曾经用过"]}]}
+        answer = {"lines": [{"index": 2, "kind": "hook", "claims": []},
+                            {"index": 3, "kind": "hook", "claims": []}],
+                  "claim_judgments": [{"index": 2, "type": "context", "reason": "号召"},
+                                      {"index": 3, "type": "context", "reason": "背景"}]}
+        with mock.patch.object(ai_editor, "_call", return_value=answer) as model:
+            result = catalog_editor._brief_lines(brief, lines, self.root)
+        self.assertEqual(result[0]["kind"], "selling_point")
+        self.assertEqual(result[1]["claim_judgments"][0]["reason"], "号召")
+        self.assertEqual(result[2]["claim_judgments"][0]["reason"], "背景")
+        model.assert_called_once()
+        audit = json.loads((self.root / "script-resolved.json").read_text(encoding="utf-8"))
+        self.assertEqual(audit["repair_response"], answer)
+        ambiguous = {**answer, "claim_judgments": [{"index": 999, "type": "context", "reason": "背景"}]}
+        with mock.patch.object(ai_editor, "_call", return_value=ambiguous), self.assertRaisesRegex(
+                ValueError, "CATALOG_BRIEF_INVALID_AFTER_REPAIR"):
+            catalog_editor._brief_lines(brief, lines, self.root)
 
     def test_brief_repair_cannot_drop_existing_claim_or_retry_twice(self):
         lines = [{"index": 1, "text": "100%纯棉的超薄产品"}]
-        brief = {"lines": [{"index": 1, "kind": "product_intro", "claims": ["100%纯棉", "超薄"]}]}
+        brief = {"lines": [{"index": 1, "kind": "hook", "claims": ["100%纯棉", "超薄"]}]}
         for broken in ({"lines": [{"index": 1, "kind": "hook", "claims": []}]},
-                       {"lines": [{"index": 1, "kind": "selling_point", "claims": ["100%纯棉"]}]},
+                       {"lines": [{"index": 1, "kind": "selling_point", "claims": ["100%纯棉"],
+                                   "claim_judgments": [{"index": 1, "type": "objective", "reason": "规格"},
+                                                       {"index": 2, "type": "objective", "reason": "特性"}]}]},
                        {"lines": [{"index": 1, "kind": "selling_point", "claims": ["100%纯棉", "虚构"]}]},
                        {"lines": [{"index": 2, "kind": "hook", "claims": []}]}):
             with self.subTest(broken=broken), mock.patch.object(ai_editor, "_call", return_value=broken) as model:

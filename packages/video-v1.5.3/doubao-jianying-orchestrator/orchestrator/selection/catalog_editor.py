@@ -58,6 +58,59 @@ def _brief_row_issue(entry, line):
     return None
 
 
+def _valid_claim_judgments(row, previous):
+    if not previous:
+        return True
+    judgments = row.get("claim_judgments")
+    if not isinstance(judgments, list) or len(judgments) != len(previous):
+        return False
+    for number, (judgment, claim) in enumerate(zip(judgments, previous), 1):
+        if (not isinstance(judgment, dict) or type(judgment.get("index")) is not int
+                or judgment["index"] != number or not isinstance(judgment.get("type"), str)
+                or judgment["type"] not in {"objective", "context"}
+                or not isinstance(judgment.get("reason"), str) or not judgment["reason"].strip()):
+            return False
+        if judgment["type"] == "objective" and claim not in row["claims"]:
+            return False
+    return True
+
+
+def _bind_top_level_judgments(response, repairs):
+    """Bind real top-level model judgments only when their identities are unambiguous."""
+    rows = response.get("lines") if isinstance(response, dict) else None
+    if not isinstance(rows, list):
+        return None
+    if "claim_judgments" not in response:
+        return rows
+    judgments = response["claim_judgments"]
+    if not isinstance(judgments, list):
+        return None
+    specs = {item["index"]: item for item in repairs}
+    grouped = {}
+    for judgment in judgments:
+        if not isinstance(judgment, dict) or type(judgment.get("index")) is not int:
+            return None
+        sentence_index = judgment["index"]
+        if sentence_index not in specs:
+            return None
+        count = len(specs[sentence_index]["previous_literal_claims"])
+        number = judgment.get("claim_index", 1 if count == 1 else None)
+        if type(number) is not int or not 1 <= number <= count:
+            return None
+        grouped.setdefault(sentence_index, []).append({"index": number,
+            "type": judgment.get("type"), "reason": judgment.get("reason")})
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        group = grouped.get(row.get("index"))
+        if group is not None and "claim_judgments" in row:
+            return None
+        result.append({**row, "claim_judgments": sorted(group, key=lambda x: x["index"])}
+                      if group is not None else row)
+    return result
+
+
 def _brief_lines(brief, lines, calls):
     """Keep valid decisions and ask the model once to repair only invalid rows."""
     rows = brief.get("lines") if isinstance(brief, dict) else None
@@ -71,7 +124,7 @@ def _brief_lines(brief, lines, calls):
             by_index[index].append(row)
         else:
             unbound.append(row)
-    accepted, repairs = {}, []
+    accepted, repairs, normalized = {}, [], []
     for line in lines:
         candidates = by_index[line["index"]]
         issue = ("MISSING_OR_DUPLICATE_INDEX" if len(candidates) != 1
@@ -79,8 +132,18 @@ def _brief_lines(brief, lines, calls):
         if not issue:
             accepted[line["index"]] = candidates[0]
             continue
-        # A malformed classification cannot erase any verbatim claim already
-        # proposed for this sentence; only the model may supply the repair.
+        if (issue == "KIND_CLAIMS_CONFLICT" and len(candidates) == 1
+                and candidates[0]["kind"] == "product_intro" and candidates[0]["claims"]):
+            # The earlier checks already establish that every claim is unique,
+            # nonempty and verbatim. Preserve it and require stricter evidence.
+            previous = candidates[0]
+            accepted[line["index"]] = {**previous, "kind": "selling_point"}
+            normalized.append({"index": line["index"], "original_kind": "product_intro",
+                               "new_kind": "selling_point", "claims": list(previous["claims"]),
+                               "reason": "商品介绍含逐字卖点，按卖点要求匹配及独立质检"})
+            continue
+        # Existing literal proposals remain explicit inputs to semantic repair;
+        # the model must classify and explain each one before it can be omitted.
         keep = []
         for candidate in candidates:
             claims = candidate.get("claims") if isinstance(candidate, dict) else None
@@ -88,24 +151,30 @@ def _brief_lines(brief, lines, calls):
                 if isinstance(claim, str) and claim.strip() and claim in line["text"] and claim not in keep:
                     keep.append(claim)
         repairs.append({"index": line["index"], "text": line["text"], "issue": issue,
-                        "previous": candidates, "must_retain_claims": keep})
+                        "previous": candidates, "previous_literal_claims": keep})
+    response = None
     if repairs or unbound:
         prompt = ("只修复下列不合规句子的分类；其他句已有合法结果，不要重新输出或修改。"
-                  + BRIEF_RULES + "不得删除 must_retain_claims 中原已提出且逐字成立的卖点。"
+                  + BRIEF_RULES + "对 previous_literal_claims 逐项判断：具体规格、性能、数量、"
+                  "条件、比较、结果和可验证承诺是 objective，必须在 claims 中逐字保留；"
+                  "纯号召、主观感受或背景上下文是 context，可不放入 claims。"
+                  "不能因为画面难以证明就把客观卖点当成上下文。每项都须返回原数组从1开始的序号、"
+                  '类型和具体理由："claim_judgments":[{"index":1,"type":"objective|context","reason":"判断理由"}]。'
                   "无匹配原句的多余行不能作为任何句的结论。只返回待修复 index，数量和顺序与待修复列表一致。\n"
                   + _json({"script_context": lines, "repairs": repairs, "unbound_rows": unbound}))
         response = ai_editor._call(prompt, calls / "script-repair-1.json")
-        repaired = response.get("lines") if isinstance(response, dict) else None
+        repaired = _bind_top_level_judgments(response, repairs)
         if (not isinstance(repaired, list) or len(repaired) != len(repairs)
                 or any(_brief_row_issue(row, expected[spec["index"]])
-                       or not set(spec["must_retain_claims"]).issubset(row["claims"])
+                       or not _valid_claim_judgments(row, spec["previous_literal_claims"])
                        for row, spec in zip(repaired, repairs))):
             raise ValueError("CATALOG_BRIEF_INVALID_AFTER_REPAIR")
         accepted.update({row["index"]: row for row in repaired})
     resolved = [accepted[line["index"]] for line in lines]
-    if repairs or unbound:
+    if repairs or unbound or normalized:
         atomic_write_text(calls / "script-resolved.json", _json({"lines": resolved,
-            "repaired_indices": [row["index"] for row in repairs], "unbound_rows": unbound}))
+            "normalized": normalized, "repaired_indices": [row["index"] for row in repairs],
+            "repair_inputs": repairs, "repair_response": response, "unbound_rows": unbound}))
     return resolved
 
 
@@ -148,13 +217,56 @@ def _menu(rows, context, directory):
         pages.append(page)
     picked = []
     for n, page in enumerate(pages):
-        prompt = ("读本页所有事实，为各句保留确有依据的候选，覆盖不同动作、可见结果及使用情境。"
-                  '返回 JSON {"ids":["事实编号"]}。\n' + _json(context) + "\n" + _json(page))
-        response = ai_editor._call(prompt, directory / f"retrieve-{n}.json")
-        ids = response.get("ids")
-        if not isinstance(ids, list) or not set(ids) <= {e["fact"]["id"] for e in page if e["fact"]}:
-            raise ValueError("CATALOG_RETRIEVAL_INVALID")
-        picked.extend(e for e in page if e["fact"] and e["fact"]["id"] in ids)
+        candidates = [entry for entry in page if isinstance(entry.get("fact"), dict)]
+        if not candidates:
+            continue
+        page_ids = [entry["fact"]["id"] for entry in candidates]
+        if len(set(page_ids)) != len(page_ids):
+            raise ValueError("CATALOG_RETRIEVAL_DUPLICATE_PAGE_FACT")
+        numbered = [{**entry, "n": i} for i, entry in enumerate(candidates, 1)]
+        prompt = ("读本页所有事实，为各句保留可能有用的候选，覆盖不同动作、可见结果及使用情境。"
+                  '只返回本页整数 n，格式 JSON {"picks":[1,2]}；不确定时保留候选，禁止使用页外编号。\n'
+                  + _json(context) + "\n" + _json(numbered))
+
+        def resolve(response):
+            if not isinstance(response, dict) or ("picks" in response and "ids" in response):
+                return None
+            if "picks" in response:
+                values = response["picks"]
+                if (not isinstance(values, list) or
+                        any(type(i) is not int or not 1 <= i <= len(page_ids) for i in values) or
+                        len(values) != len(set(values))):
+                    return None
+                return [page_ids[i - 1] for i in values]
+            # A previously deployed text-only wrapper returns validated native
+            # IDs after its own page mapping; retain that compatible shape.
+            values = response.get("ids")
+            if (not isinstance(values, list) or any(not isinstance(i, str) for i in values) or
+                    len(values) != len(set(values)) or not set(values) <= set(page_ids)):
+                return None
+            return values
+
+        attempts = []
+        ids = None
+        for attempt in range(2):
+            path = directory / (f"retrieve-{n}.json" if attempt == 0 else f"retrieve-{n}-retry-1.json")
+            request = prompt if attempt == 0 else prompt + "\n上次输出格式或页内编号无效，请只按本页整数 n 返回。"
+            response = ai_editor._call(request, path)
+            ids = resolve(response)
+            attempts.append({"file": str(path), "valid": ids is not None})
+            if ids is not None:
+                break
+        fallback = ids is None
+        if fallback:
+            # This broadens retrieval only. The later editor and claim/QC
+            # validators still decide whether any real fact can be used.
+            ids = page_ids
+        atomic_write_text(directory / f"retrieve-{n}.menu-resolution.json", _json({
+            "page": n, "attempts": attempts, "fallback": "all_real_page_facts" if fallback else None,
+            "page_candidate_count": len(page_ids), "ids": ids,
+        }))
+        chosen = set(ids)
+        picked.extend(entry for entry in candidates if entry["fact"]["id"] in chosen)
     return picked
 
 
