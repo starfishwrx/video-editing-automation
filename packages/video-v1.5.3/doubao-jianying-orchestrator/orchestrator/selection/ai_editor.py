@@ -3978,9 +3978,12 @@ def _prefer_presentation_groups(manifest, analysis, plan, directory, narration_t
             if solution.ok or solution.reason not in {timing_contract.REASON_EVIDENCE_SPAN_TOO_LONG,
                     timing_contract.REASON_EVIDENCE_SPEED_CONFLICT, timing_contract.REASON_EVIDENCE_OUT_OF_RANGE}:
                 continue
-            if sentence_continuity.repair(manifest, analysis, plan, directory,
-                    WindowFailure(index, sid, solution.reason), narration_timing, presentation_only=True):
-                break
+            # The repair enumerates all group proposals for this sentence.
+            sentence_continuity.repair(manifest, analysis, plan, directory,
+                WindowFailure(index, sid, solution.reason), narration_timing, presentation_only=True)
+            break
+
+
 def _linked_hooks(plan):
     """Yield neighbouring indices bound by an accepted continuous-window review."""
     for join in plan.get("camera_continuous_groups", []):

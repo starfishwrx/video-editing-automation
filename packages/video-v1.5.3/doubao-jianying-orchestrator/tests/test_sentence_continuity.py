@@ -468,6 +468,19 @@ class SentenceContinuityTests(unittest.TestCase):
         self.assertEqual(review.call_count, 1)
         self.assertTrue(all(row.get('continuity_key') for row in self.plan['rows']))
 
+    def test_default_editor_searches_rejected_presentation_groups_once_per_sentence(self):
+        self.presentation_bridge()
+        self.analysis['shots'].append({**self.shot, 'shot_id': 'alternate'})
+        self.plan['reviews']['1'].append({**self.plan['reviews']['1'][0], 'shot_id': 'alternate'})
+        before = copy.deepcopy(self.plan['rows'])
+        with (patch.object(sharing, 'proposals', wraps=sharing.proposals) as proposals,
+              patch.object(sharing, 'review_group', side_effect=ValueError('CONTINUITY_REVIEW_UNCERTAIN')) as review):
+            editor._prefer_presentation_groups(self.manifest, self.analysis, self.plan, self.root, None)
+
+        proposals.assert_called_once_with(self.manifest, self.analysis, self.plan, 1, None, prefer_forward=True)
+        self.assertEqual(review.call_count, 2)
+        self.assertEqual(self.plan['rows'], before)
+
     def test_presentation_joint_review_budget_survives_recovery(self):
         self.presentation_bridge()
         self.plan['continuity_attempts'] = {str(i): {'index': 99, 'presentation': True, 'status': 'rejected'}
