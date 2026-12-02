@@ -127,6 +127,16 @@ def _brief_lines(brief, lines, calls):
     accepted, repairs, normalized = {}, [], []
     for line in lines:
         candidates = by_index[line["index"]]
+        approval = line.get("approved_visual") or {}
+        if approval.get("sentence_kind") == "hook":
+            # Only the scope-validated operator approval supplied by match() can
+            # override the model's classification. Its visual direction still
+            # travels with the line and must pass independent visual QC.
+            accepted[line["index"]] = {"index": line["index"], "kind": "hook", "claims": []}
+            normalized.append({"index": line["index"], "previous": candidates,
+                               "new_kind": "hook", "claims": [], "approval": approval,
+                               "reason": "本单已批准无卖点钩子；指定画面仍须独立复核"})
+            continue
         issue = ("MISSING_OR_DUPLICATE_INDEX" if len(candidates) != 1
                  else _brief_row_issue(candidates[0], line))
         if not issue:
