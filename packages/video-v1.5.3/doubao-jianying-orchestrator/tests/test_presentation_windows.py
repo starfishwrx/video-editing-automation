@@ -1,8 +1,10 @@
 """Actual window behavior: useful onset/landing survive every placement path."""
 import copy
+import json
 import sys
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest import mock
 
@@ -429,6 +431,63 @@ class PresentationWindowTests(unittest.TestCase):
         self.assertEqual(reviewed.call_count, 1)
         self.assertEqual(other['presentation_observation'], phase())
         self.assertEqual(other['evidence_intervals_us'], self.review['evidence_intervals_us'])
+
+    def test_independent_presentation_calls_overlap_and_commit_through_first_failure(self):
+        from orchestrator.runtime import runtime_policy
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                root = Path(self.tmp.name) / ("fail" if fail else "complete")
+                root.mkdir()
+                shots, parents = [], []
+                for name in ("first", "second", "third"):
+                    video = root / (name + ".mp4")
+                    video.write_bytes(name.encode())
+                    shots.append({**self.shot, "shot_id": name, "video": str(video)})
+                    parent = {**self.review, "shot_id": name, "source_identity": contract.source_identity(video),
+                              "review_window_us": {"start": 0, "end": 8_000_000},
+                              "frame_times_us": [0, 2_000_000, 7_000_000], "sheet": name + ".jpg"}
+                    parent.pop("presentation_observation")
+                    parents.append(parent)
+                repeated = copy.deepcopy(parents[0])
+                plan = {"display_reviews": [parents[0], repeated, *parents[1:]], "reviews": {}}
+                first_started = Event()
+                second_started = Event()
+
+                def media(shot, _directory, *, dense):
+                    return {"before": contract.source_identity(shot["video"]),
+                            "times": [0, 2, 7], "sheet": Path(shot["shot_id"] + ".jpg")}
+
+                def observe(_prompt, _path, sheet):
+                    if sheet.stem == "first":
+                        first_started.set()
+                        self.assertTrue(second_started.wait(4), "the next independent call never started")
+                    elif sheet.stem == "second":
+                        second_started.set()
+                        self.assertTrue(first_started.wait(4), "the prior independent call never started")
+                        if fail:
+                            raise ValueError("PRESENTATION_TEST_FAILED")
+                    return {"kind": "static"}
+
+                policy = runtime_policy.RuntimePolicy(prep_workers=2, api_workers=2, vision_slots=2)
+                with (mock.patch.object(runtime_policy, "load_policy", return_value=policy),
+                      mock.patch.object(editor, "_review_media", side_effect=media),
+                      mock.patch.object(editor, "_call", side_effect=observe)):
+                    if fail:
+                        with self.assertRaisesRegex(ValueError, "PRESENTATION_TEST_FAILED"):
+                            editor._prepare_presentations({"shots": shots}, plan, root)
+                    else:
+                        editor._prepare_presentations({"shots": shots}, plan, root)
+
+                before = parents[:1] if fail else parents
+                expected = [contract.digest([contract.presentation.VERSION, "localized-action-v1",
+                               p["source_identity"], p["review_window_us"]])[:24] for p in before]
+                self.assertEqual(list(plan["presentation_reviews"]), expected)
+                self.assertEqual([p.get("presentation_status") for p in parents],
+                                 ["static", None, None] if fail else ["static"] * 3)
+                self.assertEqual(repeated["presentation_status"], "static")
+                persisted = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+                self.assertEqual(persisted, plan)
 
     def test_local_action_pixels_replace_overlong_phase_without_trusting_old_hint(self):
         shot = {**self.shot, 'action_segments': [

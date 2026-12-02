@@ -2693,13 +2693,17 @@ def _presentation_focus(shot, window):
     return {'start': lo, 'end': hi} if lo < hi else dict(window)
 
 
-def _presentation_review(shot, parent, directory):
-    """Fill only missing temporal facts; do not repeat the semantic judgement."""
+def _presentation_media(shot, parent, directory):
     window = _presentation_focus(shot, parent["review_window_us"])
     media = _review_media({**shot, "source_start": window["start"] / 1e6,
                           "source_end": window["end"] / 1e6}, directory, dense=True)
     if media["before"] != parent["source_identity"]:
         raise ValueError("AI_EDITOR_SOURCE_CONTENT_CHANGED")
+    return window, media
+
+
+def _observe_presentation(window, media, directory):
+    """Fill only missing temporal facts from the already prepared pictures."""
     key = contract.digest([contract.presentation.VERSION, media["before"], window,
                            media["times"]])[:24]
     prompt = ("只观察商品展示动作的时间阶段，不重新判断口播、标称或功能卖点。"
@@ -2726,6 +2730,60 @@ def _presentation_review(shot, parent, directory):
     return {"presentation_status": status, "local_action_review": True}
 
 
+def _presentation_review(shot, parent, directory):
+    window, media = _presentation_media(shot, parent, directory)
+    return _observe_presentation(window, media, directory)
+
+
+def _presentation_candidate_key(shots, parent):
+    window = parent.get("review_window_us")
+    focus = _presentation_focus(shots.get(parent.get("shot_id"), {}), window) if window else None
+    needs_local = focus is not None and focus != window and not parent.get("local_action_review")
+    if (parent.get("verdict") != "matched" or parent.get("time_sensitive")
+            or (not needs_local and (parent.get("presentation_status") is not None or parent.get("presentation_observation")))
+            or not parent.get("frame_times_us") or not parent.get("sheet") or not isinstance(window, dict)):
+        return None
+    return contract.digest([contract.presentation.VERSION, "localized-action-v1",
+                            parent.get("source_identity"), focus])[:24]
+
+
+def _ordered_presentation_observations(pending, shots, directory):
+    """Review independent sources concurrently and expose results in edit order."""
+    from ..runtime.ready_work import iter_ready
+    from ..runtime.runtime_policy import load_policy
+
+    policy = load_policy()
+    workers = min(len(pending), policy.api_workers, policy.vision_slots)
+    if workers == 1:
+        for key, parent in pending.items():
+            yield key, _presentation_review(shots[parent["shot_id"]], parent, directory)
+        return
+
+    def prepare(key):
+        parent = pending[key]
+        return _presentation_media(shots[parent["shot_id"]], parent, directory)
+
+    def observe(key, prepared):
+        window, media = prepared
+        shot = shots[pending[key]["shot_id"]]
+        if media["before"] != contract.source_identity(shot["video"]):
+            raise ValueError("AI_EDITOR_SOURCE_CHANGED_DURING_REVIEW")
+        return _observe_presentation(window, media, directory)
+
+    order = iter(pending)
+    current = next(order)
+    finished = {}
+    for key, result in iter_ready(pending, prepare, observe, prep_workers=policy.prep_workers,
+                                  api_workers=workers, on_error=lambda _key, exc: exc, pass_prepared=True):
+        finished[key] = result
+        while current in finished:
+            observed = finished.pop(current)
+            if isinstance(observed, Exception):
+                raise observed
+            yield current, observed
+            current = next(order, None)
+
+
 def _prepare_presentations(analysis, plan, directory):
     """One bounded pass over useful candidates, reusing same-pixel phase facts.
 
@@ -2742,29 +2800,53 @@ def _prepare_presentations(analysis, plan, directory):
         proposed.extend([r for r in rows if r.get("verdict") == "matched" and not r.get("time_sensitive")][:1])
     proposed.extend(plan.get('display_reviews', [])[ROUND_SIZE:2 * ROUND_SIZE])
     saved = plan.setdefault("presentation_reviews", {})
-    for parent in proposed:
-        focus = _presentation_focus(shots.get(parent.get('shot_id'), {}), parent.get('review_window_us') or {}) if parent.get('review_window_us') else None
-        needs_local = focus is not None and focus != parent.get('review_window_us') and not parent.get('local_action_review')
-        if (parent.get("verdict") != "matched" or parent.get("time_sensitive")
-                or (not needs_local and (parent.get("presentation_status") is not None or parent.get("presentation_observation")))
-                or not parent.get("frame_times_us") or not parent.get("sheet")
-                or not isinstance(parent.get("review_window_us"), dict)):
-            continue
-        key = contract.digest([contract.presentation.VERSION, 'localized-action-v1', parent.get("source_identity"), focus])[:24]
-        if key not in saved:
-            if len(saved) >= 2 * ROUND_SIZE:
-                continue
-            saved[key] = _presentation_review(shots[parent["shot_id"]], parent, directory)
+    pending = {}
+    source_windows = {}
+
+    def apply(parent, result):
         for rows in groups:
             for review in rows:
                 if (review.get("verdict") == "matched" and review.get("source_identity") == parent.get("source_identity")
                         and review.get("review_window_us") == parent["review_window_us"]
                         and not review.get('local_action_review')):
-                    result = saved[key]
                     if result.get('presentation_status') == 'dynamic' or not review.get('presentation_observation'):
                         review.update(copy.deepcopy(result))
                     review['local_action_review'] = True
         _save(directory / "plan.json", plan)
+
+    def flush():
+        if pending:
+            for key, result in _ordered_presentation_observations(pending, shots, directory):
+                saved[key] = result
+                apply(pending[key], result)
+            pending.clear()
+            source_windows.clear()
+
+    for parent in proposed:
+        try:
+            key = _presentation_candidate_key(shots, parent)
+            source = contract.digest(parent.get("source_identity")) if key is not None else None
+        except (ValueError, KeyError, TypeError):
+            flush()
+            raise
+        if key is None:
+            continue
+        window = parent["review_window_us"]
+        if source_windows.get(source) == window and not parent.get("local_action_review"):
+            # Applying the earlier result fills the same verified window on every matching row.
+            continue
+        if pending and (source in source_windows or key in pending or key in saved):
+            # A prior result can already fill this source's matching windows.
+            flush()
+            key = _presentation_candidate_key(shots, parent)
+            if key is None:
+                continue
+        if key in saved:
+            apply(parent, saved[key])
+        elif len(saved) + len(pending) < 2 * ROUND_SIZE:
+            pending[key] = parent
+            source_windows[source] = window
+    flush()
 
 
 def _repair_comfort_duplicate_window(manifest, analysis, plan, directory, narration_timing, index, baseline, before):
