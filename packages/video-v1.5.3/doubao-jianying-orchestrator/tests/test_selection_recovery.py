@@ -807,11 +807,15 @@ class SelectionRecoveryTests(unittest.TestCase):
     def test_duration_migration_checks_legacy_and_current_analysis_digests(self):
         old = copy.deepcopy(self.analysis)
         old["shots"][0]["material_duration_us"] = 10_000_000
-        old["vision_analysis"] = {"model": "offline", "cache_wait_s": 0.1, "cache_hits": 2}
+        old["vision_analysis"] = {"model": "offline", "cache_wait_s": 0.1, "cache_hits": 2,
+                                  "cache_path": "old/material_vision.json"}
         new = copy.deepcopy(old)
         new["shots"][0]["material_duration_us"] = 9_999_667
-        new["vision_analysis"]["cache_wait_s"] = 3.2
-        for mode, old_digest in (("legacy", contract.digest(old)), ("current", editor._analysis_digest(old))):
+        new["vision_analysis"].update(cache_wait_s=3.2, cache_path="new/material_vision.json")
+        previous_states = (("raw", contract.digest(old)),
+                           ("cache_path", editor._analysis_digest(old, legacy_cache_path=True)),
+                           ("current", editor._analysis_digest(old)))
+        for mode, old_digest in previous_states:
             with self.subTest(mode=mode):
                 root = self.root / mode
                 folder = root / "ai_editor"

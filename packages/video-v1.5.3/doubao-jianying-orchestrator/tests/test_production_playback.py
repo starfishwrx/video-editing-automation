@@ -68,15 +68,16 @@ class ProductionPlaybackTests(unittest.TestCase):
         self.assertEqual(self.plan, before)
         self.assertTrue(all(s['video_speed'] == 1 for s in result['segments']))
 
-    def test_lock_wait_change_preserves_observations_through_prepare_and_match(self):
-        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': 0.0, 'partial': False}
+    def test_cache_relocation_preserves_observations_through_prepare_and_match(self):
+        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': 0.0, 'partial': False,
+                                            'cache_path': 'old/material_vision.json'}
         for key in ('identity', 'resume_identity'):
             self.plan[key]['analysis_sha256'] = editor._analysis_digest(self.analysis)
         folder = self.root / 'ai_editor'
         folder.mkdir()
         (folder / 'plan.json').write_text(json.dumps(self.plan), encoding='utf-8')
         original_reviews = copy.deepcopy(self.plan['reviews'])
-        self.analysis['vision_analysis']['cache_wait_s'] = 0.047
+        self.analysis['vision_analysis'].update(cache_wait_s=0.047, cache_path='new/material_vision.json')
         before = copy.deepcopy(self.analysis)
         with patch.object(editor, '_editor_model', return_value='fixture'), \
              patch.object(editor, '_call', side_effect=AssertionError('API forbidden')), \
@@ -321,7 +322,8 @@ class ProductionPlaybackTests(unittest.TestCase):
         self.assertEqual(self.plan['rows'][1]['parts'][0]['shot_id'], 'other')
 
     def test_analysis_identity_retains_semantics_and_rejects_unmigrated_legacy_hash(self):
-        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': 0.1, 'partial': False}
+        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': 0.1, 'partial': False,
+                                            'cache_path': 'old/material_vision.json'}
         stable = editor._analysis_digest(self.analysis)
         for field, value in (('model', 'changed'), ('partial', True), ('errors', ['decode failed'])):
             changed = copy.deepcopy(self.analysis)
@@ -330,6 +332,9 @@ class ProductionPlaybackTests(unittest.TestCase):
         changed = copy.deepcopy(self.analysis)
         changed['shots'][0]['source_end'] = 11
         self.assertNotEqual(editor._analysis_digest(changed), stable)
+        self.plan['identity']['analysis_sha256'] = editor._analysis_digest(self.analysis, legacy_cache_path=True)
+        result = editor.match_manifest(self.manifest, {**self.analysis, 'ai_editor_plan': self.plan})
+        self.assertTrue(result['ok'], result)
         self.plan['identity']['analysis_sha256'] = contract.digest(self.analysis)
         result = editor.match_manifest(self.manifest, {**self.analysis, 'ai_editor_plan': self.plan})
         self.assertFalse(result['ok'])

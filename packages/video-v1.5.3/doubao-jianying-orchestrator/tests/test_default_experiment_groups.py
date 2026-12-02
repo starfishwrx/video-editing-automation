@@ -179,7 +179,7 @@ class DefaultExperimentGroupTests(unittest.TestCase):
             review["basis"] = "visual_evidence"
             for cut, fact in zip(member["parts"], review["parts"]):
                 fact["observation"] = actions.get(cut["experiment_phase"], fact["observation"])
-        group["review"] = groups._normalize_review_basis(raw)
+        group["review"] = groups._normalize_review_basis(raw, group["input"])
         self.assertTrue(all(row["basis"] == "visual_evidence" for row in raw["members"]))
         continuity.validate(group)
         for text in ("Hand presses the pad with two fingers.",
@@ -219,8 +219,14 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         sheet, prompt = groups._group_review_request(self.manifest, context, directory)
         sheet.write_bytes(b"frozen joint review sheet")
         raw = self.observed_group(self.manifest, context, directory)
-        for row in raw["members"]:
-            row["basis"] = "visual_evidence"
+        for member, row in zip(context["members"], raw["members"]):
+            row["basis"] = "experiment_" + member["experiment_role"]
+        wrong_role = copy.deepcopy(raw)
+        wrong_role["members"][0]["basis"] = "experiment_rewet"
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_BASIS_INVALID"):
+            continuity.validate({"schema": continuity.EXPERIMENT_SCHEMA, "input": context,
+                                "evidence": {"pair": self.fixture.evidence, "motion": self.fixture.motion},
+                                "review": groups._normalize_review_basis(wrong_role, context)})
         answer = json.dumps(raw)
         chart = sheet.with_suffix(".json")
         chart.write_text(answer, encoding="utf-8")

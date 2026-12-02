@@ -297,15 +297,19 @@ class SentenceContinuityTests(unittest.TestCase):
 
     def test_legacy_analysis_identity_migration_keeps_valid_continuous_group(self):
         self.install()
-        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': .1}
+        self.analysis['vision_analysis'] = {'model': 'fixture', 'cache_wait_s': .1,
+                                            'cache_path': 'original/material_vision.json'}
         self.identity()
         old_plan, old_analysis = copy.deepcopy(self.plan), copy.deepcopy(self.analysis)
+        previous_digest = editor._analysis_digest(old_analysis, legacy_cache_path=True)
+        for key in ('identity', 'resume_identity'):
+            old_plan[key]['analysis_sha256'] = previous_digest
         folder = self.root / 'ai_editor'
         folder.mkdir()
         editor._save(folder / 'plan.json', old_plan)
         editor.snapshot_previous_analysis(old_analysis, self.root)
         current = copy.deepcopy(old_analysis)
-        current['vision_analysis']['cache_wait_s'] = .2
+        current['vision_analysis'].update(cache_wait_s=.2, cache_path='isolated/material_vision.json')
         identity = {**old_plan['resume_identity'], 'analysis_sha256': editor._analysis_digest(current)}
         self.assertTrue(editor._duration_resume_safe(old_plan, identity, current, folder))
         bad = copy.deepcopy(old_plan)

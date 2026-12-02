@@ -39,6 +39,7 @@
 - 通过 `platform_env.environment_report()` 解析剪映根、草稿目录、FFmpeg/ffprobe、包签名、依赖状态。
 - `headless.production_environment_report(base_report, manifest)` 复用基础报告，并即时检查后端/原生运行时/字体/媒体工具；CLI env、build和recover preflight共用。基础报告缓存不缓存后端失败或成功。
 - `match-shots` 与 `semantic_match` 的完整结果均落 `shot_match_report.json`，含 `ok`、嵌套 `manifest` 和匹配开始前的原始 `input_manifest`。裸 `matched_manifest.json` 仍供后续build直接输入，不充当成功匹配凭证。`draft_write` 仅接受当前输入绑定相同的完整成功报告；匹配失败或异常会令当前恢复缓存失效，不能回退旧成功。无绑定旧报告须基于已有分析显式恢复semantic_match，不重合成配音或隐式扫描全库。
+- `semantic_match` 恢复选镜检查点时，缓存目录和锁等待计时可变化。旧摘要包含缓存路径时，须先核验已有分析快照，再比对素材观察和实际边界。正常入口复验通过后从已有选镜恢复。[缓存迁移](../adr/0009-frozen-input-recovery.md#2026-12-03-视觉缓存迁移后的选镜恢复)
 - 视觉理解缓存：`vision_analyzer` 将帧描述、标签、动作确认的稳定投影写入跨任务 `.cache/material_vision.json`；键绑定素材、窗口、模型、端点与协议。历史兼容字段固定为 `profile="volc"`，不接受配置，不会仅因删除旧通道触发全库重识别。
 - 旁白/TTS 批量合成缓存：`voice_tts` 的缓存键仅包含“文本+音色+后端+后处理版本”，与视频速度/窗口无关，命中即复用字节。
 

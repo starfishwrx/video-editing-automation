@@ -328,7 +328,7 @@ def review_group(manifest, context, directory):
         sheet.paste(image, (0, y + 30)); y += image.height + 30
     path, prompt = _group_review_request(manifest, context, directory)
     path.parent.mkdir(parents=True, exist_ok=True); sheet.save(path, quality=95)
-    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path))
+    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path), context)
 
 
 def _group_review_request(manifest, context, directory):
@@ -360,14 +360,22 @@ members和parts必须与输入逐个同序；证据区间只填各part实际源�
     return path, prompt
 
 
-def _normalize_review_basis(review):
-    """Map the generic visual basis to the prompt's canonical editorial label."""
+def _normalize_review_basis(review, context):
+    """Canonicalize observed labels only when they agree with the frozen role."""
     members = review.get("members")
     if not isinstance(members, list):
         return review
-    return {**review, "members": [{**row, "basis": "editorial_fit"}
-                                if isinstance(row, dict) and row.get("basis") == "visual_evidence" else row
-                                for row in members]}
+    role_aliases = {"absorption": "experiment_absorption", "rewet": "experiment_rewet"}
+    aliases = {m["index"]: role_aliases.get(m["experiment_role"]) for m in context["members"]}
+    normalized = []
+    for row in members:
+        if isinstance(row, dict):
+            index, basis = row.get("index"), row.get("basis")
+            alias = aliases.get(index) if type(index) is int else None
+            if basis == "visual_evidence" or (alias is not None and basis == alias):
+                row = {**row, "basis": "editorial_fit"}
+        normalized.append(row)
+    return {**review, "members": normalized}
 
 
 def _replay_archived_group(manifest, analysis, members, narration_timing, shot_ids, directory):
@@ -395,7 +403,7 @@ def _replay_archived_group(manifest, analysis, members, narration_timing, shot_i
         review = editor._cached_editor_response(local, request, require_route=True)
         if review is None:
             return None
-        normalized = _normalize_review_basis(review)
+        normalized = _normalize_review_basis(review, context)
         if normalized == review:
             return None
         saved = material_cache.cache_root(directory) / "editor_calls" / (identity.digest(request) + ".json")

@@ -30,13 +30,23 @@ ROUND_SIZE = 8
 ALTERNATIVE_REVIEW_LIMIT = 2 * ROUND_SIZE
 
 
-def _analysis_digest(analysis: dict) -> str:
-    """Bind all analysis facts, excluding embedded plans and lock telemetry."""
+_ANALYSIS_CACHE_TELEMETRY = {"cache_wait_s", "cache_path"}
+
+
+def _analysis_digest(analysis: dict, *, legacy_cache_path: bool = False) -> str:
+    """Bind the observations without their operational cache location or wait."""
     payload = {k: v for k, v in analysis.items() if k != "ai_editor_plan"}
     vision = payload.get("vision_analysis")
     if isinstance(vision, dict):
-        payload["vision_analysis"] = {k: v for k, v in vision.items() if k != "cache_wait_s"}
+        excluded = {"cache_wait_s"} if legacy_cache_path else _ANALYSIS_CACHE_TELEMETRY
+        payload["vision_analysis"] = {k: v for k, v in vision.items() if k not in excluded}
     return contract.digest(payload)
+
+
+def _matches_analysis_snapshot(analysis: dict, digest: str) -> bool:
+    return (_analysis_digest(analysis) == digest
+            or _analysis_digest(analysis, legacy_cache_path=True) == digest
+            or contract.digest(analysis) == digest)
 
 
 def _save(path: Path, data: dict) -> None:
@@ -53,7 +63,7 @@ def snapshot_previous_analysis(analysis: dict, report_dir: Path) -> None:
         payload = {k: v for k, v in analysis.items() if k != "ai_editor_plan"}
         digest = previous.get("identity", {}).get("analysis_sha256")
         if (digest != previous.get("resume_identity", {}).get("analysis_sha256")
-                or digest not in {contract.digest(payload), _analysis_digest(payload)}):
+                or not _matches_analysis_snapshot(payload, digest)):
             return
         path = directory / f"previous_analysis_{digest}.json"
         if path.exists():
@@ -66,7 +76,7 @@ def snapshot_previous_analysis(analysis: dict, report_dir: Path) -> None:
 
 
 def _duration_migration_equivalent(previous: dict, current: dict) -> bool:
-    """Compare all facts, excluding only duration ruler and lock telemetry."""
+    """Compare all facts apart from duration ruler and cache telemetry."""
     def normalize(analysis):
         result = copy.deepcopy({k: v for k, v in analysis.items() if k != "ai_editor_plan"})
         for row in result.get("shots", []):
@@ -75,7 +85,8 @@ def _duration_migration_equivalent(previous: dict, current: dict) -> bool:
                 row.pop(key, None)
         vision = result.get("vision_analysis")
         if isinstance(vision, dict):
-            vision.pop("cache_wait_s", None)
+            for key in _ANALYSIS_CACHE_TELEMETRY:
+                vision.pop(key, None)
         return result
     return normalize(previous) == normalize(current)
 
@@ -91,11 +102,11 @@ def _duration_resume_safe(previous: dict, resume_identity: dict, analysis: dict,
             return False
         snapshot = json.loads((directory / f"previous_analysis_{digest}.json").read_text(encoding="utf-8"))
         if (old_identity.get("analysis_sha256") != previous.get("identity", {}).get("analysis_sha256")
-                or old_identity.get("analysis_sha256") not in {contract.digest(snapshot), _analysis_digest(snapshot)}
+                or not _matches_analysis_snapshot(snapshot, digest)
                 or not _duration_migration_equivalent(snapshot, analysis)):
             return False
-        # A legacy raw digest can differ solely because the newer digest omits
-        # lock-wait telemetry. Its full snapshot proves no material bound moved.
+        # A saved digest can include old cache telemetry. The verified snapshot
+        # establishes whether the actual material boundaries are still identical.
         identity_only = _analysis_digest(snapshot) == _analysis_digest(analysis)
         # Joint groups and reviewed subwindows must be rebuilt if their reviewed
         # range crosses a new physical boundary; old facts stay in the snapshot.
@@ -4680,7 +4691,8 @@ def match_manifest(manifest: dict, analysis: dict, *, narration_timing: dict | N
             raise ValueError("AI_EDITOR_POLICY_CHANGED")
         if identity.get("manifest_sha256") != contract.digest(manifest) or identity.get("timing_sha256") != contract.digest(narration_timing):
             raise ValueError("AI_EDITOR_INPUT_CHANGED")
-        if identity.get("analysis_sha256") != _analysis_digest(analysis):
+        if (identity.get("analysis_sha256") != _analysis_digest(analysis)
+                and identity.get("analysis_sha256") != _analysis_digest(analysis, legacy_cache_path=True)):
             raise ValueError("AI_EDITOR_ANALYSIS_CHANGED")
         current = copy.deepcopy(plan)
         result = _revalidate_rows(manifest, analysis, current, narration_timing=narration_timing)
