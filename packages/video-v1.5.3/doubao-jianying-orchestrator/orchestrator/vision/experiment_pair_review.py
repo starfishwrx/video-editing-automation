@@ -72,6 +72,9 @@ def review(manifest,first,second,first_window,second_window,output,*,ffmpeg="ffm
 "phases":[{"part":"A|B","kind":"pour|absorb|press|lift|result","first_frame":0,"last_frame":1,"observed":"事实"}],
 "limitations":"看不清或不能确认的内容"}。
 pour/absorb属于A，press/lift/result属于B；不存在的阶段不填，result从提起翻转完成后可读处开始。
+每个起止编号必须是实际展示的帧；matched要求pour.first_frame≤absorb.first_frame、
+press.last_frame≤lift.first_frame、lift.last_frame≤result.first_frame。
+不要把仍在提起翻转的帧同时填作结果开始；没有看清顺序或找不到满足顺序的可见帧时用uncertain，不能编造帧。
 白色纸巾只支持无明显湿痕的外观，不能推断完全没有水。"""+json.dumps({"product":manifest["product"],"shown_frame_ids":{k:sorted(v)for k,v in visible.items()},"input_binding_sha256":identity.digest(binding)},ensure_ascii=False)
     row=ai_editor._call(prompt,output,sheet)
     validate_pair(row,visible)
