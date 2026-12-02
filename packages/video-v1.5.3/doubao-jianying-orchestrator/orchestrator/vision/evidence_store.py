@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import shutil
+import threading
 import time
 import logging
 
@@ -423,14 +424,47 @@ def preparation(sha, policy, save=None, *, preserve_existing=False):
         return Path(row[0]) if row else None
 
 
+_DURATION_PROBE_BATCH_SIZE = 16
+
+
+@optional()
+def _save_duration_probes(rows):
+    with connect() as db:
+        db.executemany("INSERT OR REPLACE INTO duration_probes VALUES(?,?,?,?)", rows)
+
+
+@contextlib.contextmanager
+def duration_probe_writer(protocol):
+    """Buffer completed source probes until a batch fills or the workers finish."""
+    if not protocol:
+        yield None
+        return
+    pending = []
+    lock = threading.Lock()
+
+    def record(source_key, confirmed):
+        with lock:
+            pending.append((source_key, protocol, confirmed["duration_us"], confirmed["source"]))
+            if len(pending) < _DURATION_PROBE_BATCH_SIZE:
+                return
+            batch = pending[:]
+            pending.clear()
+        _save_duration_probes(batch)
+
+    try:
+        yield record
+    finally:
+        if pending:
+            _save_duration_probes(pending)
+
+
 @optional()
 def duration_probe(source_key, protocol, confirmed=None):
     """Read or record the lower duration observed by both video readers."""
+    if confirmed is not None:
+        _save_duration_probes([(source_key, protocol, confirmed["duration_us"], confirmed["source"])])
+        return None
     with connect() as db:
-        if confirmed is not None:
-            db.execute("INSERT OR REPLACE INTO duration_probes VALUES(?,?,?,?)",
-                       (source_key, protocol, confirmed["duration_us"], confirmed["source"]))
-            return None
         row = db.execute("SELECT duration_us, reader FROM duration_probes WHERE source_key=? AND protocol=?",
                          (source_key, protocol)).fetchone()
     if row and type(row[0]) is int and row[0] > 0 and row[1] in {

@@ -143,12 +143,13 @@ def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg
                 raise ValueError("MATERIAL_SOURCE_CHANGED_DURING_PREPARATION")
             if result is None:
                 raise ValueError(f"MATERIAL_GEOMETRY_REQUIRES_REANALYSIS:{source}")
-            if confirmed:
-                evidence_store.duration_probe(key, protocol, confirmed[0])
+        if confirmed:
+            record_duration(key, confirmed[0])
         return source_sha, result["analysis"]["shots"]
 
     workers = min(len(groups), load_policy().source_prep_slots)
-    results = _prepare_sources(list(groups.items()), refresh, workers)
+    with evidence_store.duration_probe_writer(protocol) as record_duration:
+        results = _prepare_sources(list(groups.items()), refresh, workers)
     for rows, (source_sha, updated_rows) in zip(groups.values(), results):
         for row, updated in zip(rows, updated_rows):
             row["prepared_source_sha256"] = source_sha
@@ -185,7 +186,7 @@ def _restore_product_observations(manifest, result, prior):
 
 
 def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
-                    ffmpeg, ffprobe, threshold: float, min_shot_s: float, duration_protocol=None):
+                    ffmpeg, ffprobe, threshold: float, min_shot_s: float, record_duration=None):
     from ..selection import shot_analyzer
     from ..runtime.runtime_policy import media_slot
 
@@ -230,13 +231,19 @@ def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
         with media_slot(timeout=600, cold_source=True) as handle:
             if not handle.acquired:
                 raise TimeoutError("MEDIA_PREPARE_SLOT_TIMEOUT")
+            confirmed = []
             if reusable:
-                refreshed = _refresh_duration(prepared, source, signature, ffprobe=ffprobe, ffmpeg=ffmpeg)
+                refreshed = _refresh_duration(prepared, source, signature, ffprobe=ffprobe, ffmpeg=ffmpeg,
+                                              on_confirmed=confirmed.append if record_duration else None)
                 if refreshed is not None:
+                    if confirmed:
+                        if evidence_store.identity(source) != content:
+                            raise ValueError("MATERIAL_SOURCE_CHANGED_DURING_PREPARATION")
+                        record_duration(_duration_source_key(source, content), confirmed[0])
                     _save(path, refreshed)
                     return signature, {**refreshed["analysis"], "prepared_source_sha256": content}, True
-            confirmed = []
-            options = {"on_confirmed_duration": confirmed.append} if duration_protocol else {}
+                confirmed.clear()
+            options = {"on_confirmed_duration": confirmed.append} if record_duration is not None else {}
             result = shot_analyzer.analyze_manifest(
                 {**manifest, "material_sources": [str(source)], "shot_analysis": None},
                 base_dir, source_dir, ffmpeg=ffmpeg, ffprobe=ffprobe,
@@ -248,7 +255,7 @@ def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
             raise ValueError("MATERIAL_DURATION_BOUND_UNCONFIRMED")
         if result.get("ok"):
             if confirmed:
-                evidence_store.duration_probe(_duration_source_key(source, content), duration_protocol, confirmed[0])
+                record_duration(_duration_source_key(source, content), confirmed[0])
             _save(path, {"identity": identity, "analysis": result, "source_sha256": content,
                          **({"duration_contract": DURATION_CONTRACT} if ffprobe else {})})
             if shared:
@@ -281,7 +288,7 @@ def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=
     cutting the same product while its producer is already calling the API.
     """
     from ..selection import shot_analyzer
-    from . import vision_analyzer
+    from . import evidence_store, vision_analyzer
     from ..runtime.runtime_policy import load_policy
     sources = shot_analyzer.manifest_sources(manifest, base_dir)
     root = cache_root(report_dir)
@@ -291,10 +298,12 @@ def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=
         shots, issues, inventory, warnings = [], [], [], []
         hits = 0
         workers = max(1, min(len(sources), load_policy().source_prep_slots))
-        prepare = partial(_prepare_source, manifest=manifest, base_dir=base_dir, root=root,
-                          ffmpeg=ffmpeg, ffprobe=ffprobe, threshold=threshold, min_shot_s=min_shot_s,
-                          duration_protocol=_duration_protocol(ffprobe))
-        for index, (signature, result, reused) in enumerate(_prepare_sources(sources, prepare, workers), 1):
+        with evidence_store.duration_probe_writer(_duration_protocol(ffprobe)) as record_duration:
+            prepare = partial(_prepare_source, manifest=manifest, base_dir=base_dir, root=root,
+                              ffmpeg=ffmpeg, ffprobe=ffprobe, threshold=threshold, min_shot_s=min_shot_s,
+                              record_duration=record_duration)
+            prepared = _prepare_sources(sources, prepare, workers)
+        for index, (signature, result, reused) in enumerate(prepared, 1):
             if signature is not None:
                 inventory.append(signature)
             hits += int(reused)
@@ -331,7 +340,6 @@ def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=
                                     "ready": complete if vision else bool(shots) and not issues}
         _save(report_dir / "shot_candidates.json", result)
         if vision:
-            from . import evidence_store
             evidence_store.index_analysis(manifest, result, report_dir / "shot_candidates.json")
         atomic_write_text(report_dir / "shot_analysis_prompt.md", result["analysis_prompt"])
         return result
