@@ -13,7 +13,7 @@ import re
 from collections import Counter
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .. import ai_editor_contract as contract
 from ..policy import paper_claims, sentence_visuals
@@ -544,15 +544,19 @@ def _review_media(shot: dict, directory: Path, *, dense: bool = False, fit: bool
             "frame_clock": "decoded_source_pts" if decoded_clock else "requested"}
 
 
+def _prepare_review_media(shot, directory, dense):
+    if shot.get("_review_focus_window"):
+        return _review_media(shot, directory, dense=dense, fit=True)
+    return _review_media(shot, directory, dense=dense)
+
+
 def _iter_review_round(ids, shots, directory, review, *, dense=False, on_error=None):
     from ..runtime.runtime_policy import load_policy
     from ..runtime.ready_work import iter_ready
     policy = load_policy()
     def prepare(sid):
         # The API worker consumes exactly the sheet produced here.
-        if shots[sid].get("_review_focus_window"):
-            return _review_media(shots[sid], directory, dense=dense, fit=True)
-        return _review_media(shots[sid], directory, dense=dense)
+        return _prepare_review_media(shots[sid], directory, dense)
     def error(sid, exc):
         if not isinstance(exc, (ValueError, OSError, TypeError, KeyError, TimeoutError)):
             raise exc
@@ -1132,6 +1136,133 @@ def _repeats_failed_cut(row, feedback):
     return False
 
 
+def _dense_review_result(previous: dict, refined: dict) -> dict:
+    if previous["verdict"] != "matched":
+        return refined
+    if (refined.get("verdict") != "matched"
+            or not set(previous.get("supported_point_ids", [])) <= set(refined.get("supported_point_ids", []))
+            or not set(previous.get("scene_ids", [])) <= set(refined.get("scene_ids", []))
+            or previous.get("time_sensitive") != refined.get("time_sensitive")):
+        return {**previous, "dense_required": False, "refinement_status": "retained_original"}
+    return {**refined, "refinement_status": "dense_review"}
+
+
+def _guarded_review_shot(manifest: dict, shot: dict, previous: dict) -> dict | None:
+    from . import shot_analyzer
+
+    if previous.get("verdict") != "matched" or previous.get("presentation_observation"):
+        return None
+    head = max(0.0, shot_analyzer._number(manifest.get("head_trim_s"), shot_analyzer.DEFAULT_HEAD_TRIM_S))
+    tail = max(0.0, shot_analyzer._number(manifest.get("tail_trim_s"), shot_analyzer.DEFAULT_TAIL_TRIM_S))
+    lo, hi = float(shot["source_start"]) + head, float(shot["source_end"]) - tail
+    if hi > lo and any(ev["start"] < round(lo * 1e6) or ev["end"] > round(hi * 1e6)
+                       for ev in previous.get("evidence_intervals_us", [])):
+        return {**shot, "source_start": lo, "source_end": hi}
+    return None
+
+
+def _guarded_review_result(previous: dict, refined: dict) -> dict:
+    if (refined.get("verdict") == "matched"
+            and refined.get("source_identity") == previous.get("source_identity")
+            and set(previous.get("supported_point_ids", [])) <= set(refined.get("supported_point_ids", []))
+            and set(previous.get("scene_ids", [])) <= set(refined.get("scene_ids", []))
+            and previous.get("time_sensitive") == refined.get("time_sensitive")):
+        return {**refined, "guarded_review_status": "confirmed"}
+    return {**previous, "guarded_review_status": "unconfirmed"}
+
+
+def _verified_review_hashes(ids: list[str], shots: dict) -> set[str] | None:
+    """Previously prepared sources must still have distinct content for evidence reuse."""
+    from ..vision import evidence_store
+
+    hashes = [shots[sid].get("prepared_source_sha256") for sid in ids]
+    if (any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha) for sha in hashes)
+            or len(set(hashes)) != len(ids)):
+        return None
+    try:
+        if all(evidence_store.identity(shots[sid]["video"]) == sha for sid, sha in zip(ids, hashes)):
+            return set(hashes)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _join_required_review_rounds(ids, shots, reviewed):
+    """Join required rounds until later footage could observe a prior round's writes."""
+    pending = []
+    used = set()
+    start = 0
+    for offset in range(0, len(ids), ROUND_SIZE):
+        chunk = [sid for sid in ids[offset:offset + ROUND_SIZE] if sid not in reviewed]
+        if not chunk:
+            continue
+        signatures = _verified_review_hashes(chunk, shots)
+        if pending and (signatures is None or used & signatures):
+            yield start, pending, len(pending) > 1
+            pending, used = [], set()
+        if signatures is None:
+            yield offset, chunk, False
+            continue
+        if not pending:
+            start = offset
+        pending.extend(chunk)
+        used.update(signatures)
+    if pending:
+        yield start, pending, len(pending) > 1
+
+
+class _ReviewPass(NamedTuple):
+    sid: str
+    phase: str
+    shot: dict
+    previous: dict | None = None
+
+
+def _review_distinct_sources(manifest, sentence, ids, shots, initial_shots, directory, checkpoint):
+    """Preserve each candidate's review sequence while independent candidates progress."""
+    from ..runtime.ready_work import iter_ready
+    from ..runtime.runtime_policy import load_policy
+
+    def result_for(step, result):
+        if step.phase == "dense":
+            return _dense_review_result(step.previous, result)
+        if step.phase == "guarded":
+            return _guarded_review_result(step.previous, result)
+        return result
+
+    def prepare(step):
+        return _prepare_review_media(step.shot, directory, step.phase != "initial")
+
+    def review(step, media):
+        subject = shots[step.sid] if step.phase == "initial" else step.shot
+        result = _review(manifest, sentence, subject, directory, dense=step.phase != "initial",
+                         prepared_media=media)
+        return result_for(step, result)
+
+    def on_error(step, exc):
+        if not isinstance(exc, (ValueError, OSError, TypeError, KeyError)):
+            raise exc
+        return result_for(step, {"shot_id": step.sid, "verdict": "uncertain", "error": str(exc)})
+
+    def followup(step, result):
+        if step.phase == "initial":
+            checkpoint(step.sid, result)
+            if result.get("dense_required"):
+                return _ReviewPass(step.sid, "dense", shots[step.sid], result)
+        if step.phase != "guarded":
+            guarded = _guarded_review_shot(manifest, shots[step.sid], result)
+            if guarded is not None:
+                return _ReviewPass(step.sid, "guarded", guarded, result)
+        return None
+
+    policy = load_policy()
+    jobs = (_ReviewPass(sid, "initial", initial_shots[sid]) for sid in ids)
+    return {step.sid: result for step, result in iter_ready(
+        jobs, prepare, review, prep_workers=policy.prep_workers,
+        api_workers=min(policy.api_workers, len(ids)), on_error=on_error,
+        pass_prepared=True, followup=followup)}
+
+
 def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, audio: dict, *,
                  exhaustive: bool = False,
                  existing_reviews: list[dict] | None = None,
@@ -1216,7 +1347,11 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                 evidence_queries.record_hit(manifest, shots[sid], found)
                 library_alternative = True
                 break
-    for offset in range(0, len(ids), ROUND_SIZE):
+    batches = ((offset, ids[offset:offset + ROUND_SIZE], False)
+               for offset in range(0, len(ids), ROUND_SIZE))
+    if exhaustive and not stop_at_short_alternative and not focused_ready:
+        batches = _join_required_review_rounds(ids, shots, reviewed_by_id)
+    for offset, candidates, can_overlap in batches:
         if library_alternative:
             break
         if focused_ready:
@@ -1234,7 +1369,7 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         # do not keep paying to scan the rest of the pool for a shorter match.
         if not exhaustive and evidence_found and not feasible(existing_good):
             break
-        chunk = [sid for sid in ids[offset:offset + ROUND_SIZE] if sid not in reviewed_by_id]
+        chunk = [sid for sid in candidates if sid not in reviewed_by_id]
         if not chunk:
             continue
         round_shots = dict(shots)
@@ -1254,7 +1389,8 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 return {"shot_id": sid, "verdict": "uncertain", "error": str(exc)}
         completed = {}
-        for sid, result in _iter_review_round(chunk, round_shots, directory, review):
+
+        def checkpoint(sid, result):
             completed[sid] = result
             _save(directory / f"review_checkpoint_{sentence['index']}.json", {
                 "review_phase": "initial",
@@ -1266,64 +1402,41 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                 "total": len(ids),
                 "reviews": [reviewed_by_id[s] for s in ids if s in reviewed_by_id] +
                            [completed[s] for s in chunk if s in completed]})
-        reviewed_by_id.update(completed)
-        dense_ids = [sid for sid in chunk if reviewed_by_id[sid].get("dense_required")]
-        if dense_ids:
-            def dense_review(sid, media=None):
-                previous = reviewed_by_id[sid]
-                try:
-                    refined = _review(manifest, sentence, shots[sid], directory, dense=True, prepared_media=media)
-                except (ValueError, OSError, TypeError, KeyError) as exc:
-                    refined = {"shot_id": sid, "verdict": "uncertain", "error": str(exc)}
-                if previous["verdict"] != "matched":
-                    return refined
-                if (refined.get("verdict") != "matched"
-                        or not set(previous.get("supported_point_ids", [])) <= set(refined.get("supported_point_ids", []))
-                        or not set(previous.get("scene_ids", [])) <= set(refined.get("scene_ids", []))
-                        or previous.get("time_sensitive") != refined.get("time_sensitive")):
-                    return {**previous, "dense_required": False, "refinement_status": "retained_original"}
-                return {**refined, "refinement_status": "dense_review"}
-            reviewed_by_id.update(_iter_review_round(
-                dense_ids, shots, directory, dense_review, dense=True,
-                on_error=lambda sid, exc: ({**reviewed_by_id[sid], "dense_required": False,
-                    "refinement_status": "retained_original"}
-                    if reviewed_by_id[sid]["verdict"] == "matched" else
-                    {"shot_id": sid, "verdict": "uncertain", "error": str(exc)})))
-        # Re-observe guarded-out evidence inside the actual usable scene; never
-        # clip an existing evidence interval and treat it as a new observation.
-        guarded = {}
-        for sid in chunk:
-            previous = reviewed_by_id[sid]
-            if previous.get("verdict") != "matched":
-                continue
-            if previous.get("presentation_observation"):
-                continue  # A reviewed onset is not generic head waste.
-            shot = shots[sid]
-            head = max(0.0, shot_analyzer._number(manifest.get("head_trim_s"), shot_analyzer.DEFAULT_HEAD_TRIM_S))
-            tail = max(0.0, shot_analyzer._number(manifest.get("tail_trim_s"), shot_analyzer.DEFAULT_TAIL_TRIM_S))
-            lo, hi = float(shot["source_start"]) + head, float(shot["source_end"]) - tail
-            if hi <= lo:
-                continue
-            if any(ev["start"] < round(lo * 1e6) or ev["end"] > round(hi * 1e6)
-                   for ev in previous.get("evidence_intervals_us", [])):
-                guarded[sid] = {**shot, "source_start": lo, "source_end": hi}
-        if guarded:
-            def guarded_review(sid, media=None):
-                previous = reviewed_by_id[sid]
-                try:
-                    refined = _review(manifest, sentence, guarded[sid], directory, dense=True, prepared_media=media)
-                except (ValueError, OSError, TypeError, KeyError) as exc:
-                    refined = {"verdict": "uncertain", "error": str(exc)}
-                if (refined.get("verdict") == "matched"
-                        and refined.get("source_identity") == previous.get("source_identity")
-                        and set(previous.get("supported_point_ids", [])) <= set(refined.get("supported_point_ids", []))
-                        and set(previous.get("scene_ids", [])) <= set(refined.get("scene_ids", []))
-                        and previous.get("time_sensitive") == refined.get("time_sensitive")):
-                    return {**refined, "guarded_review_status": "confirmed"}
-                return {**previous, "guarded_review_status": "unconfirmed"}
-            reviewed_by_id.update(_iter_review_round(
-                list(guarded), guarded, directory, guarded_review, dense=True,
-                on_error=lambda sid, exc: {**reviewed_by_id[sid], "guarded_review_status": "unconfirmed"}))
+
+        if can_overlap:
+            reviewed_by_id.update(_review_distinct_sources(
+                manifest, sentence, chunk, shots, round_shots, directory, checkpoint))
+        else:
+            for sid, result in _iter_review_round(chunk, round_shots, directory, review):
+                checkpoint(sid, result)
+            reviewed_by_id.update(completed)
+            dense_ids = [sid for sid in chunk if reviewed_by_id[sid].get("dense_required")]
+            if dense_ids:
+                def dense_error(sid, exc):
+                    return _dense_review_result(reviewed_by_id[sid],
+                        {"shot_id": sid, "verdict": "uncertain", "error": str(exc)})
+                def dense_review(sid, media=None):
+                    try:
+                        refined = _review(manifest, sentence, shots[sid], directory, dense=True, prepared_media=media)
+                    except (ValueError, OSError, TypeError, KeyError) as exc:
+                        return dense_error(sid, exc)
+                    return _dense_review_result(reviewed_by_id[sid], refined)
+                reviewed_by_id.update(_iter_review_round(
+                    dense_ids, shots, directory, dense_review, dense=True, on_error=dense_error))
+            # Re-observe evidence inside the usable scene when the trim excludes it.
+            guarded = {sid: cropped for sid in chunk
+                       if (cropped := _guarded_review_shot(manifest, shots[sid], reviewed_by_id[sid])) is not None}
+            if guarded:
+                def guarded_error(sid, exc):
+                    return {**reviewed_by_id[sid], "guarded_review_status": "unconfirmed"}
+                def guarded_review(sid, media=None):
+                    try:
+                        refined = _review(manifest, sentence, guarded[sid], directory, dense=True, prepared_media=media)
+                    except (ValueError, OSError, TypeError, KeyError) as exc:
+                        return guarded_error(sid, exc)
+                    return _guarded_review_result(reviewed_by_id[sid], refined)
+                reviewed_by_id.update(_iter_review_round(
+                    list(guarded), guarded, directory, guarded_review, dense=True, on_error=guarded_error))
         reviewed = [reviewed_by_id[sid] for sid in ids if sid in reviewed_by_id]
         _save(directory / f"review_checkpoint_{sentence['index']}.json", {
             "review_phase": "complete", "candidate_ids": ids, "sentence_index": sentence['index'],
