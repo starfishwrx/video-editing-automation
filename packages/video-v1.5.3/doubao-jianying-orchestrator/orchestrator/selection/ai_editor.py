@@ -1503,6 +1503,10 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         chunk = [sid for sid in candidates if sid not in reviewed_by_id]
         if not chunk:
             continue
+        # The current round is already required. Independent sources can finish
+        # their followups before another candidate's initial review returns.
+        if not exhaustive and len(chunk) > 1:
+            can_overlap = _verified_review_hashes(chunk, shots) is not None
         round_shots = dict(shots)
         for sid in (chunk if required and hints else []):
             shot = shots[sid]

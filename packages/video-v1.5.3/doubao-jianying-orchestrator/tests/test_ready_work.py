@@ -123,6 +123,47 @@ class ReadyWorkTests(unittest.TestCase):
             self.assertIsNone(ai_editor._verified_review_hashes(list(shots), shots))
             identity.assert_not_called()
 
+    def test_ordinary_review_overlaps_verified_sources_within_the_current_round(self):
+        from orchestrator.vision import evidence_store
+
+        hashes = {sid: digit * 64 for sid, digit in zip("abc", "012")}
+        shots = {sid: {"shot_id": sid, "video": sid, "prepared_source_sha256": sha,
+                       "source_start": 0., "source_end": 4.}
+                 for sid, sha in hashes.items()}
+        sentence = {"index": 1, "kind": "selling_point", "text": "claim",
+                    "selling_points": [{"id": "p", "text": "claim"}], "candidate_ids": list(shots)}
+
+        def observe(sid):
+            return {"shot_id": sid, "verdict": "matched", "supported_point_ids": ["p"]}
+
+        def overlap(manifest, sentence, ids, shots, initial_shots, directory, checkpoint, **kwargs):
+            completed = {sid: observe(sid) for sid in reversed(ids)}
+            for sid, row in completed.items():
+                checkpoint(sid, row)
+            return completed
+
+        with (TemporaryDirectory() as directory,
+              mock.patch.object(ai_editor, "ROUND_SIZE", 2),
+              mock.patch.object(ai_editor, "_cached_reviews_feasible", return_value=True),
+              mock.patch.object(evidence_store, "identity", side_effect=hashes.__getitem__),
+              mock.patch.object(ai_editor, "_review_distinct_sources", side_effect=overlap) as parallel,
+              mock.patch.object(ai_editor, "_iter_review_round") as serial):
+            rows, coverage = ai_editor._review_pool({}, sentence, shots, Path(directory), {})
+            self.assertEqual([r["shot_id"] for r in rows], ["a", "b"])
+            self.assertEqual(coverage["reason"], "READY")
+            self.assertEqual(parallel.call_count, 1)
+            self.assertEqual(parallel.call_args.args[2], ["a", "b"])
+            serial.assert_not_called()
+
+            shots["b"]["prepared_source_sha256"] = hashes["a"]
+            parallel.reset_mock()
+            serial.side_effect = lambda ids, *args, **kwargs: [(sid, observe(sid)) for sid in ids]
+            rows, coverage = ai_editor._review_pool({}, sentence, shots, Path(directory), {})
+            self.assertEqual([r["shot_id"] for r in rows], ["a", "b"])
+            self.assertEqual(coverage["reason"], "READY")
+            self.assertEqual(serial.call_args.args[0], ["a", "b"])
+            parallel.assert_not_called()
+
     def test_exhaustive_rounds_join_until_a_source_repeats_or_cannot_be_verified(self):
         from orchestrator.vision import evidence_store
 
