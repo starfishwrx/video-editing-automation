@@ -344,6 +344,8 @@ def review_group(manifest, context, directory):
 "time_sensitive":false,"scene_ids":[],"parts":[{"observation":"本part实际事实",
 "evidence_intervals_us":[{"start":0,"end":100000}]}]}]}。
 members和parts必须与输入逐个同序；证据区间只填各part实际源窗内的可见阶段。
+每个member的basis只能填写 editorial_fit、visible_result、readable_label 或 product_display，
+分别对应贴切展示、可见结果、可读标称或一般产品展示；不能使用自造的visual_evidence等值。
 不能确认同次实验或关键动作结果、阶段错位时拒绝，不因素材不足放行。
 """
     if context.get("allow_experiment_phase_speedup") is True:
