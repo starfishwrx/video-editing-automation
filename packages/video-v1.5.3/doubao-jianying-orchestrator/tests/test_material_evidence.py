@@ -1,7 +1,9 @@
 import concurrent.futures
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -35,6 +37,22 @@ class EvidenceTest(unittest.TestCase):
                     "report_sha256":store.identity(self.proof),"same_product":True,"verdict":"matched","confidence":.95,
                     "claims":[{"id":"old","text":self.original}],"claim_context":self.original,
                     "scene_ids":[],"time_sensitive":False,"evidence_intervals_us":[{"start":2000000,"end":5000000}]}
+
+    def test_legacy_database_migrates_once_and_keeps_usage_under_concurrent_writes(self):
+        with closing(sqlite3.connect(store.database())) as legacy, legacy:
+            legacy.execute("CREATE TABLE usage (event_id INTEGER PRIMARY KEY, recorded REAL NOT NULL, "
+                           "run TEXT NOT NULL, stage TEXT NOT NULL, detail TEXT NOT NULL)")
+            legacy.execute("INSERT INTO usage VALUES (1, 1, '', 'model_http', '{}')")
+        with patch.object(store, "_init", wraps=store._init) as initialize:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda index: store.record({}, "model_http", {"index": index}), range(17)))
+            initialize.assert_called()
+            initialize.reset_mock()
+            with store.connect() as db:
+                indexes = {json.loads(row["detail"]).get("index") for row in db.execute("SELECT detail FROM usage")}
+                self.assertEqual(indexes, {None, *range(17)})
+                self.assertIsNotNone(db.execute("SELECT * FROM duration_probes").description)
+            initialize.assert_not_called()
 
     def test_paper_clock_survives_database_reuse_and_legacy_rows_need_pixels(self):
         from orchestrator.policy import paper_claims

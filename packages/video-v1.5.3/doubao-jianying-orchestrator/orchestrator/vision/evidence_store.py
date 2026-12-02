@@ -140,6 +140,8 @@ def _hash_version(path, version):
     return sha
 
 
+_SCHEMA_VERSION = 1
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
     sha TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(sha,path));
@@ -164,12 +166,20 @@ CREATE TABLE IF NOT EXISTS duration_probes (
 
 
 @functools.lru_cache(maxsize=16)
-def _init(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _schema_version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _init(path, db):
     from ..runtime.file_safety import file_lock
-    with file_lock(path.with_suffix(".schema"), timeout=60), contextlib.closing(sqlite3.connect(path, timeout=60)) as db:
+    with file_lock(path.with_suffix(".schema"), timeout=60):
+        version = _schema_version(db)
+        if version == _SCHEMA_VERSION:
+            return
+        if version != 0:
+            raise sqlite3.DatabaseError(f"unsupported material evidence schema version {version}")
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
+        db.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nPRAGMA user_version = {_SCHEMA_VERSION};\nCOMMIT;")
 
 
 @contextlib.contextmanager
@@ -177,8 +187,10 @@ def connect():
     path = database()
     if path is None:
         raise ValueError("MATERIAL_EVIDENCE_DB_UNCONFIGURED")
-    _init(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(path, timeout=60)) as db, db:
+        if _schema_version(db) != _SCHEMA_VERSION:
+            _init(path, db)
         db.row_factory = sqlite3.Row
         yield db
 

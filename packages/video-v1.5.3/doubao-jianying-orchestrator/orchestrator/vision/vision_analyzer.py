@@ -30,6 +30,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from queue import Queue
 from typing import Any, Iterable
 
 from ..runtime.file_safety import file_lock, locked_json_update, private_temp_dir
@@ -392,8 +393,11 @@ def _persist(report_dir: Path, analysis: dict[str, Any]) -> None:
     """
     try:
         report_dir.mkdir(parents=True, exist_ok=True)
+        summary = analysis.get("vision_analysis")
+        partial = isinstance(summary, dict) and summary.get("partial") is True
+        options = {"separators": (",", ":")} if partial else {"indent": 2}
         _atomic_write(report_dir / "shot_candidates.json",
-                      json.dumps(analysis, ensure_ascii=False, indent=2))
+                      json.dumps(analysis, ensure_ascii=False, **options))
     except OSError:
         pass
 
@@ -682,7 +686,7 @@ def _save_vision_cache(path: Path, cache: dict[str, dict[str, Any]],
 
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        locked_json_update(path, merge, default={}, timeout=120)
+        locked_json_update(path, merge, default={}, indent=None, timeout=120)
         return True
     except ValueError:
         # A corrupt shared file is not permission to replace it with this
@@ -929,26 +933,56 @@ def _call_indexed(jobs: list[Any], fn, workers: int) -> dict[int, Any]:
     return dict(_iter_indexed(jobs, fn, workers))
 
 
+def _prepare_with_slot(fn, job):
+    with runtime_policy.media_slot(
+            timeout=env_float("JY_VISION_PREP_TIMEOUT", 600.0)) as handle:
+        if not handle.acquired:
+            raise TimeoutError("VISION_PREP_SLOT_TIMEOUT")
+        return fn(job)
+
+
 def _prepare_indexed(jobs: list[Any], fn, *, on_done=None) -> dict[int, Any]:
-    """Finish media preparation before starting the independent API pool.
-
-    Preparation slots cover CPU/image work across tasks as well as decoding;
-    they are never held while waiting for the vision provider.
-    """
-    def prepare(job):
-        with runtime_policy.media_slot(
-                timeout=env_float("JY_VISION_PREP_TIMEOUT", 600.0)) as handle:
-            if not handle.acquired:
-                raise TimeoutError("VISION_PREP_SLOT_TIMEOUT")
-            return fn(job)
-
+    """Finish all inputs when packing the next stage depends on the whole set."""
     found = {}
     workers = runtime_policy.load_policy().prep_workers
-    for index, value in _iter_indexed(jobs, prepare, workers):
+    for index, value in _iter_indexed(jobs, lambda job: _prepare_with_slot(fn, job), workers):
         found[index] = value
         if on_done is not None:
             on_done(len(found), len(jobs))
     return found
+
+
+def _iter_prepared_requests(jobs, prepare, request, workers, *, on_prepared):
+    """Give each ready sheet to the request pool after releasing its media slot."""
+    if not jobs:
+        return
+    completed = Queue()
+    pending = {}
+    prepared = 0
+    media_workers = min(len(jobs), runtime_policy.load_policy().prep_workers)
+    with ThreadPoolExecutor(max_workers=media_workers) as media_pool, \
+            ThreadPoolExecutor(max_workers=min(len(jobs), workers)) as api_pool:
+        def track(future, preparing):
+            pending[future] = preparing
+            future.add_done_callback(completed.put)
+
+        try:
+            for job in jobs:
+                track(media_pool.submit(_prepare_with_slot, prepare, job), preparing=True)
+            while pending:
+                future = completed.get()
+                preparing = pending.pop(future)
+                result = future.result()
+                if preparing:
+                    _, value = result
+                    prepared += 1
+                    on_prepared(prepared, len(jobs))
+                    track(api_pool.submit(request, value), preparing=False)
+                else:
+                    yield result
+        finally:
+            for future in pending:
+                future.cancel()
 
 
 def _redact_secret(text: str) -> str:
@@ -1805,7 +1839,26 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
               time.strftime("%Y-%m-%dT%H:%M:%S%z"), finished_at=None)
     with private_temp_dir(prefix="jy_vision_", dir=report_dir) as temp:
         temp_dir = Path(temp)
-        sheets: dict[int, Path] = {}
+
+        def _prepared_requests(jobs, prepare, request, workers, *, prep_stage, api_stage, combined_stage):
+            started = time.monotonic()
+            first_ready = None
+            stage_seconds[prep_stage] = 0.0
+
+            def on_prepared(done, total):
+                nonlocal first_ready
+                now = time.monotonic()
+                if first_ready is None:
+                    first_ready = now
+                if done == total:
+                    stage_seconds[prep_stage] = round(now - started, 3)
+                _progress(report_dir, prepare_done=done, prepare_total=total)
+
+            yield from _iter_prepared_requests(jobs, prepare, request, workers, on_prepared=on_prepared)
+            finished = time.monotonic()
+            stage_seconds[api_stage] = round(finished - first_ready, 3) if first_ready is not None else 0.0
+            stage_seconds[combined_stage] = round(finished - started, 3)
+
         def _call_path(prompt: str, sheet: Path, prefix: str) -> Path:
             # This identity survives task/report-directory changes. The client
             # ledger retains the logical call's two-attempt budget on recovery.
@@ -1822,11 +1875,13 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             return material_response.object_validator(material_response.validate_shots,
                 expected={str(item["shot_id"]) for item in batch})
 
-        def _call_batch(job: tuple[int, list[dict[str, Any]], Path]) -> tuple[int, tuple[bool, str]]:
-            batch_index, batch, response_file = job
+        def _call_batch(job):
+            batch_index, batch, sheet, response_file = job
+            if sheet is None:
+                return batch_index, batch, None
             validate = _batch_validator(batch)
             result = _run_vision_with_retry(
-                sheets[batch_index],
+                sheet,
                 _vision_prompt(batch, batch_index, len(batches), analysis_rules),
                 response_file,
                 timeout=timeout,
@@ -1834,7 +1889,7 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 on_attempt=_attempts("vision", batch_index, len(batches),
                                      sorted({str(item["shot_id"]) for item in batch})),
             )
-            return batch_index, result
+            return batch_index, batch, result
 
         def _prepare_batch(job):
             batch_index, batch = job
@@ -1844,23 +1899,14 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             sheet = material_cache.cached_sheet(tiles, report_dir, prefix="sheet",
                 parameters=parameters, prepare=lambda target: _write_sheet(tiles, target,
                     ffmpeg=ffmpeg, **parameters))
-            if sheet is not None:
-                sheets[batch_index] = sheet
-            return batch_index, (batch_index, batch,
+            return batch_index, (batch_index, batch, sheet,
                 _call_path(_vision_prompt(batch, batch_index, len(batches), analysis_rules), sheet, "vision")
                 if sheet is not None else None)
 
-        stage_started = time.monotonic()
-        prepared = _prepare_indexed(list(enumerate(batches, 1)), _prepare_batch,
-            on_done=lambda done, total: _progress(report_dir, prepare_done=done, prepare_total=total))
-        stage_seconds["sheet_prepare"] = round(time.monotonic() - stage_started, 3)
-        jobs = [prepared[index] for index in sorted(prepared) if prepared[index][2] is not None]
-        for batch_index, _, response_file in prepared.values():
-            if response_file is None:
-                vision_errors.append({"type": "VISION_SHEET_FAILED", "batch": batch_index})
-        workers = _batch_workers(len(jobs))
-        _progress(report_dir, phase="vision", batch_workers=workers, transport=_vision_transport(),
-                  requests_finished=0, vision_left=len(jobs))
+        jobs = list(enumerate(batches, 1))
+        workers = _batch_workers(len(batches))
+        _progress(report_dir, batch_workers=workers, transport=_vision_transport(),
+                  requests_finished=0, vision_left=len(batches))
         _checkpoint()
 
         def _ingest_rows(rows: list[Any], batch: list[dict[str, Any]]) -> list[str]:
@@ -1971,10 +2017,18 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             return flagged
 
         unauditable: list[str] = []
-        stage_started = time.monotonic()
-        for done, (batch_index, (ok, text)) in enumerate(_iter_indexed(jobs, _call_batch, workers), 1):
-            _, batch, _ = prepared[batch_index]
-            _progress(report_dir, requests_finished=done, vision_left=len(jobs) - done)
+        results = _prepared_requests(jobs, _prepare_batch, _call_batch, workers,
+                                     prep_stage="sheet_prepare", api_stage="vision_api_and_checkpoint",
+                                     combined_stage="sheet_and_vision")
+        requests_finished = 0
+        for done, (batch_index, batch, response) in enumerate(results, 1):
+            requests_finished += int(response is not None)
+            _progress(report_dir, requests_finished=requests_finished, vision_left=len(batches) - done)
+            if response is None:
+                vision_errors.append({"type": "VISION_SHEET_FAILED", "batch": batch_index})
+                _checkpoint()
+                continue
+            ok, text = response
             if not ok:
                 if exclude_format_failure({str(item["shot_id"]) for item in batch}, "vision", text):
                     _checkpoint()
@@ -1999,7 +2053,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             # does not discard the understanding work that already finished.
             _flush_cache()
             _checkpoint()
-        stage_seconds["vision_api_and_checkpoint"] = round(time.monotonic() - stage_started, 3)
         # Fix 2026-11-10: an answer without auditable description/tags/confidence
         # is never accepted. Re-ask that shot alone on its own sheet (new call
         # identity, sequential = low concurrency), at most _reask_limit() times.
@@ -2111,11 +2164,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     ffmpeg=ffmpeg, **parameters)) if items else None
             return text_index, (text_index, shot_id, items, sheet)
 
-        stage_started = time.monotonic()
-        text_prepared = _prepare_indexed(list(enumerate(text_requests.items(), 1)), _prepare_text,
-            on_done=lambda done, total: _progress(report_dir, prepare_done=done, prepare_total=total))
-        stage_seconds["text_prepare"] = round(time.monotonic() - stage_started, 3)
-
         def _read_text(job):
             text_index, shot_id, items, sheet = job
             text = "VISION_TEXT_SHEET_FAILED"
@@ -2158,14 +2206,15 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         # 结果只在主线程落到行上、写缓存与断点，避免多线程同时改同一份分析。
         workers = min(env_int("JY_VISION_TEXT_WORKERS", _requested_batch_workers(), minimum=1),
                       _requested_batch_workers(), max(1, text_total))
-        _progress(report_dir, phase="text", batch_workers=workers, requests_finished=0)
-        text_jobs = [text_prepared[index] for index in sorted(text_prepared)]
-        stage_started = time.monotonic()
-        for done, (_, value) in enumerate(_iter_indexed(text_jobs, _read_text, workers), 1):
+        _progress(report_dir, batch_workers=workers, requests_finished=0)
+        text_jobs = list(enumerate(text_requests.items(), 1))
+        results = _prepared_requests(text_jobs, _prepare_text, _read_text, workers,
+                                     prep_stage="text_prepare", api_stage="text_api_and_checkpoint",
+                                     combined_stage="text_prepare_and_api")
+        for done, (_, value) in enumerate(results, 1):
             _apply_text(*value)
             _progress(report_dir, text_left=text_total - done, requests_finished=done)
             _checkpoint()
-        stage_seconds["text_api_and_checkpoint"] = round(time.monotonic() - stage_started, 3)
     _annotate_shot_labels(manifest, shots)
     apply_cross_shot_text(shots)
     analysis["text_pass"] = {"requested": len(text_requests),
