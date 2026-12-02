@@ -323,7 +323,14 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
 """
     def inventory_part(sentence_rows, path, *, split_allowed=True):
         try:
-            data = _call(inventory_prompt(sentence_rows), path)
+            prompt = inventory_prompt(sentence_rows)
+            repair_record = os.environ.get("JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD", "").strip()
+            if repair_record and repair_record.casefold() == str(manifest.get("record_id") or "").casefold():
+                # A classification repair consumes the frozen response only;
+                # changed input or model settings must not create a new call.
+                data = _call(prompt, path, cache_only=True)
+            else:
+                data = _call(prompt, path)
         except ValueError as exc:
             if (not any(code in str(exc) for code in ("[OUTPUT_TRUNCATED]", "[EMPTY_CONTENT]"))
                     or len(sentence_rows) < 2 or not split_allowed):

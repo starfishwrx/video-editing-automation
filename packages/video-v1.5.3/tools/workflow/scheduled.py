@@ -158,13 +158,20 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
             return None, "QC_RETRY_LIMIT"
         return "qc", "REUSE_LOCAL_DRAFTS"
     attempts = int(prior.get("build_attempts", 0))
+    repair = False
     if done or attempts:
         retryable = done.get("retryable") is True or prior.get("retryable") is True
         if not retryable:
-            return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
+            from tools.workflow import selection_recovery
+            name = str(task.get("title") or rid).strip()
+            if int(task.get("count") or 1) == 1 and _safe_name(name):
+                repair = selection_recovery.classification_repair_requested(directory / "report" / name)
+            if not repair:
+                return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
     if attempts >= MAX_BUILD_ATTEMPTS:
         return None, "BUILD_RETRY_LIMIT"
-    return "build", "NEW_TASK" if not attempts else "BOUNDED_TRANSIENT_RETRY"
+    return "build", ("OPERATOR_CLASSIFICATION_REPAIR" if repair else
+                     "NEW_TASK" if not attempts else "BOUNDED_TRANSIENT_RETRY")
 
 
 def _default_dispatcher(tasks: list[dict], **kwargs) -> list[dict]:

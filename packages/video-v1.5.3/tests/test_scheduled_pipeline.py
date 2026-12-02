@@ -1,6 +1,7 @@
 """Offline scheduling tests; no model, generation, delivery or task registration."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.workflow import scheduled
+from tools.workflow import scheduled, selection_recovery
 from tools.process_liveness import process_created_at
 
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -472,6 +473,96 @@ function Register-ScheduledTask { param($TaskName,$Action,$Trigger,$Settings,$Pr
             action = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(action.returncode, 0, action.stdout + action.stderr)
             self.assertEqual(json.loads(action.stdout)["tasks"][0]["record_id"], "offline")
+
+
+class ClassificationRepairTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.work = (self.root / 'work').resolve()
+        self.task = self.work / 'record-1'
+        self.report = self.task / 'report' / 'title'
+        self.runtime = self.root / 'runtime'
+        self.commit = 'a' * 40
+        self.issue = [{'type': 'AI_EDITOR_UNCERTIFIED', 'message': 'AI_EDITOR_POINTS_INVALID'}]
+        self.files = {
+            'done': self.task / 'done.json', 'result': self.report / 'last_result.json',
+            'plan': self.report / 'ai_editor/plan.json', 'inventory': self.report / 'ai_editor/inventory.json',
+            'inventory_request': self.report / 'ai_editor/inventory.request.json',
+            'inventory_prompt': self.report / 'ai_editor/inventory.prompt.txt',
+            'selection_resume': self.report / 'selection_resume.json', 'analysis': self.report / 'shot_candidates.json',
+        }
+        self.write(self.files['done'], {'record_id':'record-1','run_id':'worker-1','terminal_state':'BLOCKED',
+                   'status':'ERROR','retryable':False,'failure_class':'semantic','failure_code':'VISUAL_MATCH_BLOCKED'})
+        self.write(self.files['result'], {'status':'SHOT_MATCH_BLOCKED','retryable':False,
+                   'run_id':'selection-1','pending_items':self.issue})
+        self.write(self.files['plan'], {'phase':'selection_inventory','ok':False,'reviews':{},
+                   'attempt_run_id':'selection-1','issues':self.issue})
+        self.write(self.files['inventory'], {'sentences':[{'index':1,'kind':'product_intro',
+                   'selling_points':[{'id':'p1','text':'thin'}]}]})
+        self.write(self.files['inventory_request'], {'prompt_sha256':'fixture'})
+        self.files['inventory_prompt'].write_text('original prompt',encoding='utf-8')
+        self.write(self.files['selection_resume'], {'run_id':'selection-1','manifest':{'segments':[{'text':'thin'}]}})
+        self.write(self.files['analysis'], {'ok':True,'pending_items':[]})
+        self.fixed = self.runtime / 'doubao-jianying-orchestrator/orchestrator/selection/ai_editor.py'
+        self.fixed.parent.mkdir(parents=True)
+        self.fixed.write_text('reviewed fix',encoding='utf-8')
+        self.write(self.runtime / 'ACTIVE_VIDEO_RUNTIME.json', {'activation_state':'ACTIVE','active_verified':True,
+                   'two_faces_identical':True,'source_change_commit':self.commit})
+        self.request_path = self.task / 'classification_repair_request.json'
+        self.refresh_request()
+        env = patch.dict(os.environ, {'JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD':'record-1',
+                                     'JY_PIPE_ROOT':str(self.runtime)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def write(path, data):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(data),encoding='utf-8')
+
+    @staticmethod
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def refresh_request(self):
+        self.write(self.request_path, {'schema':'classification-repair-v1','record_id':'record-1',
+                   'parent_run_id':'worker-1','runtime_commit':self.commit,'fixed_file_sha256':self.sha(self.fixed),
+                   'sha256':{name:self.sha(path) for name,path in self.files.items()}})
+
+    def test_explicit_repair_is_admitted_once_without_changing_input(self):
+        self.assertTrue(selection_recovery.classification_repair_requested(self.report))
+        self.assertTrue(selection_recovery.pending(self.report))
+        task = {'record_id':'record-1','title':'title','count':1,'delivery_mode':'formal'}
+        prior = {'input_key':scheduled._input_key(task),'build_attempts':1}
+        with patch('tools.first_pass.revision_work_root',return_value=self.work):
+            self.assertEqual(scheduled._plan(task,self.work,prior),('build','OPERATOR_CLASSIFICATION_REPAIR'))
+            prior['build_attempts']=2
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'BUILD_RETRY_LIMIT'))
+
+    def test_unapproved_changed_or_incomplete_evidence_is_blocked(self):
+        with patch.dict(os.environ, {'JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD':'different'}):
+            self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.files['inventory_prompt'].write_text('changed prompt',encoding='utf-8')
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.refresh_request()
+        self.write(self.files['analysis'], {'ok':False,'pending_items':['failed']})
+        self.refresh_request()
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_previous_stage_retry_or_runtime_drift_is_blocked(self):
+        self.write(self.report/'selection_recovery_state.json', {'attempts':1})
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.write(self.report/'selection_recovery_state.json', {'attempts':0})
+        self.fixed.write_text('different fix',encoding='utf-8')
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_other_semantic_failures_cannot_use_the_classification_repair(self):
+        self.write(self.files['plan'], {'phase':'selection_edit','ok':False,'reviews':{},
+                   'attempt_run_id':'selection-1','issues':self.issue})
+        self.refresh_request()
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
 
 
 if __name__ == "__main__":

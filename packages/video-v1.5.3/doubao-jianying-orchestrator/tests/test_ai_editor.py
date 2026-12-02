@@ -267,6 +267,14 @@ class AIEditorTests(unittest.TestCase):
         self.assertEqual(row["selling_points"], [point])
         self.assertNotIn("selected", row)
 
+    def test_classification_repair_uses_inventory_cache_only(self):
+        manifest = {**self.manifest, "record_id": "repair-target"}
+        model = {"sentences": [{**self.sentence, "kind": "product_intro"}], "display_pool_ids": []}
+        with mock.patch.dict('os.environ', {'JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD': 'repair-target'}), \
+                mock.patch.object(editor, "_call", return_value=model) as call:
+            editor._inventory(manifest, [self.shot], self.root)
+        self.assertTrue(call.call_args.kwargs['cache_only'])
+
     def test_inventory_still_rejects_missing_or_duplicate_selling_points(self):
         for points in ([], [{"id": "p1", "text": "薄"}, {"id": "p1", "text": "软"}]):
             model = {"sentences": [{**self.sentence, "selling_points": points}], "display_pool_ids": []}

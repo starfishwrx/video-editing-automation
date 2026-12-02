@@ -19,7 +19,90 @@ def _read(path: Path) -> dict:
     return value
 
 
+def classification_repair_requested(report_dir: Path) -> bool:
+    """Admit one explicit repair of a frozen inventory classification conflict.
+
+    The original failed receipts, response, analysis and deployed fix must all
+    match the operator's request. This does not approve any visual evidence.
+    """
+    try:
+        report = Path(report_dir).resolve()
+        task_dir = report.parent.parent
+        rid = os.environ.get("JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD", "").strip()
+        if not rid or task_dir.name.casefold() != rid.casefold() or report.parent.name != "report":
+            return False
+        request = _read(task_dir / "classification_repair_request.json")
+        commit = request.get("runtime_commit")
+        if (not isinstance(commit, str) or len(commit) != 40
+                or any(c not in "0123456789abcdef" for c in commit)):
+            return False
+        done_path, result_path = task_dir / "done.json", report / "last_result.json"
+        plan_path, inventory_path = report / "ai_editor/plan.json", report / "ai_editor/inventory.json"
+        files = {"done": done_path, "result": result_path, "plan": plan_path,
+                 "inventory": inventory_path, "inventory_request": inventory_path.with_suffix(".request.json"),
+                 "inventory_prompt": inventory_path.with_suffix(".prompt.txt"),
+                 "selection_resume": report / "selection_resume.json", "analysis": report / "shot_candidates.json"}
+        if (request.get("schema") != "classification-repair-v1"
+                or request.get("record_id") != rid or set(request.get("sha256", {})) != set(files)):
+            return False
+        for name, path in files.items():
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != request["sha256"][name]:
+                    return False
+        done, result, plan, frozen, analysis = (_read(files[k]) for k in
+                                               ("done", "result", "plan", "selection_resume", "analysis"))
+        inventory = _read(inventory_path)
+        if (done.get("record_id") != rid or done.get("run_id") != request.get("parent_run_id")
+                or done.get("terminal_state") != "BLOCKED" or done.get("retryable") is not False
+                or done.get("failure_class") != "semantic" or done.get("failure_code") != "VISUAL_MATCH_BLOCKED"
+                or result.get("status") != "SHOT_MATCH_BLOCKED" or result.get("retryable") is not False
+                or result.get("run_id") != frozen.get("run_id") or plan.get("attempt_run_id") != frozen.get("run_id")
+                or plan.get("phase") != "selection_inventory" or plan.get("ok") is not False
+                or plan.get("reviews") or plan.get("sentences")
+                or analysis.get("ok") is not True or analysis.get("pending_items")):
+            return False
+        issue = [{"type": "AI_EDITOR_UNCERTIFIED", "message": "AI_EDITOR_POINTS_INVALID"}]
+        if result.get("pending_items") != issue or plan.get("issues") != issue:
+            return False
+        rows = inventory.get("sentences")
+        count = len((frozen.get("manifest") or {}).get("segments") or [])
+        if not isinstance(rows, list) or not count or len(rows) != count:
+            return False
+        indices, conflicts = set(), 0
+        for row in rows:
+            if not isinstance(row, dict) or type(row.get("index")) is not int or row["index"] in indices:
+                return False
+            indices.add(row["index"])
+            kind, points = row.get("kind"), row.get("selling_points")
+            if kind not in {"hook", "product_intro", "selling_point"} or not isinstance(points, list):
+                return False
+            if any(not isinstance(p, dict) or not isinstance(p.get("id"), str) or not p["id"].strip()
+                   or not isinstance(p.get("text"), str) or not p["text"].strip() for p in points):
+                return False
+            if len({p["id"] for p in points}) != len(points) or (kind == "selling_point" and not points):
+                return False
+            conflicts += bool(points and kind != "selling_point")
+        if indices != set(range(1, count + 1)) or not conflicts:
+            return False
+        state_path = report / "selection_recovery_state.json"
+        if state_path.exists() and int(_read(state_path).get("attempts", 0)) >= 1:
+            return False
+        runtime = Path(os.environ["JY_PIPE_ROOT"])
+        active = _read(runtime / "ACTIVE_VIDEO_RUNTIME.json")
+        fixed = runtime / "doubao-jianying-orchestrator/orchestrator/selection/ai_editor.py"
+        with fixed.open("rb") as stream:
+            fixed_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        return (active.get("activation_state") == "ACTIVE" and active.get("active_verified") is True
+                and active.get("two_faces_identical") is True
+                and active.get("source_change_commit") == commit
+                and fixed_sha == request.get("fixed_file_sha256"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def pending(report_dir: Path) -> bool:
+    if classification_repair_requested(report_dir):
+        return True
     state = Path(report_dir) / "selection_recovery_state.json"
     if state.exists():
         try:
