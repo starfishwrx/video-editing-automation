@@ -388,12 +388,19 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
         scene_ids = row.get("scene_ids", [] if not known_scenes else None)
         row["scene_ids"], row["inventory_ignored_scene_ids"] = _scene_ids(
             scene_ids, manifest, "AI_EDITOR_SENTENCE_SCENE_INVALID")
-        if contract.rules_identity(manifest)["category"] == "weipin":
-            row["experiment_role"] = experiment_groups.inferred_role({**row, "text": timing_contract.sentence_text(rows[index - 1])})
         if not isinstance(points, list) or any(not isinstance(p, dict) or not p.get("id") or not p.get("text") for p in points):
             raise ValueError("AI_EDITOR_POINTS_INVALID")
-        if len({p["id"] for p in points}) != len(points) or (row["kind"] == "selling_point") != bool(points):
+        if len({p["id"] for p in points}) != len(points) or (row["kind"] == "selling_point" and not points):
             raise ValueError("AI_EDITOR_POINTS_INVALID")
+        if points and row["kind"] != "selling_point":
+            # Keep every model-identified claim. Treating it as a product-only
+            # display would discard evidence obligations; promotion requires
+            # the same pixel review and final QC as any other selling point.
+            row["inventory_kind_promoted_from"] = row["kind"]
+            row["kind"] = "selling_point"
+            row.pop("hook_neighbor", None)
+        if contract.rules_identity(manifest)["category"] == "weipin":
+            row["experiment_role"] = experiment_groups.inferred_role({**row, "text": timing_contract.sentence_text(rows[index - 1])})
         if contract.rules_identity(manifest)["category"] == "zhipin":
             row["selling_points"] = paper_claims.split_points(points)
         spoken = timing_contract.sentence_text(rows[index - 1])

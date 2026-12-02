@@ -256,6 +256,24 @@ class AIEditorTests(unittest.TestCase):
         self.assertEqual(rows[0]["inventory_ignored_candidate_ids"], ["invented"])
         self.assertEqual(rows[0]["inventory_ignored_display_ids"], ["invented-display"])
 
+    def test_intro_with_claim_is_promoted_without_discarding_evidence_obligation(self):
+        point = {"id": "p1", "text": "超薄商品"}
+        model = {"sentences": [{**self.sentence, "kind": "product_intro",
+                                "selling_points": [point]}], "display_pool_ids": ["handfeel"]}
+        with mock.patch.object(editor, "_call", return_value=model):
+            row = editor._inventory(self.manifest, [self.shot], self.root)[0]
+        self.assertEqual(row["kind"], "selling_point")
+        self.assertEqual(row["inventory_kind_promoted_from"], "product_intro")
+        self.assertEqual(row["selling_points"], [point])
+        self.assertNotIn("selected", row)
+
+    def test_inventory_still_rejects_missing_or_duplicate_selling_points(self):
+        for points in ([], [{"id": "p1", "text": "薄"}, {"id": "p1", "text": "软"}]):
+            model = {"sentences": [{**self.sentence, "selling_points": points}], "display_pool_ids": []}
+            with self.subTest(points=points), mock.patch.object(editor, "_call", return_value=model):
+                with self.assertRaisesRegex(ValueError, "AI_EDITOR_POINTS_INVALID"):
+                    editor._inventory(self.manifest, [self.shot], self.root)
+
     def test_cross_task_display_and_selling_point_prefer_an_unused_equal_match(self):
         from orchestrator.selection import usage_ledger
         other = self.root / "second.mp4"
