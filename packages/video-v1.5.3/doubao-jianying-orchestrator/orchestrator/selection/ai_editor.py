@@ -4150,6 +4150,104 @@ def _resume_display_round(manifest, analysis, plan, directory, narration_timing)
     _save(directory / 'plan.json', plan)
 
 
+def _short_window_relook(manifest, sentence, shots, plan, directory, narration_timing):
+    """Re-observe at most one plausible short window before expanding the pool.
+
+    The old short interval is only a search hint: the returned evidence must
+    come from a new pixel review and still pass the normal placement solver.
+    Persist the chosen input before calling the model so a stage recovery uses
+    the same durable request identity instead of acquiring a new budget.
+    """
+    if (contract.rules_identity(manifest)["category"] != "weipin"
+            or sentence.get("kind") != "selling_point"
+            or sentence.get("experiment_role") != "other"
+            or any(isinstance(row, dict) and row.get("index") == sentence.get("index")
+                   and (row.get("continuity_key") or row.get("continuity_group"))
+                   for row in plan.get("rows") or [])):
+        return False
+    key = str(sentence["index"])
+    states = plan.setdefault("short_window_relooks", {})
+    state = states.get(key)
+    if state and state.get("status") == "done":
+        return False
+    reviews = plan.get("reviews", {}).get(key, [])
+    if state is None:
+        durations = [v for v in sentence.get("audio_durations_us") or [] if type(v) is int and v > 0]
+        if not durations:
+            return False
+        required = {p["id"] for p in sentence.get("selling_points") or []}
+        if not required:
+            return False
+        rejected = qc_rejected_shots(manifest).get(sentence["index"], set())
+        candidates = []
+        for review in reviews:
+            if not isinstance(review, dict):
+                continue
+            sid = review.get("shot_id")
+            if (sid not in shots or sid in rejected or review.get("verdict") != "matched"
+                    or review.get("time_sensitive") is not False
+                    or not contract.points_supported(required, set(review.get("supported_point_ids") or []))):
+                continue
+            if review.get("source_identity") != contract.source_identity(shots[sid]["video"]):
+                continue
+            intervals = [v for v in review.get("evidence_intervals_us") or []
+                         if isinstance(v, dict) and type(v.get("start")) is int and type(v.get("end")) is int
+                         and v["start"] < v["end"]]
+            for short in intervals:
+                if short["end"] - short["start"] > min(durations):
+                    continue
+                if not any(long["start"] <= short["start"] and short["end"] <= long["end"]
+                           and (long["start"], long["end"]) != (short["start"], short["end"])
+                           for long in intervals):
+                    continue
+                checks = review.get("claim_checks") or []
+                if not any(isinstance(c, dict) and c.get("id") in required
+                           and type(c.get("action_us")) is int and type(c.get("result_us")) is int
+                           and short["start"] <= c["action_us"] <= c["result_us"] <= short["end"]
+                           for c in checks):
+                    continue
+                shot = shots[sid]
+                start, end = round(float(shot["source_start"]) * 1e6), round(float(shot["source_end"]) * 1e6)
+                if not start <= short["start"] < short["end"] <= end:
+                    continue
+                # Prefer an actual product feature and avoid in-points close to
+                # the source edge, where the normal head guard may reject it.
+                rank = (review.get("basis") != "visible_result", short["start"] - start < 300_000,
+                        short["end"] - short["start"], sid)
+                candidates.append((rank, sid, short))
+        if not candidates:
+            return False
+        _, sid, focus = min(candidates, key=lambda item: item[0])
+        state = {"status": "planned", "shot_id": sid, "start_us": focus["start"],
+                 "end_us": focus["end"], "source_identity": contract.source_identity(shots[sid]["video"])}
+        states[key] = state
+        _save(directory / "plan.json", plan)
+    sid = state.get("shot_id")
+    if (state.get("status") != "planned" or sid not in shots
+            or state.get("source_identity") != contract.source_identity(shots[sid]["video"])):
+        raise ValueError("AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED")
+    original = next((row for row in reviews if isinstance(row, dict) and row.get("shot_id") == sid), None)
+    start, end = state.get("start_us"), state.get("end_us")
+    if (not original or original.get("source_identity") != state["source_identity"]
+            or type(start) is not int or type(end) is not int or start >= end
+            or not any(isinstance(v, dict) and v.get("start") == start and v.get("end") == end
+                       for v in original.get("evidence_intervals_us") or [])):
+        raise ValueError("AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED")
+    focus = {"shot_id": sid, "start": state["start_us"] / 1e6, "end": state["end_us"] / 1e6}
+    focused_sentence = {**sentence, "candidate_windows": [focus]}
+    fresh = _locate_window(manifest, focused_sentence, shots[sid], directory / "short_window_relooks")
+    accepted = (isinstance(fresh, dict) and fresh.get("shot_id") == sid
+                and fresh.get("source_identity") == state["source_identity"]
+                and fresh.get("verdict") == "matched"
+                and _cached_reviews_feasible(manifest, sentence, shots, [fresh], narration_timing or {}))
+    if accepted:
+        plan["reviews"][key] = [fresh if row.get("shot_id") == sid else row for row in reviews]
+        plan.setdefault("coverage", {}).setdefault(key, {}).update(feasible=True, reason="READY")
+    state.update(status="done", accepted=bool(accepted))
+    _save(directory / "plan.json", plan)
+    return bool(accepted)
+
+
 def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_timing):
     """Place matched evidence first; only then exhaust for a shorter alternative.
 
@@ -4205,6 +4303,14 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
                 if coverage.get("exhausted") or (coverage.get("reason") != "KNOWN_WINDOWS_INFEASIBLE"
                                                   and index not in shorter_window_tried):
                     raise
+                if index not in shorter_window_tried and _short_window_relook(
+                        manifest, sentence, shots, plan, directory, narration_timing):
+                    shorter_window_tried.add(index)
+                    plan.setdefault('review_expansions', []).append({'index': index, 'reason': str(exc),
+                                                                    'method': 'short_window_relook'})
+                    plan['_resume_rows'] = bool(plan.get('rows'))
+                    _save(directory / 'plan.json', plan)
+                    continue
                 previous = plan["reviews"].get(str(index), [])
                 reviews, coverage = _review_pool(manifest, sentence, shots, directory, narration_timing or {},
                     exhaustive=True, stop_at_short_alternative=index not in shorter_window_tried,
@@ -4306,7 +4412,7 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                         "presentation_reviews", "presentation_conflict_repairs",
                         "display_extra_round", "camera_continuous_groups", "camera_variety",
                         "duration_migration", "duration_migrations",
-                        "window_repair_attempts", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
+                        "window_repair_attempts", "short_window_relooks", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
                 if key in previous:
                     plan[key] = copy.deepcopy(previous[key])
             if not duration_resume or identity_only_resume:

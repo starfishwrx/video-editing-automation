@@ -126,6 +126,108 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(plan['review_expansions'][0]['index'], 1)
         self.assertTrue(plan['_resume_rows'])
 
+    def nested_short_window_plan(self):
+        plan = self.plan()
+        plan['sentences'][0].update(audio_durations_us=[1_000_000], experiment_role='other')
+        plan['coverage'] = {'1': {'reason': 'KNOWN_WINDOWS_INFEASIBLE', 'exhausted': False,
+                                  'evidence_found': True}}
+        old = plan['reviews']['1'][0]
+        old.update(evidence_intervals_us=[{'start': 2_000_000, 'end': 5_000_000},
+                                          {'start': 2_000_000, 'end': 2_800_000}],
+                   claim_checks=[{'id': 'p1', 'action_us': 2_000_000, 'result_us': 2_700_000}])
+        fresh = {**copy.deepcopy(old), 'evidence_intervals_us': [{'start': 2_000_000, 'end': 2_800_000}],
+                 'review_window_us': {'start': 1_500_000, 'end': 3_500_000},
+                 'observation': '重新复看短窗口后的实际画面'}
+        return plan, copy.deepcopy(old), fresh
+
+    def test_nested_window_is_reobserved_before_expanding_the_pool(self):
+        plan, old, fresh = self.nested_short_window_plan()
+        failure = editor.WindowFailure(1, 'shot1', 'EVIDENCE_SPAN_TOO_LONG')
+        other_sentence = copy.deepcopy(plan['reviews']['2'])
+        with patch.object(editor, '_edit_plan', side_effect=[failure, None]) as edit, \
+             patch.object(editor, '_locate_window', return_value=fresh) as locate, \
+             patch.object(editor, '_review_pool') as pool:
+            editor._edit_with_review_fallback(self.manifest, self.analysis, plan, self.root, None)
+        self.assertEqual(edit.call_count, 2)
+        pool.assert_not_called()
+        self.assertEqual(locate.call_count, 1)
+        self.assertEqual(locate.call_args.args[1]['candidate_windows'],
+                         [{'shot_id': 'shot1', 'start': 2.0, 'end': 2.8}])
+        self.assertEqual(plan['reviews']['1'][0]['observation'], fresh['observation'])
+        self.assertNotEqual(plan['reviews']['1'][0]['observation'], old['observation'])
+        self.assertEqual(plan['reviews']['2'], other_sentence)
+        self.assertEqual(plan['short_window_relooks']['1']['status'], 'done')
+        self.assertTrue(plan['short_window_relooks']['1']['accepted'])
+
+    def test_unconfirmed_short_window_retains_original_and_uses_existing_fallback(self):
+        plan, old, _ = self.nested_short_window_plan()
+        failure = editor.WindowFailure(1, 'shot1', 'EVIDENCE_SPAN_TOO_LONG')
+        full = {'checked': 1, 'total': 1, 'exhausted': True, 'feasible': False,
+                'reason': 'KNOWN_WINDOWS_INFEASIBLE', 'evidence_found': True}
+        with patch.object(editor, '_edit_plan', side_effect=[failure, failure]), \
+             patch.object(editor, '_locate_window', return_value=None), \
+             patch.object(editor, '_review_pool', return_value=([old], full)) as pool:
+            with self.assertRaises(editor.WindowFailure):
+                editor._edit_with_review_fallback(self.manifest, self.analysis, plan, self.root, None)
+        pool.assert_called_once()
+        self.assertEqual(plan['reviews']['1'][0], old)
+        self.assertFalse(plan['short_window_relooks']['1']['accepted'])
+        shots = {row['shot_id']: row for row in self.analysis['shots']}
+        with patch.object(editor, '_locate_window') as locate:
+            self.assertFalse(editor._short_window_relook(
+                self.manifest, plan['sentences'][0], shots, plan, self.root, None))
+        locate.assert_not_called()  # A second stage attempt cannot reset this budget.
+
+    def test_interrupted_relook_reuses_frozen_target_and_refuses_changed_source(self):
+        plan, old, fresh = self.nested_short_window_plan()
+        failure = editor.WindowFailure(1, 'shot1', 'EVIDENCE_SPAN_TOO_LONG')
+        with patch.object(editor, '_edit_plan', side_effect=failure), \
+             patch.object(editor, '_locate_window', side_effect=ValueError('AI_EDITOR_CALL_FAILED:NETWORK_ERROR')):
+            with self.assertRaisesRegex(ValueError, 'AI_EDITOR_CALL_FAILED'):
+                editor._edit_with_review_fallback(self.manifest, self.analysis, plan, self.root, None)
+        persisted = json.loads((self.root / 'plan.json').read_text(encoding='utf-8'))
+        self.assertEqual(persisted['short_window_relooks']['1']['status'], 'planned')
+        self.assertEqual(persisted['reviews']['1'][0], old)
+        with patch.object(editor, '_edit_plan', side_effect=[failure, None]), \
+             patch.object(editor, '_locate_window', return_value=fresh) as locate:
+            editor._edit_with_review_fallback(self.manifest, self.analysis, persisted, self.root, None)
+        self.assertEqual(locate.call_args.args[1]['candidate_windows'],
+                         [{'shot_id': 'shot1', 'start': 2.0, 'end': 2.8}])
+        invalid_plan = self.nested_short_window_plan()[0]
+        invalid_plan['short_window_relooks'] = {'1': {**persisted['short_window_relooks']['1'],
+                                                       'status': 'planned', 'start_us': 2_000_001}}
+        with patch.object(editor, '_edit_plan', side_effect=failure), \
+             patch.object(editor, '_locate_window') as locate:
+            with self.assertRaisesRegex(ValueError, 'AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED'):
+                editor._edit_with_review_fallback(self.manifest, self.analysis, invalid_plan, self.root, None)
+        locate.assert_not_called()
+        changed_plan = self.nested_short_window_plan()[0]
+        changed_plan['short_window_relooks'] = {'1': {**persisted['short_window_relooks']['1'], 'status': 'planned'}}
+        Path(self.shots[0]['video']).write_bytes(b'changed source')
+        with patch.object(editor, '_edit_plan', side_effect=failure), \
+             patch.object(editor, '_locate_window') as locate:
+            with self.assertRaisesRegex(ValueError, 'AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED'):
+                editor._edit_with_review_fallback(self.manifest, self.analysis, changed_plan, self.root, None)
+        locate.assert_not_called()
+
+    def test_absorption_group_never_uses_single_sentence_relook(self):
+        plan, _, _ = self.nested_short_window_plan()
+        plan['sentences'][0]['experiment_role'] = 'absorption'
+        shots = {row['shot_id']: row for row in self.analysis['shots']}
+        with patch.object(editor, '_locate_window') as locate:
+            self.assertFalse(editor._short_window_relook(
+                self.manifest, plan['sentences'][0], shots, plan, self.root, None))
+        locate.assert_not_called()
+
+    def test_existing_continuity_group_never_uses_single_sentence_relook(self):
+        plan, _, _ = self.nested_short_window_plan()
+        plan['rows'][0]['continuity_key'] = 'group-a'
+        shots = {row['shot_id']: row for row in self.analysis['shots']}
+        with patch.object(editor, '_locate_window') as locate:
+            self.assertFalse(editor._short_window_relook(
+                self.manifest, plan['sentences'][0], shots, plan, self.root, None))
+        locate.assert_not_called()
+
     def test_mismatches_keep_searching_until_feasible_match(self):
         sentence = copy.deepcopy(self.sentences[0])
         shots = {f'candidate{i}': {**self.shots[0], 'shot_id': f'candidate{i}'} for i in range(24)}
@@ -725,6 +827,9 @@ class SelectionRecoveryTests(unittest.TestCase):
         old = copy.deepcopy(self.analysis)
         old["shots"][0]["material_duration_us"] = 10_000_000
         plan = self.plan()
+        plan["short_window_relooks"] = {"1": {"status": "planned", "shot_id": "shot1",
+            "start_us": 2_000_000, "end_us": 2_500_000,
+            "source_identity": contract.source_identity(self.shots[0]["video"])}}
         plan["identity"].update(analysis_sha256=contract.digest(old), policy_version=contract.POLICY_VERSION)
         plan["resume_identity"] = {**plan["identity"], "editorial_prompt_sha256": contract.digest(contract.policy_prompt(self.manifest))}
         folder = self.root / "ai_editor"
@@ -742,6 +847,7 @@ class SelectionRecoveryTests(unittest.TestCase):
         resumed = result["ai_editor_plan"]
         self.assertTrue(resumed["ok"], resumed.get("issues"))
         self.assertEqual(resumed["reviews"], plan["reviews"])
+        self.assertEqual(resumed["short_window_relooks"], plan["short_window_relooks"])
         self.assertEqual(resumed["rows"], plan["rows"])
         self.assertEqual(resumed["duration_migration"]["previous_analysis_sha256"], contract.digest(old))
         self.assertTrue(editor.match_manifest(self.manifest, result)["ok"])
