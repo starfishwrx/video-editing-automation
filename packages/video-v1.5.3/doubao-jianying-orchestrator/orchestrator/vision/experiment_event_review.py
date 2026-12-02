@@ -297,6 +297,7 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
                     sheet = _frame_sheet(member, prefix_ids, target, ffmpeg=ffmpeg, ffprobe=ffprobe, font_path=font_path)
                     retry_prompt = (prompt + '\n上次倒液起点未确认；本图密集展示了之前的完整前段。'
                         '重新查找液体首次实际流入到倒液完成，不能把已经开始的倒液归为背景，'
+                        '杯子入镜或倾斜但看不到液流/液滴接触巾体，不是倒液开始；杯子仍在倒液不能当作已经离开。'
                         '也不能直接沿用旧起点；若遮挡或无法确认完整开始和结束，返回uncertain。'
                         '有效窗口从完整倒液开始，A的events仅包含pour和absorb。边界只选本图展示编号。'
                         + json.dumps({'shown_frame_ids': prefix_ids}, ensure_ascii=False))
