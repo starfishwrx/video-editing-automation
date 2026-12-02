@@ -36,6 +36,7 @@
 - 恢复：`preflight`（素材/环境就绪）→ `semantic_match`（消费已有 `shot_candidates.json` 与匹配报告）→ `draft_write`（严格只消费匹配缓存）→ `ui_acceptance`（只读桌面可见性诊断，保留 UNCERTIFIED，不授予正式交付）
 - 默认 worker 对选镜服务超时/限流保留原始错误，并指向 `semantic_match`。开始选镜前冻结 `selection_resume.json` 中的任务、真实配音、句长和文件状态；恢复复用已完成观察，不重合成配音或重扫全库。写稿绑定原音频，同时更新匹配报告与片段，使草稿和独立QC消费同一结果。
 - `selection_recovery_state.json` 按原始 `run_id` 持久记录一次阶段恢复预算。阶段失败或进程中断后仍保留预算，不因 preflight 的中间成功而回到完整 build；输入/音频变化、缓存损坏或预算耗尽均明确阻断。显式新建稿归档旧恢复状态；新原始运行使用新预算。选镜已完成后的BGM/写稿超时保留成功匹配，指向 `draft_write`，不重新选镜。
+- 必查复看保存每个候选已完成的复看结果，包含各阶段实际送审图的摘要。恢复先核对本句和批次输入，再验证原片和拼图。未完成的候选沿用原请求账本与预算。[必查复看恢复](../adr/0009-frozen-input-recovery.md#2026-12-03-同句穷举复看的中断恢复)
 
 整体脚本另有任务级恢复与有限重试，见 [Windows 流水线](../windows-pipeline.md)。正式交付依据 `tools/acceptance` 的四项当前证据，不消费 Mac/Gold 人工批准文件；`ui_acceptance` 兼容诊断与这条自动验收链分开。
 

@@ -168,6 +168,32 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         group["review"]["demonstration_observation"] = "同一样品倒液后纸巾按压并提起，未见湿痕"
         continuity.validate(group)
 
+    def test_frozen_english_experiment_reply_keeps_physical_contact_and_lift_gates(self):
+        group = copy.deepcopy(self.repair()["segments"][0]["continuity_group"])
+        raw = group["review"]
+        raw["demonstration_observation"] = "The same sample is shown in both sources."
+        actions = {"press": "Hand presses a white paper tissue firmly onto the center of the pad.",
+                   "lift": "Hand lifts the tissue away from the pad surface."}
+        for member, review in zip(group["input"]["members"], raw["members"]):
+            review["basis"] = "visual_evidence"
+            for cut, fact in zip(member["parts"], review["parts"]):
+                fact["observation"] = actions.get(cut["experiment_phase"], fact["observation"])
+        group["review"] = groups._normalize_review_basis(raw)
+        self.assertTrue(all(row["basis"] == "visual_evidence" for row in raw["members"]))
+        continuity.validate(group)
+        for text in ("Hand presses the pad with two fingers.",
+                     "Hand presses the tissue onto the pad packaging.",
+                     "Hand presses the tissue onto the pad, but contact cannot be seen."):
+            self.assertFalse(continuity.tissue_event_observed(text, "press"), text)
+        for text in ("Hand lifts away from the pad.", "Hand appears to lift the tissue from the pad."):
+            self.assertFalse(continuity.tissue_event_observed(text, "lift"), text)
+        for member, review in zip(group["input"]["members"], group["review"]["members"]):
+            for cut, fact in zip(member["parts"], review["parts"]):
+                if cut["experiment_phase"] == "lift":
+                    fact["observation"] = "Hand lifts away from the pad."
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_TISSUE_PRESS_REQUIRED"):
+            continuity.validate(group)
+
     def test_default_repair_pairs_files_and_keeps_voice_and_unrelated_row(self):
         original = copy.deepcopy(self.manifest)
         old = editor._assemble(self.manifest, self.analysis, self.plan, narration_timing=None)

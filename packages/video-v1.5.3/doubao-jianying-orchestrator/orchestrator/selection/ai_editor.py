@@ -11,6 +11,7 @@ import math
 import os
 import re
 from collections import Counter
+from contextvars import ContextVar
 from itertools import combinations
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -149,6 +150,7 @@ def _editor_model() -> str:
 
 
 _FRAME_US_CACHE: dict[str, int] = {}
+_review_request_images: ContextVar[dict[str, str] | None] = ContextVar("review_request_images", default=None)
 
 
 def _source_frame_us(shot: dict) -> int:
@@ -217,6 +219,8 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
     identity = {"prompt_sha256": contract.digest(prompt),
                 "image_sha256": contract.file_sha256(sheet) if sheet else None,
                 "model": route_model, "endpoint": route_endpoint}
+    if sheet is not None and (images := _review_request_images.get()) is not None:
+        images[str(sheet)] = identity["image_sha256"]
     if text_cfg:
         identity["thinking"] = "enable_thinking=false"
         if sheet is None and 'json' in prompt.casefold():
@@ -1211,14 +1215,68 @@ def _join_required_review_rounds(ids, shots, reviewed):
         yield start, pending, len(pending) > 1
 
 
+class _RequiredReviewCheckpoint:
+    """Checkpoint completed reviews in batches during a single exhaustive wave."""
+
+    def __init__(self, directory, binding):
+        self.path = directory / "required_review_resume" / (binding[:24] + ".json")
+        self.binding = binding
+        self.rows = {}
+        self.dirty = 0
+        try:
+            record = json.loads(self.path.read_text(encoding="utf-8"))
+            if record.get("binding") == self.binding and isinstance(record.get("rows"), dict):
+                self.rows = record["rows"]
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def restore(self, sid, shot):
+        from ..vision import evidence_store
+
+        if sid not in self.rows:
+            return None
+        try:
+            record = self.rows[sid]
+            row, proofs = record["review"], record["proofs"]
+            source_sha = shot["prepared_source_sha256"]
+            if (record.get("review_sha256") != contract.digest(row) or row.get("shot_id") != sid
+                    or row.get("source_identity") != contract.source_identity(shot["video"])
+                    or row.get("source_sha256", source_sha) != source_sha
+                    or not isinstance(proofs, dict) or row.get("sheet") not in proofs
+                    or not all(evidence_store.identity(sheet) == sha for sheet, sha in proofs.items())):
+                return None
+            return row
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def record(self, sid, row, proofs):
+        if row.get("dense_required") is True or row.get("sheet") not in proofs:
+            return
+        self.rows[sid] = {"review": row, "proofs": proofs, "review_sha256": contract.digest(row)}
+        self.dirty += 1
+        if self.dirty >= ROUND_SIZE:
+            self.flush()
+
+    def flush(self):
+        if not self.dirty:
+            return
+        try:
+            _save(self.path, {"binding": self.binding, "rows": self.rows})
+        except (OSError, ValueError):
+            pass  # The normal per-request ledger remains available for recovery.
+        self.dirty = 0
+
+
 class _ReviewPass(NamedTuple):
     sid: str
     phase: str
     shot: dict
     previous: dict | None = None
+    proofs: tuple[tuple[str, str] | None, ...] = ()
 
 
-def _review_distinct_sources(manifest, sentence, ids, shots, initial_shots, directory, checkpoint):
+def _review_distinct_sources(manifest, sentence, ids, shots, initial_shots, directory, checkpoint,
+                             save_final=None):
     """Preserve each candidate's review sequence while independent candidates progress."""
     from ..runtime.ready_work import iter_ready
     from ..runtime.runtime_policy import load_policy
@@ -1235,39 +1293,56 @@ def _review_distinct_sources(manifest, sentence, ids, shots, initial_shots, dire
 
     def review(step, media):
         subject = shots[step.sid] if step.phase == "initial" else step.shot
-        result = _review(manifest, sentence, subject, directory, dense=step.phase != "initial",
-                         prepared_media=media)
-        return result_for(step, result)
+        images = {} if save_final is not None else None
+        token = _review_request_images.set(images)
+        try:
+            result = _review(manifest, sentence, subject, directory, dense=step.phase != "initial",
+                             prepared_media=media)
+        finally:
+            _review_request_images.reset(token)
+        sheet = result.get("sheet")
+        proof = (sheet, images[sheet]) if images and sheet in images and not result.get("error") else None
+        return result_for(step, result), proof
 
     def on_error(step, exc):
         if not isinstance(exc, (ValueError, OSError, TypeError, KeyError)):
             raise exc
-        return result_for(step, {"shot_id": step.sid, "verdict": "uncertain", "error": str(exc)})
+        return result_for(step, {"shot_id": step.sid, "verdict": "uncertain", "error": str(exc)}), None
 
-    def followup(step, result):
+    def followup(step, outcome):
+        result, proof = outcome
+        proofs = (*step.proofs, proof)
         if step.phase == "initial":
             checkpoint(step.sid, result)
             if result.get("dense_required"):
-                return _ReviewPass(step.sid, "dense", shots[step.sid], result)
+                return _ReviewPass(step.sid, "dense", shots[step.sid], result, proofs)
         if step.phase != "guarded":
             guarded = _guarded_review_shot(manifest, shots[step.sid], result)
             if guarded is not None:
-                return _ReviewPass(step.sid, "guarded", guarded, result)
+                return _ReviewPass(step.sid, "guarded", guarded, result, proofs)
         return None
 
     policy = load_policy()
     jobs = (_ReviewPass(sid, "initial", initial_shots[sid]) for sid in ids)
-    return {step.sid: result for step, result in iter_ready(
-        jobs, prepare, review, prep_workers=policy.prep_workers,
-        api_workers=min(policy.api_workers, len(ids)), on_error=on_error,
-        pass_prepared=True, followup=followup)}
+    completed = {}
+    for step, (result, proof) in iter_ready(jobs, prepare, review, prep_workers=policy.prep_workers,
+                                           api_workers=min(policy.api_workers, len(ids)), on_error=on_error,
+                                           pass_prepared=True, followup=followup):
+        proofs = (*step.proofs, proof)
+        if save_final is not None and all(proofs):
+            proof_hashes = dict(proofs)
+            if len(proof_hashes) == len(set(proofs)):
+                save_final(step.sid, result, proof_hashes)
+        completed[step.sid] = result
+    return completed
 
 
 def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, audio: dict, *,
                  exhaustive: bool = False,
                  existing_reviews: list[dict] | None = None,
                  excluded_ids: set[str] | None = None,
-                 early_window_repair: bool = False, stop_at_short_alternative: bool = False) -> tuple[list[dict], dict]:
+                 early_window_repair: bool = False, stop_at_short_alternative: bool = False,
+                 resume_identity: dict | None = None) -> tuple[list[dict], dict]:
     """Review candidates until selling-point evidence is matched or the pool ends.
 
     ``early_window_repair`` is retained for call-site compatibility. Matched
@@ -1349,8 +1424,15 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                 break
     batches = ((offset, ids[offset:offset + ROUND_SIZE], False)
                for offset in range(0, len(ids), ROUND_SIZE))
+    resume_key = None
     if exhaustive and not stop_at_short_alternative and not focused_ready:
         batches = _join_required_review_rounds(ids, shots, reviewed_by_id)
+        if resume_identity:
+            from ..vision import evidence_store
+            resume_key = contract.digest(["exhaustive-review-v1", resume_identity,
+                                           evidence_store.protocol(manifest), bool(evidence_store.database()),
+                                           sentence, ids,
+                                           [reviewed_by_id[sid] for sid in ids if sid in reviewed_by_id]])
     for offset, candidates, can_overlap in batches:
         if library_alternative:
             break
@@ -1404,8 +1486,24 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                            [completed[s] for s in chunk if s in completed]})
 
         if can_overlap:
-            reviewed_by_id.update(_review_distinct_sources(
-                manifest, sentence, chunk, shots, round_shots, directory, checkpoint))
+            progress = None
+            if resume_key is not None:
+                # Earlier waves may have written evidence for a source in this wave.
+                binding = contract.digest([resume_key, offset, chunk,
+                                           [reviewed_by_id[sid] for sid in ids if sid in reviewed_by_id]])
+                progress = _RequiredReviewCheckpoint(directory, binding)
+                for sid in chunk:
+                    if row := progress.restore(sid, shots[sid]):
+                        reviewed_by_id[sid] = row
+            pending = [sid for sid in chunk if sid not in reviewed_by_id]
+            if pending:
+                try:
+                    reviewed_by_id.update(_review_distinct_sources(
+                        manifest, sentence, pending, shots, round_shots, directory, checkpoint,
+                        save_final=progress.record if progress is not None else None))
+                finally:
+                    if progress is not None:
+                        progress.flush()
         else:
             for sid, result in _iter_review_round(chunk, round_shots, directory, review):
                 checkpoint(sid, result)
@@ -4180,7 +4278,8 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
                 reviews, coverage = _review_pool(
                     manifest, sentence, shots, directory, narration_timing or {},
                     exhaustive=True, existing_reviews=plan["reviews"].get(key, []),
-                    excluded_ids=qc_rejected_shots(manifest).get(index, set()))
+                    excluded_ids=qc_rejected_shots(manifest).get(index, set()),
+                    resume_identity=plan.get("resume_identity"))
                 plan["reviews"][key] = reviews
                 plan.setdefault("coverage", {})[key] = coverage
                 expanded = True
@@ -4321,7 +4420,8 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
                 previous = plan["reviews"].get(str(index), [])
                 reviews, coverage = _review_pool(manifest, sentence, shots, directory, narration_timing or {},
                     exhaustive=True, stop_at_short_alternative=index not in shorter_window_tried,
-                    existing_reviews=previous, excluded_ids=rejected.get(index, set()))
+                    existing_reviews=previous, excluded_ids=rejected.get(index, set()),
+                    resume_identity=plan.get("resume_identity"))
                 plan["reviews"][str(index)] = reviews
             if (sentence["kind"] == "selling_point" and coverage.get("feasible")
                     and coverage.get("exhausted") is False and index not in shorter_window_tried):

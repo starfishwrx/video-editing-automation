@@ -1,6 +1,7 @@
 """Offline ready-candidate scheduling, backpressure and fail-closed behavior."""
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
@@ -133,6 +134,77 @@ class ReadyWorkTests(unittest.TestCase):
             rounds = list(ai_editor._join_required_review_rounds(list(shots), shots, {"d"}))
         self.assertEqual(rounds, [(0, ["a", "b", "c"], True), (4, ["e", "f"], True),
                                   (6, ["g", "h"], False), (8, ["i", "j"], False)])
+
+    def test_exhaustive_resume_only_reuses_finished_reviews_with_current_proofs(self):
+        from orchestrator import ai_editor_contract as contract
+        from orchestrator.runtime import runtime_policy
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            shots = {}
+            for sid in ("a", "b"):
+                source = root / f"{sid}.mp4"
+                source.write_bytes(sid.encode())
+                (root / f"{sid}.jpg").write_bytes(f"evidence-{sid}".encode())
+                shots[sid] = {"shot_id": sid, "video": str(source), "source_start": 0.,
+                              "source_end": 4., "prepared_source_sha256": contract.file_sha256(source)}
+            (root / "b-initial.jpg").write_bytes(b"first look at b")
+            sentence = {"index": 1, "text": "完整演示", "candidate_ids": list(shots),
+                        "selling_points": [{"id": "p1"}]}
+            manifest = {"category": "weipin"}
+            active = threading.Event()
+            record = ai_editor._RequiredReviewCheckpoint.record
+
+            def confirm_recorded(progress, sid, result, proofs):
+                record(progress, sid, result, proofs)
+                active.set()
+
+            def observed(manifest, sentence, shot, directory, *, dense=False, **kwargs):
+                sid = shot["shot_id"]
+                refine = sid == "b" and not dense
+                sheet = str(root / ("b-initial.jpg" if refine else f"{sid}.jpg"))
+                if (images := ai_editor._review_request_images.get()) is not None:
+                    images[sheet] = contract.file_sha256(sheet)
+                return {"shot_id": sid, "verdict": "uncertain" if refine else "mismatch",
+                        "dense_required": refine,
+                        "sheet": sheet,
+                        "source_identity": contract.source_identity(shot["video"]),
+                        "source_sha256": contract.file_sha256(shot["video"])}
+
+            def interrupted(manifest, sentence, shot, directory, **kwargs):
+                if shot["shot_id"] == "b":
+                    self.assertTrue(active.wait(3))
+                    raise RuntimeError("review interrupted")
+                return observed(manifest, sentence, shot, directory, **kwargs)
+
+            def run(binding):
+                return ai_editor._review_pool(manifest, sentence, shots, root, {}, exhaustive=True,
+                                             resume_identity={"manifest_sha256": binding})
+
+            with (mock.patch.object(runtime_policy, "load_policy",
+                                    return_value=runtime_policy.RuntimePolicy(prep_workers=2, api_workers=2)),
+                  mock.patch.object(ai_editor._RequiredReviewCheckpoint, "record", new=confirm_recorded),
+                  mock.patch.object(ai_editor, "_review_media", return_value={}),
+                  mock.patch.object(ai_editor, "_review", side_effect=interrupted)):
+                with self.assertRaisesRegex(RuntimeError, "review interrupted"):
+                    run("frozen")
+            with (mock.patch.object(ai_editor, "_review_media", return_value={}),
+                  mock.patch.object(ai_editor, "_review", side_effect=observed) as review):
+                resumed = run("frozen")
+                self.assertEqual([call.args[2]["shot_id"] for call in review.call_args_list], ["b", "b"])
+                self.assertEqual([row["shot_id"] for row in resumed[0]], ["a", "b"])
+                self.assertEqual(resumed[1]["reason"], "NO_SUPPORT_AFTER_REVIEW")
+                (root / "a.jpg").write_bytes(b"updated evidence")
+                review.reset_mock()
+                self.assertEqual(run("frozen"), resumed)
+                self.assertEqual([call.args[2]["shot_id"] for call in review.call_args_list], ["a"])
+                (root / "b-initial.jpg").write_bytes(b"updated earlier evidence")
+                review.reset_mock()
+                self.assertEqual(run("frozen"), resumed)
+                self.assertEqual([call.args[2]["shot_id"] for call in review.call_args_list], ["b", "b"])
+                review.reset_mock()
+                self.assertEqual(run("different normalized input"), resumed)
+                self.assertEqual({call.args[2]["shot_id"] for call in review.call_args_list}, {"a", "b"})
 
     def test_completion_order_preserves_job_identity(self):
         result = dict(iter_ready([3, 2, 1], lambda j: None, lambda j: j * 10,

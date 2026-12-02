@@ -43,6 +43,17 @@ _TISSUE_UNCERTAIN = re.compile(
 _DRY_RESULT = re.compile(r"未被染湿|没有变湿|(?:未见|没有|没见到|未发现)(?:明显(?:的)?)?(?:湿痕|水渍|湿印|蓝色液体|液体回渗|反渗)")
 _HAND_LIFT = re.compile(r"(?:提起|举起|抬起|拿起|移开)(?:了)?(?:手掌|手指|手)(?!中)"
                         r"|(?:手掌|手指)(?:随后|然后|再)?(?:提起|举起|抬起|移开)(?!(?:了|这张|一张|白色的?)*(?:纸巾|纸面))")
+_EN_TISSUE = r"(?:(?:a|the|this|white|folded|paper)\s+)*tissue"
+_EN_PAD = (r"(?:the\s+)?(?:(?:cent(?:er|re)|surface)\s+of\s+(?:the\s+)?)?(?:sanitary\s+)?pad\b"
+           r"(?!\s+(?:package|packaging|wrapper|box|label)\b)")
+_EN_TISSUE_EVENTS = {
+    "press": re.compile(rf"^\s*(?:the\s+)?hand\s+press(?:es|ed)\s+{_EN_TISSUE}(?:\s+firmly)?\s+"
+                        rf"(?:onto|against|on)\s+{_EN_PAD}", re.I),
+    "lift": re.compile(rf"^\s*(?:the\s+)?hand\s+lift(?:s|ed)\s+{_EN_TISSUE}(?:\s+away)?\s+"
+                       rf"(?:from|off)\s+{_EN_PAD}", re.I),
+}
+_EN_UNCERTAIN = re.compile(r"\b(?:cannot|(?:can|could|did|does|is|was|were)n['’]t|appears?|seems?|"
+                           r"only simulat(?:es|ed)|hypothetical)\b", re.I)
 
 
 def tissue_press_missing(texts, observations, *, required=False) -> bool:
@@ -71,7 +82,9 @@ def tissue_event_observed(fact, event):
     else:
         action = r"(?:提起|举起|抬起|拿起|揭起|移开|掀起)"
         pattern = rf"{tissue}(?:被|随后|然后|再|向上|慢慢|轻轻|后|并){{0,4}}{action}|{action}(?:了|这张|一张|白色的?){{0,3}}{tissue}"
-    return any(re.search(pattern, clause) and not _TISSUE_UNCERTAIN.search(_DRY_RESULT.sub("干燥", clause))
+    english = _EN_TISSUE_EVENTS.get(event)
+    return any((re.search(pattern, clause) or english and english.search(clause) and not _EN_UNCERTAIN.search(clause))
+               and not _TISSUE_UNCERTAIN.search(_DRY_RESULT.sub("干燥", clause))
                and not _HAND_LIFT.search(clause) for clause in re.split(r"[。！？；;\n]", fact))
 
 

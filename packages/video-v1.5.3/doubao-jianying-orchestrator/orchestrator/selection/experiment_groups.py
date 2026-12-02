@@ -349,7 +349,17 @@ members和parts必须与输入逐个同序；证据区间只填各part实际源�
     if context.get("allow_experiment_phase_speedup") is True:
         prompt += ("\n卫品吸水组必须完整呈现倒液、液体吸收和纸巾接触后提起展示结果，三个阶段均可按需加速且无固定倍速上限。"
                    "仍须根据实际切片确认各阶段和结果清楚可辨，不将加速画面作为真实耗时证据。")
-    return editor._call(prompt, path.with_suffix(".json"), path)
+    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path))
+
+
+def _normalize_review_basis(review):
+    """Map the generic visual basis to the prompt's canonical editorial label."""
+    members = review.get("members")
+    if not isinstance(members, list):
+        return review
+    return {**review, "members": [{**row, "basis": "editorial_fit"}
+                                if isinstance(row, dict) and row.get("basis") == "visual_evidence" else row
+                                for row in members]}
 
 
 def install(plan, key, group):
