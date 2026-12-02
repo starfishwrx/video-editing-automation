@@ -75,7 +75,7 @@ def probe(source: str | Path, directory: Path, *, ffprobe="ffprobe") -> dict:
     return row
 
 
-def showinfo_timestamps(stderr: str) -> list[Fraction]:
+def showinfo_timestamps(stderr: str, *, time_base: Fraction | None = None) -> list[Fraction]:
     """Read decoder PTS on the reporting filter's clock, in output order."""
     clocks = {}
     timestamps = []
@@ -85,6 +85,8 @@ def showinfo_timestamps(stderr: str) -> list[Fraction]:
             if not clock:
                 return []
             clocks[instance] = Fraction(clock[1])
+            if time_base is not None and clocks[instance] != time_base:
+                return []
         elif message.startswith("n:"):
             frame = re.match(r"n:\s*(\d+)\s+pts:\s*(-?\d+)\s", message)
             if not frame or instance not in clocks or int(frame[1]) != len(timestamps):

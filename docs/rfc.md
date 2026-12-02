@@ -88,6 +88,7 @@
 - 外部调度与现有 pipeline 联接保留；升级先备份再换 ACTIVE 指针。
 - 分析缓存键变更（如 `product-visual-v2`）会触发素材重分析，属预期成本。
 - Windows 复用原片时长依赖当前源文件内容和媒体探测实现。独立质检跨句并行取帧，按时间线顺序合并证据。[ADR 0012](adr/0012-bounded-material-recovery.md)
+- 成稿质检可共享同源切片的解码并重叠独立模型请求。按已验证的轨道时钟和真实解码帧验收取帧，每批收齐所需审核后才裁决。[ADR 0012](adr/0012-bounded-material-recovery.md)
 - Mac 交接、人工 prepare/collect 和批准标记已删除。`tools/acceptance` 只验证四项核心：输入身份、运行时身份、草稿包、独立视觉 QC；历史人工批准文件不参与运行。
 
 ## 9. 纸品最终配音

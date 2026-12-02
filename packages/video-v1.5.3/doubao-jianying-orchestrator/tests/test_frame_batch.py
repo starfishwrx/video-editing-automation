@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,23 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator import frame_quality, shot_analyzer, vision_analyzer  # noqa: E402
+from orchestrator.media import frames
+
+
+# Several integration fixtures put Jianying's bundled tools on PATH. Keep
+# the test clips on the standard FFmpeg install selected at test discovery.
+_TEST_FFMPEG = shutil.which(os.environ.get("FFMPEG_BIN") or "ffmpeg")
+
+
+def accurate_seek_test_ffmpeg() -> str:
+    if _TEST_FFMPEG:
+        help_text = subprocess.check_output([_TEST_FFMPEG, "-hide_banner", "-h", "full"],
+                                            text=True, errors="replace", timeout=10)
+        encoders = subprocess.check_output([_TEST_FFMPEG, "-hide_banner", "-encoders"],
+                                           text=True, errors="replace", timeout=10)
+        if "-fps_mode" in help_text and "libx264" in encoders:
+            return _TEST_FFMPEG
+    raise unittest.SkipTest("fixture generation requires FFmpeg with -fps_mode and libx264")
 
 
 class ExtractFramesBatchTests(unittest.TestCase):
@@ -44,6 +62,41 @@ class ExtractFramesBatchTests(unittest.TestCase):
         # One ffmpeg invocation per timestamp when batch is off.
         self.assertEqual(len(calls), 2)
 
+
+class AccurateSeekFrameTests(unittest.TestCase):
+    def test_zero_origin_cfr_and_vfr_match_individual_seeks(self):
+        ffmpeg = accurate_seek_test_ffmpeg()
+        with tempfile.TemporaryDirectory() as name, mock.patch.dict(os.environ, {
+                "JY_GPU_DISABLE": "1", "JY_FRAME_BATCH": "1", "JY_GPU_SINGLE_FRAME": "1"}):
+            root = Path(name)
+            for mode in ("cfr", "vfr"):
+                with self.subTest(mode=mode):
+                    media = root / f"{mode}.mp4"
+                    filters = [] if mode == "cfr" else ["-vf", "select='not(mod(n,3))'", "-fps_mode", "vfr"]
+                    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=25:d=2",
+                        *filters, "-c:v", "libx264", "-g", "30", "-video_track_timescale", "600", str(media)],
+                        capture_output=True, check=True, timeout=30)
+                    points = [0., .039, .04, .041, .12, .121, .381, .927, 1.79, 2.5]
+                    batch = [(s, root / f"{mode}-batch-{i}.jpg") for i, s in enumerate(points)]
+                    actual = frames.extract_accurate_seek_frames(media, batch, ffmpeg=ffmpeg)
+                    for i, (ts, output) in enumerate(batch):
+                        reference = root / f"{mode}-individual-{i}.jpg"
+                        expected = frames.extract_frame(media, ts, reference, ffmpeg=ffmpeg)
+                        self.assertEqual(output in actual, expected, ts)
+                        if expected:
+                            self.assertEqual(output.read_bytes(), reference.read_bytes(), ts)
+
+    def test_unrecognized_clock_leaves_all_individual_seeks_pending(self):
+        with tempfile.TemporaryDirectory() as name, mock.patch.dict(os.environ, {
+                "JY_FRAME_BATCH": "1", "JY_GPU_SINGLE_FRAME": "1"}):
+            root = Path(name)
+            media = root / "unknown.mkv"
+            media.touch()
+            requests = [(0.0, root / "first.jpg"), (1.0, root / "second.jpg")]
+            with mock.patch.object(frames, "_exact_seek_clock", return_value=None), \
+                    mock.patch.object(frames, "run_ffmpeg_decode") as run:
+                self.assertEqual(frames.extract_accurate_seek_frames(media, requests, ffmpeg="ffmpeg"), set())
+            run.assert_not_called()
 
 
 class BatchVsyncRetryTests(unittest.TestCase):
