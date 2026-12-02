@@ -356,6 +356,18 @@ class VisionClientTests(unittest.TestCase):
             self.assertEqual(result.error_code, code)
             self.assertEqual(len(server.calls), 1)
 
+    def test_bad_request_retains_only_safe_provider_code(self):
+        payload = {"error": {"code": "DataInspectionFailed", "message": "private provider detail"}}
+        with LocalHTTP({"status": 400, "payload": payload}) as server:
+            result = self.call(server)
+        self.assertEqual(result.error_code, "INVALID_REQUEST")
+        self.assertEqual(result.metadata.get("provider_error_code"), "DataInspectionFailed")
+        ledger = self.output.with_suffix(".call.json").read_text(encoding="utf-8")
+        self.assertNotIn("private provider detail", ledger)
+        unsafe = client._parse_response(
+            b'{"error":{"code":"api_key_secret","message":"private"}}', 400, {}, None)
+        self.assertNotIn("provider_error_code", unsafe.metadata)
+
     def test_format_and_schema_repair_share_two_attempt_budget(self):
         with LocalHTTP({"payload": answer("invalid JSON")},
                        {"payload": answer('{"wrong": 1}')}, {"payload": answer()}) as server:

@@ -135,6 +135,29 @@ class ScheduledPipelineTests(unittest.TestCase):
         result = scheduled.run_once(self.queue, self.work, dry_run=True)
         self.assertEqual(result['tasks'][0]['reason'], 'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY')
 
+    def test_invalid_material_request_is_not_replayed_by_next_tick(self):
+        from tools import batch_dispatch
+        from orchestrator.runtime_policy import RuntimePolicy
+
+        self.queue_tasks([{'record_id': 'bad', 'material_dir': 'pool'}])
+        actual_dispatch = batch_dispatch.dispatch
+        policy = RuntimePolicy(task_workers=1, prep_workers=1, slot_dir=str(self.root / 'slots'))
+
+        def fail(*args):
+            raise RuntimeError('MATERIAL_PREP_INCOMPLETE: vision request failed [INVALID_REQUEST]')
+
+        def dispatch(tasks, **kwargs):
+            return actual_dispatch(tasks, policy=policy, preparer=fail,
+                runner=lambda *args: self.fail('invalid input must block build'), **kwargs)
+
+        with patch.object(batch_dispatch, '_production_preflight', return_value={'ready': True, 'runtime': {}}), \
+             patch.object(batch_dispatch, 'dispatch', side_effect=dispatch):
+            scheduled.run_once(self.queue, self.work)
+        state = json.loads((self.work / 'pipeline_state.json').read_text())['records']['bad']
+        self.assertFalse(state['retryable'])
+        result = scheduled.run_once(self.queue, self.work, dry_run=True)
+        self.assertEqual(result['tasks'][0]['reason'], 'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY')
+
     def test_single_record_uses_the_same_dispatcher_as_a_batch(self):
         self.queue_tasks([{"record_id": "one"}, {"record_id": "two", "delivery_mode": "preview"}])
         calls = []

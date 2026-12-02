@@ -191,6 +191,13 @@ def _parse_response(raw: bytes, status: int, headers: dict[str, str],
         if not request_id and isinstance(payload.get("id"), str):
             result.request_id = payload["id"][:256]
     error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    # Preserve a bounded machine-readable provider code for diagnosis, but
+    # never persist the provider's free-form message or response body.
+    provider_code = error.get("code") if isinstance(error, dict) else None
+    if (status >= 400 and isinstance(provider_code, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", provider_code)
+            and not re.search(r"token|secret|password|api.?key", provider_code, re.I)):
+        metadata["provider_error_code"] = provider_code
     error_type = " ".join(str(error.get(key, "")) for key in ("code", "type")) if isinstance(error, dict) else ""
     compact_error = re.sub(r"[^a-z0-9]", "", error_type.lower())
     balance_error = any(code in compact_error for code in (

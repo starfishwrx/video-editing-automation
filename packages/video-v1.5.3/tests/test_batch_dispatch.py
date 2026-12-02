@@ -366,10 +366,27 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertEqual({row["record_id"] for row in blocked}, {"a", "b"})
         self.assertTrue(all(row["error"] == "MATERIAL_PREP_INCOMPLETE: NETWORK_ERROR"
                             and row["formal_deliveries"] == 0 for row in blocked))
+        self.assertTrue(all(row["retryable"] is True for row in blocked))
         self.assertEqual(sorted(prepared), ["broken", "healthy"])
         self.assertEqual(ran, ["good"])
         saved = json.loads(next((self.root / "dispatch_runs").glob("*.json")).read_text(encoding="utf-8"))
         self.assertEqual({r["record_id"] for r in saved["results"] if r.get("status") == "BLOCKED"}, {"a", "b"})
+
+    def test_material_failure_does_not_retry_invalid_request(self):
+        for code, retryable in (("INVALID_REQUEST", False), ("AUTHENTICATION", False),
+                                ("BALANCE", False), ("HTTP_RATE_LIMIT", True),
+                                ("UNKNOWN_FAILURE", False)):
+            with self.subTest(code=code):
+                def fail(*args):
+                    raise RuntimeError(f"MATERIAL_PREP_INCOMPLETE: vision request failed [{code}]")
+                rows = dispatch.dispatch([{"record_id": "blocked", "material_dir": "pool"}],
+                    work=self.root, policy=self.policy, preparer=fail,
+                    runner=lambda *args: self.fail("material failure must block build"))
+                self.assertEqual([row["status"] for row in rows], ["ERROR", "BLOCKED"])
+                self.assertTrue(all(row["retryable"] is retryable for row in rows))
+
+        self.assertFalse(dispatch._material_error_retryable(
+            "MATERIAL_PREP_INCOMPLETE: NETWORK_ERROR and [INVALID_REQUEST]"))
 
     def test_ok_or_preview_flags_without_certified_delivery_never_count(self):
         for status in ("OK", "PREVIEW_READY", "ERROR"):

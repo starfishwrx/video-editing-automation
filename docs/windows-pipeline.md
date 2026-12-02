@@ -49,6 +49,8 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 同一机器已有另一轮运行时，新一轮返回可重试的 `DISPATCH_SUPERVISOR_BUSY_RETRY`，不异步借用对方的配置。当前轮结束后从原入口重试，定时运行也会在下一轮重新选择任务。旧版遗留的异步提交文件会保留并报 `LEGACY_SUBMISSION_REQUIRES_RECOVERY`：需先核对原任务的运行、草稿和阶段收据，再决定恢复或跳过，不能自动重放。
 
+素材分析中的无效请求、鉴权或余额错误保持不可自动重试；只有明确的限流、网络或超时等暂态错误才可恢复，并继续遵守原调用账本。服务商提供格式安全的错误代码时，调用记录会保留该代码供定位，不保存自由文本错误或响应正文。
+
 ## 默认建稿与音乐（1.6.0）
 
 正常入口沿用现有素材分析、选镜、配音、对齐和独立 QC，`engine.write_draft`
