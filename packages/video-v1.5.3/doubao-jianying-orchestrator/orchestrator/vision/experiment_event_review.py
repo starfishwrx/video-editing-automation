@@ -182,9 +182,10 @@ def pour_prefix_relook_ids(row, member):
     if (any(type(t) is not int for t in pts[left:right + 1])
             or any(a >= b for a, b in zip(pts[left:right], pts[left + 1:right + 1]))):
         return None
-    # Include 1.5 seconds after the rejected start to see the transition, and
-    # refuse rather than undersample a long prefix or a sparse source clock.
-    stop = min(right, bisect_left(pts, pts[start] + 1_500_000, lo=start, hi=right + 1))
+    # Cover the previously reported pour through 0.5 seconds after its end,
+    # not just its doubtful start. Refuse an overlong or sparse source clock.
+    reported_end = numbers[3]
+    stop = min(right, bisect_left(pts, pts[reported_end] + 500_000, lo=reported_end, hi=right + 1))
     if pts[stop] - pts[left] > 8_000_000:
         return None
     dense = [left]

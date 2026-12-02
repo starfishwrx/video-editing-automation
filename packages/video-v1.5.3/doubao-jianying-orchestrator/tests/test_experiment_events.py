@@ -110,7 +110,7 @@ class ExperimentEventsTests(unittest.TestCase):
         row['events'][0]['first_frame']=5
         row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,'observed':'claimed dry'})
         ids=reviewer.pour_prefix_relook_ids(row,self.pair['members'][0])
-        self.assertIn(0,ids); self.assertIn(5,ids); self.assertIn(40,ids)
+        self.assertIn(0,ids); self.assertIn(5,ids); self.assertIn(36,ids); self.assertIn(40,ids)
         noncontiguous=deepcopy(row); noncontiguous['events'][0]['last_frame']=3
         self.assertIsNone(reviewer.pour_prefix_relook_ids(noncontiguous,self.pair['members'][0]))
 
