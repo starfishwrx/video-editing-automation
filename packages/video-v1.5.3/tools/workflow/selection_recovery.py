@@ -61,6 +61,10 @@ def classification_repair_requested(report_dir: Path) -> bool:
                 or plan.get("reviews") or plan.get("sentences")
                 or analysis.get("ok") is not True or analysis.get("pending_items")):
             return False
+        failures = done.get("failures")
+        if (not isinstance(failures, list) or len(failures) != 1 or not isinstance(failures[0], dict)
+                or failures[0].get("stage_retry_exhausted") is not False):
+            return False
         issue = [{"type": "AI_EDITOR_UNCERTIFIED", "message": "AI_EDITOR_POINTS_INVALID"}]
         if result.get("pending_items") != issue or plan.get("issues") != issue:
             return False

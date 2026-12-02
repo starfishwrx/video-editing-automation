@@ -494,7 +494,8 @@ class ClassificationRepairTests(unittest.TestCase):
             'selection_resume': self.report / 'selection_resume.json', 'analysis': self.report / 'shot_candidates.json',
         }
         self.write(self.files['done'], {'record_id':'record-1','run_id':'worker-1','terminal_state':'BLOCKED',
-                   'status':'ERROR','retryable':False,'failure_class':'semantic','failure_code':'VISUAL_MATCH_BLOCKED'})
+                   'status':'ERROR','retryable':False,'failure_class':'semantic','failure_code':'VISUAL_MATCH_BLOCKED',
+                   'failures':[{'stage_retry_exhausted':False}]})
         self.write(self.files['result'], {'status':'SHOT_MATCH_BLOCKED','retryable':False,
                    'run_id':'selection-1','pending_items':self.issue})
         self.write(self.files['plan'], {'phase':'selection_inventory','ok':False,'reviews':{},
@@ -538,7 +539,11 @@ class ClassificationRepairTests(unittest.TestCase):
         prior = {'input_key':scheduled._input_key(task),'build_attempts':1}
         with patch('tools.first_pass.revision_work_root',return_value=self.work):
             self.assertEqual(scheduled._plan(task,self.work,prior),('build','OPERATOR_CLASSIFICATION_REPAIR'))
+            prior['build_attempts']=0
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY'))
             prior['build_attempts']=2
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY'))
+            prior['retryable']=True
             self.assertEqual(scheduled._plan(task,self.work,prior),(None,'BUILD_RETRY_LIMIT'))
 
     def test_unapproved_changed_or_incomplete_evidence_is_blocked(self):
@@ -556,6 +561,13 @@ class ClassificationRepairTests(unittest.TestCase):
         self.assertFalse(selection_recovery.classification_repair_requested(self.report))
         self.write(self.report/'selection_recovery_state.json', {'attempts':0})
         self.fixed.write_text('different fix',encoding='utf-8')
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_exhausted_stage_in_the_original_receipt_is_blocked(self):
+        done=json.loads(self.files['done'].read_text(encoding='utf-8'))
+        done['failures'][0]['stage_retry_exhausted']=True
+        self.write(self.files['done'],done)
+        self.refresh_request()
         self.assertFalse(selection_recovery.classification_repair_requested(self.report))
 
     def test_other_semantic_failures_cannot_use_the_classification_repair(self):

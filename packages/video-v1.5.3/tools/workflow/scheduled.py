@@ -164,7 +164,8 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
         if not retryable:
             from tools.workflow import selection_recovery
             name = str(task.get("title") or rid).strip()
-            if int(task.get("count") or 1) == 1 and _safe_name(name):
+            # A missing scheduling ledger cannot be treated as a fresh retry.
+            if attempts == 1 and int(task.get("count") or 1) == 1 and _safe_name(name):
                 repair = selection_recovery.classification_repair_requested(directory / "report" / name)
             if not repair:
                 return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
