@@ -4051,6 +4051,10 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
             _replace_focused_row(plan, focus, revised[0])
         else:
             plan["rows"] = response.get("rows")
+        if attempt > 0 and plan.get("scarce_reuse_expansion_pending") and isinstance(plan.get("rows"), list):
+            # Atomically save the new response and clear the second-edit obligation.
+            plan.pop("scarce_reuse_expansion_pending", None)
+            _save(directory / "plan.json", plan)
         if attempt == 0:
             expanded = False
             for row in plan.get("rows") or []:
@@ -4070,8 +4074,12 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
                     excluded_ids=qc_rejected_shots(manifest).get(index, set()))
                 plan["reviews"][key] = reviews
                 plan.setdefault("coverage", {})[key] = coverage
+                # A later sentence can take much longer or hit the deadline.
+                # Retain this completed expansion and the required second edit.
+                plan["scarce_reuse_expansion_pending"] = True
+                _save(directory / "plan.json", plan)
                 expanded = True
-            if expanded:
+            if expanded or plan.get("scarce_reuse_expansion_pending"):
                 continue  # second and final editor call sees the complete audited pool
         try:
             sentence_continuity.clear_conflicting_presentations(manifest, plan)
@@ -4412,7 +4420,7 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                         "presentation_reviews", "presentation_conflict_repairs",
                         "display_extra_round", "camera_continuous_groups", "camera_variety",
                         "duration_migration", "duration_migrations",
-                        "window_repair_attempts", "short_window_relooks", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
+                        "window_repair_attempts", "short_window_relooks", "scarce_reuse_expansion_pending", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
                 if key in previous:
                     plan[key] = copy.deepcopy(previous[key])
             if not duration_resume or identity_only_resume:

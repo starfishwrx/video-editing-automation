@@ -65,6 +65,92 @@ class SelectionRecoveryTests(unittest.TestCase):
         plan["rows"][1]["parts"][0]["source_start_us"] = 6_000_000
         return plan
 
+    def test_completed_scarce_reuse_expansion_survives_next_sentence_interruption(self):
+        plan = self.plan()
+        for row in plan["rows"]:
+            row["scarce_reuse_reason"] = "only one initial candidate"
+        pending = {"checked": 0, "total": 1, "exhausted": False,
+                   "feasible": True, "failed_calls": 0, "uncertain": 0}
+        plan["coverage"] = {"1": dict(pending), "2": dict(pending)}
+        completed = {**pending, "checked": 1, "exhausted": True}
+        reviews = copy.deepcopy(self.reviews["1"])
+        with patch.object(editor, "_call", return_value={"rows": copy.deepcopy(plan["rows"])}), \
+                patch.object(editor, "_review_pool", side_effect=[(reviews, completed), TimeoutError("interrupted")]):
+            with self.assertRaisesRegex(TimeoutError, "interrupted"):
+                editor._edit_plan(self.manifest, self.analysis, plan, self.root)
+
+        saved = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["reviews"]["1"], reviews)
+        self.assertEqual(saved["coverage"]["1"], completed)
+        self.assertEqual(saved["coverage"]["2"], pending)
+        self.assertFalse(saved.get("ok", False))
+        saved["_resume_rows"] = True
+        with patch.object(editor, "_call", side_effect=AssertionError("editor request repeated")), \
+                patch.object(editor, "_review_pool", side_effect=TimeoutError("second sentence")) as review:
+            with self.assertRaisesRegex(TimeoutError, "second sentence"):
+                editor._edit_plan(self.manifest, self.analysis, saved, self.root)
+        self.assertEqual(review.call_count, 1)
+        self.assertEqual(review.call_args.args[1]["index"], 2)
+
+    def test_interrupted_expansion_still_requires_editor_to_see_full_inventory(self):
+        plan = self.plan()
+        for row in plan["rows"]:
+            row["scarce_reuse_reason"] = "only one initial candidate"
+        pending = {"checked": 0, "total": 1, "exhausted": False,
+                   "feasible": True, "failed_calls": 0, "uncertain": 0}
+        complete = {**pending, "checked": 1, "exhausted": True}
+        plan["coverage"] = {"1": dict(pending), "2": dict(pending)}
+        with patch.object(editor, "_call", side_effect=[{"rows": copy.deepcopy(plan["rows"])},
+                                                       RuntimeError("before second edit")]), \
+                patch.object(editor, "_review_pool", side_effect=[
+                    (copy.deepcopy(self.reviews["1"]), complete),
+                    (copy.deepcopy(self.reviews["2"]), complete)]):
+            with self.assertRaisesRegex(RuntimeError, "before second edit"):
+                editor._edit_plan(self.manifest, self.analysis, plan, self.root)
+
+        saved = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        self.assertTrue(saved["scarce_reuse_expansion_pending"])
+        self.assertTrue(saved["coverage"]["1"]["exhausted"])
+        self.assertTrue(saved["coverage"]["2"]["exhausted"])
+        saved["_resume_rows"] = True
+        refreshed_rows = copy.deepcopy(self.rows)
+        with patch.object(editor, "_call", return_value={"rows": refreshed_rows}) as call, \
+                patch.object(editor, "_review_pool", side_effect=AssertionError("expansion repeated")), \
+                patch.object(editor, "_repair_reviewed_rows", side_effect=RuntimeError("after second edit")):
+            with self.assertRaisesRegex(RuntimeError, "after second edit"):
+                editor._edit_plan(self.manifest, self.analysis, saved, self.root)
+        self.assertEqual(call.call_count, 1)
+        persisted = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        self.assertNotIn("scarce_reuse_expansion_pending", persisted)
+        self.assertEqual(persisted["rows"], refreshed_rows)
+        persisted["_resume_rows"] = True
+        with patch.object(editor, "_call", side_effect=AssertionError("second edit repeated")), \
+                patch.object(editor, "_repair_reviewed_rows", side_effect=RuntimeError("resumed after edit")):
+            with self.assertRaisesRegex(RuntimeError, "resumed after edit"):
+                editor._edit_plan(self.manifest, self.analysis, persisted, self.root)
+
+    def test_prepare_restores_pending_second_edit_for_same_inputs(self):
+        plan = self.plan()
+        identity = {"model": "offline", "manifest_sha256": contract.digest(self.manifest),
+                    "timing_sha256": contract.digest(None), "analysis_sha256": editor._analysis_digest(self.analysis),
+                    "presentation_policy_version": contract.presentation.VERSION,
+                    "policy_version": contract.POLICY_VERSION,
+                    "editorial_rules": contract.rules_identity(self.manifest)}
+        plan["identity"] = identity
+        plan["resume_identity"] = {**identity, "editorial_prompt_sha256": contract.digest(contract.policy_prompt(self.manifest))}
+        plan["presentation_policy_version"] = contract.presentation.VERSION
+        plan["scarce_reuse_expansion_pending"] = True
+        folder = self.root / "ai_editor"
+        folder.mkdir()
+        editor._save(folder / "plan.json", plan)
+        with patch.object(editor, "_editor_model", return_value="offline"), \
+                patch.object(editor, "_cached_row_feasible", return_value=True), \
+                patch.object(editor, "_prepare_presentations"), \
+                patch.object(editor, "_edit_with_review_fallback", side_effect=ValueError("stop after restore")) as edit:
+            result = editor.prepare(self.manifest, self.analysis, self.root)
+        self.assertTrue(result["ai_editor_plan"]["scarce_reuse_expansion_pending"])
+        self.assertTrue(edit.call_args.args[2]["scarce_reuse_expansion_pending"])
+
     def test_short_alternative_returns_to_placement_before_reading_rest_of_pool(self):
         sentence = copy.deepcopy(self.sentences[0])
         shots = {f"s{i}":{**self.shots[0], "shot_id":f"s{i}"} for i in range(24)}
