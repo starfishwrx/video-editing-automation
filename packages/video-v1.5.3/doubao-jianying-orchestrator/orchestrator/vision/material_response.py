@@ -1,4 +1,5 @@
 """Validate the two material response shapes and identify the field to repair."""
+import json
 from functools import partial
 
 from .vision_client import ResponseShapeError
@@ -32,8 +33,10 @@ def validate_shots(data, expected):
 def validate_text(data, shot_id):
     if isinstance(data, list) and len(data) == 1:
         data = data[0]
-    if not isinstance(data, dict) or data.get("shot_id") != shot_id:
-        raise ResponseShapeError("请照抄原输入的 shot_id，并返回 readable_claims 和 pointed_text 两个字符串数组。")
+    if not isinstance(data, dict):
+        raise ResponseShapeError("请返回包含 shot_id、readable_claims 和 pointed_text 的 JSON 对象。")
+    if data.get("shot_id") != shot_id:
+        raise ResponseShapeError(f"shot_id 缺失或不匹配，必须逐字返回 {json.dumps(shot_id, ensure_ascii=False)}。")
     for field in ("readable_claims", "pointed_text"):
         values = data.get(field)
         if not isinstance(values, list) or not all(isinstance(value, str) for value in values):

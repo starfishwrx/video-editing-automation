@@ -1311,11 +1311,12 @@ def _vision_prompt(items: list[dict[str, Any]], batch_index: int, batch_count: i
 def _text_prompt(shot_id: str, items: list[dict[str, Any]]) -> str:
     frames = "、".join(f"#{index} 是素材 {item['timestamp']:.2f}s 的画面"
                       for index, item in enumerate(items, 1))
+    empty_example = json.dumps({"shot_id": shot_id, "readable_claims": [], "pointed_text": []}, ensure_ascii=False)
     return f"""你只做一件事：逐字抄录图中产品包装上清晰可读的文字。图里是同一个镜头 shot_id={shot_id} 的高清画面（{frames}）。
 - 抄录品名、卖点短语、规格数字、图标旁边的文字，每条一个短语，保持原文用字，不翻译、不改写。
 - 只写确实看清的字；看不清、被遮挡或反光的部分不要猜，也不要用字形相近的词替代。
 - 指尖附近那一块文案写进 pointed_text，可以是这块里的几条短语。包装其他位置的文字只放 readable_claims；没有指到一块可读文案就让 pointed_text 为空数组。
-如果没有包装或完全读不到，两个字段都返回空数组 []。shot_id 必须原样照抄。不得返回 null、字符串或嵌套对象。不要裁剪、放大或使用任何工具，严格只输出 JSON 对象：{{"shot_id": "{shot_id}", "readable_claims": ["..."], "pointed_text": ["..."]}}
+如果没有包装或完全读不到，严格返回完整对象 {empty_example}。如果有清晰可读的文字，按实际画面填写对应数组。shot_id 必须原样照抄；所有字段都不可省略，不能只返回 {{}}、[]、null、字符串或嵌套对象。不要裁剪、放大或使用任何工具，严格只输出一个 JSON 对象。
 """
 
 

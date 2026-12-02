@@ -380,6 +380,19 @@ class VisionClientTests(unittest.TestCase):
         self.assertEqual(len(server.calls[1]["messages"]), 2)
         self.assertFalse(self.output.exists())
 
+    def test_missing_text_identity_gets_specific_correction_before_retry(self):
+        from orchestrator.vision import material_response
+        expected = 'source_026_shot_001'
+        missing = json.dumps({'readable_claims': [], 'pointed_text': []})
+        complete = json.dumps({'shot_id': expected, 'readable_claims': [], 'pointed_text': []})
+        validator = material_response.object_validator(material_response.validate_text, shot_id=expected)
+        with LocalHTTP({'payload': answer(missing)}, {'payload': answer(complete)}) as server:
+            result = self.call(server, validator=validator)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.attempts, 2)
+        self.assertIn(expected, server.calls[1]['messages'][1]['content'])
+        self.assertEqual(json.loads(result.text)['shot_id'], expected)
+
     def test_truncated_outer_json_cannot_be_replaced_by_complete_inner_subtree(self):
         broken = '{"shots":[{"id":1}]'
         with LocalHTTP({"payload": answer(broken)}, {"payload": answer(broken)}) as server:
