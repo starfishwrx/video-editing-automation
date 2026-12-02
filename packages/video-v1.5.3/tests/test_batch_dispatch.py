@@ -388,6 +388,17 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertFalse(dispatch._material_error_retryable(
             "MATERIAL_PREP_INCOMPLETE: NETWORK_ERROR and [INVALID_REQUEST]"))
 
+    def test_material_retry_ignores_paths_and_incomplete_problem_summaries(self):
+        def failure(path, problems, count):
+            return 'MATERIAL_PREP_INCOMPLETE: ' + json.dumps({
+                'analysis_file': path, 'problem_count': count, 'problems': problems})
+
+        unknown = [{'type': 'VISION_CALL_FAILED', 'message': 'vision request failed [UNKNOWN_FAILURE]'}]
+        transient = [{'type': 'VISION_CALL_FAILED', 'message': 'vision request failed [NETWORK_ERROR]'}]
+        self.assertFalse(dispatch._material_error_retryable(failure('C:/timeout/analysis.json', unknown, 1)))
+        self.assertFalse(dispatch._material_error_retryable(failure('C:/data/analysis.json', transient, 2)))
+        self.assertTrue(dispatch._material_error_retryable(failure('C:/data/analysis.json', transient, 1)))
+
     def test_ok_or_preview_flags_without_certified_delivery_never_count(self):
         for status in ("OK", "PREVIEW_READY", "ERROR"):
             self.assertEqual(dispatch.formal_delivery_count({"status": status, "drafts": ["x"]}), 0)

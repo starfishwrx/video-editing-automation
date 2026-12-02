@@ -48,7 +48,29 @@ def _read(path: Path) -> dict:
 
 def _material_error_retryable(error: object) -> bool:
     """Only retry a material failure when its cause is explicitly transient."""
-    text = str(error or "").upper()
+    text = str(error or "")
+    prefix = "MATERIAL_PREP_INCOMPLETE:"
+    if text.startswith(prefix):
+        detail = text[len(prefix):].strip()
+        if detail.startswith("{"):
+            try:
+                payload = json.loads(detail)
+                problems = payload.get("problems")
+                if (not isinstance(problems, list) or not problems
+                        or type(payload.get("problem_count")) is not int
+                        or payload["problem_count"] != len(problems)
+                        or not all(isinstance(row, dict) for row in problems)):
+                    return False
+                # Paths and shot IDs are context, not a diagnosis. In
+                # particular, a directory named "timeout" must not imply
+                # a retryable network timeout.
+                text = " ".join(str(row.get("type") or "") + " " + str(row.get("message") or "")
+                                for row in problems)
+            except (ValueError, TypeError, AttributeError):
+                return False
+        else:
+            text = detail
+    text = text.upper()
     terminal = ("INVALID_REQUEST", "AUTHENTICATION", "BALANCE", "REFUSAL",
                 "HTTP_ERROR", "LEDGER_INVALID", "CACHED_OUTPUT_INVALID",
                 "RETRY_BUDGET_EXHAUSTED", "MATERIAL_PREP_NO_SOURCES",
