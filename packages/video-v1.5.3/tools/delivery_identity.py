@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 
-def tree_identity(root: Path) -> dict:
+def tree_identity(root: Path, *, validate_file: Callable[[Path, str], None] | None = None) -> dict:
     root = Path(root)
     if root.is_symlink() or not root.is_dir():
         raise ValueError('DELIVERY_ROOT_INVALID')
@@ -23,8 +24,11 @@ def tree_identity(root: Path) -> dict:
         with path.open('rb') as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                 digest.update(chunk)
+        sha = digest.hexdigest()
+        if validate_file is not None:
+            validate_file(path, sha)
         rows.append({'path': relative, 'size': path.stat().st_size,
-                     'sha256': digest.hexdigest()})
+                     'sha256': sha})
     if not rows:
         raise ValueError('DELIVERY_TREE_EMPTY')
     payload = json.dumps(rows, ensure_ascii=False, sort_keys=True,

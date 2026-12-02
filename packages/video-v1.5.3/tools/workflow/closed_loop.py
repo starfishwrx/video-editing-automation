@@ -18,8 +18,7 @@ import shutil
 import subprocess
 import time
 from typing import Any
-from tools.delivery_identity import tree_identity
-from tools.draft_delivery import archive_shared_copy, verify_existing_shared
+from tools.draft_delivery import archive_shared_copy, verify_existing_shared_tree, verify_shared_tree
 from tools.acceptance import delivery_gate
 from tools.acceptance.task_review import validate_draft_package
 from tools.lark_command import actor as lark_actor
@@ -156,10 +155,8 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
                 for name, row in by_name.items():
                     try:
                         output_hash = production_eval.output_identity([DRAFTS / name])['sha256']
-                        target_identity = tree_identity(pathlib.Path(row['nas_target']))
-                        from tools.draft_delivery import verify_shared
                         target = pathlib.Path(row['nas_target'])
-                        verify_shared(target, target.parent.parent / name)
+                        target_identity, _ = verify_shared_tree(target, target.parent.parent / name)
                         receipt_body = dict(row)
                         receipt_body.pop('receipt_sha256', None)
                         receipt_body.pop('receipt_path', None)
@@ -215,9 +212,7 @@ def archive_parent(task_path: pathlib.Path, done_path: pathlib.Path, policy_path
         check = package_check(source)
         if not check.get("ok"):
             raise RuntimeError("SINGLE_PACKAGE_INVALID:%s:%s" % (source, check.get("issues")))
-        verify_existing_shared(source)
-        # Hash the shipped tree once; it is reused for the receipt and its digest.
-        source_identity = tree_identity(source)
+        source_identity, _ = verify_existing_shared_tree(source)
         receipt = {
             "record_id": task.get("record_id"),
             "parent_folder": parent,
