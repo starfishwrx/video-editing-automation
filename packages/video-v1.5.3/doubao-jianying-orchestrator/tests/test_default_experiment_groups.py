@@ -195,6 +195,28 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CONTINUITY_TISSUE_PRESS_REQUIRED"):
             continuity.validate(group)
 
+    def test_tissue_placement_followed_by_pressure_and_lift_from_pants(self):
+        self.assertTrue(continuity.tissue_event_observed(
+            "A hand places a white tissue over the blue absorbed area and presses down firmly.", "press"))
+        self.assertTrue(continuity.tissue_event_observed(
+            "The hand lifts the tissue away from the pants surface.", "lift"))
+        rejected = {
+            "press": (
+                "A hand places a white tissue over the blue absorbed area.",
+                "A hand places a white tissue over the blue absorbed area and presses down firmly on the other hand.",
+                "A hand places a white tissue over the pants packaging and presses down firmly.",
+            ),
+            "lift": (
+                "The hand lifts away from the pants surface.",
+                "The hand lifts the tissue away from the pants surface packaging.",
+                "The hand appears to lift the tissue away from the pants surface.",
+            ),
+        }
+        for event, descriptions in rejected.items():
+            for text in descriptions:
+                with self.subTest(event=event, text=text):
+                    self.assertFalse(continuity.tissue_event_observed(text, event))
+
     def test_budget_replays_bound_archived_reply_and_skips_useless_retries_if_it_changes(self):
         from orchestrator.vision import material_cache, vision_analyzer
 

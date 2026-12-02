@@ -46,11 +46,16 @@ _HAND_LIFT = re.compile(r"(?:提起|举起|抬起|拿起|移开)(?:了)?(?:手�
 _EN_TISSUE = r"(?:(?:a|the|this|white|folded|paper)\s+)*tissue"
 _EN_PAD = (r"(?:the\s+)?(?:(?:cent(?:er|re)|surface)\s+of\s+(?:the\s+)?)?(?:sanitary\s+)?pad\b"
            r"(?!\s+(?:package|packaging|wrapper|box|label)\b)")
+_EN_PANTS_SURFACE = r"(?:the\s+)?(?:(?:period|sanitary|absorbent)\s+)?pants\s+surface\.?\s*$"
+_EN_TEST_SURFACE = rf"(?:{_EN_PAD}|{_EN_PANTS_SURFACE})"
+_EN_HAND = r"(?:(?:a|the)\s+)?hand\s+"
 _EN_TISSUE_EVENTS = {
-    "press": re.compile(rf"^\s*(?:the\s+)?hand\s+press(?:es|ed)\s+{_EN_TISSUE}(?:\s+firmly)?\s+"
-                        rf"(?:onto|against|on)\s+{_EN_PAD}", re.I),
-    "lift": re.compile(rf"^\s*(?:the\s+)?hand\s+lift(?:s|ed)\s+{_EN_TISSUE}(?:\s+away)?\s+"
-                       rf"(?:from|off)\s+{_EN_PAD}", re.I),
+    "press": re.compile(rf"^\s*{_EN_HAND}(?:press(?:es|ed)\s+{_EN_TISSUE}(?:\s+firmly)?\s+"
+                        rf"(?:onto|against|on)\s+{_EN_TEST_SURFACE}|"
+                        rf"plac(?:es|ed)\s+{_EN_TISSUE}\s+(?:over|on|onto)\s+(?:the\s+)?(?:blue\s+)?"
+                        r"absorbed\s+area\s+and\s+press(?:es|ed)\s+down(?:\s+firmly)?\.?\s*$)", re.I),
+    "lift": re.compile(rf"^\s*{_EN_HAND}lift(?:s|ed)\s+{_EN_TISSUE}(?:\s+away)?\s+"
+                       rf"(?:from|off)\s+{_EN_TEST_SURFACE}", re.I),
 }
 _EN_UNCERTAIN = re.compile(r"\b(?:cannot|(?:can|could|did|does|is|was|were)n['’]t|appears?|seems?|"
                            r"only simulat(?:es|ed)|hypothetical)\b", re.I)
