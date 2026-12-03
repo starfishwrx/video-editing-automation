@@ -12,6 +12,7 @@
 - 4K HEVC 的 NVDEC 需 `-threads 1`，否则会静默回退到 CPU（stderr 有痕迹、rc=0）
 - 若硬件初始化失败但进程成功：沿用这次（已退到 CPU）的结果，不重试；只有进程失败才去掉 `-hwaccel` 重跑
 - GPU 使用/回退会打印一次性说明（去重）
+- 成稿质检的普通帧读取把原 seek 毫秒值转换为同一视频轨时钟的整数刻度，按照原先的向最近刻度取整。实验输出帧用实际解码时间戳证明预选帧及其后一帧夹住所需时间点。超出批量支持或未取得证明时仍逐帧核验。[FFmpeg 裁切时间基源码](https://ffmpeg.org/doxygen/trunk/trim_8c_source.html)
 
 ## 3. 编码（`video_encode`）
 - 首选 GPU：`h264_nvenc`（`-pix_fmt yuv420p -preset p4 -rc vbr -cq 23 -b:v 8M ...`）

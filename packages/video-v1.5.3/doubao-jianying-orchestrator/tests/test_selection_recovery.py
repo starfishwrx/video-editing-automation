@@ -126,6 +126,63 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(plan['review_expansions'][0]['index'], 1)
         self.assertTrue(plan['_resume_rows'])
 
+    def test_prepare_continues_an_interrupted_selling_point_fallback_before_editing(self):
+        from orchestrator.vision import vision_analyzer
+
+        failure = editor.WindowFailure(1, "shot1", "EVIDENCE_SPAN_TOO_LONG")
+        steps = []
+        interrupt = False
+
+        def review(_manifest, sentence, shots, directory, timing, **kwargs):
+            index = sentence["index"]
+            exhaustive = kwargs.get("exhaustive", False)
+            steps.append(("review", index, exhaustive, kwargs.get("stop_at_short_alternative")))
+            if exhaustive and interrupt:
+                raise KeyboardInterrupt
+            feasible = index == 2 or exhaustive
+            coverage = {"checked": 1, "exhausted": False, "feasible": feasible, "uncertain": 0,
+                        "reason": "READY" if feasible else "KNOWN_WINDOWS_INFEASIBLE"}
+            return copy.deepcopy(self.reviews[str(index)]), coverage
+
+        def edit(_manifest, _analysis, plan, directory, timing):
+            steps.append(("edit",))
+            plan["ok"] = False
+            plan["rows"] = copy.deepcopy(self.rows)
+            if not plan["coverage"]["1"]["feasible"]:
+                raise failure
+            plan.update(ok=True, phase="selection_complete")
+
+        def prepare(root):
+            return editor.prepare(self.manifest, self.analysis, root)["ai_editor_plan"]
+
+        with (patch.object(vision_analyzer, "needs_vision", return_value=False),
+              patch.object(editor, "_inventory", return_value=copy.deepcopy(self.sentences)),
+              patch.object(editor, "_review_pool", side_effect=review),
+              patch.object(editor, "_edit_plan", side_effect=edit)):
+            expected = prepare(self.root / "uninterrupted")
+            steps.clear()
+            interrupt = True
+            with self.assertRaises(KeyboardInterrupt):
+                prepare(self.root / "interrupted")
+            saved = json.loads((self.root / "interrupted/ai_editor/plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["pending_selling_point_review"]["index"], 1)
+            self.assertFalse(saved["ok"])
+
+            steps.clear()
+            interrupt = False
+            actual = prepare(self.root / "interrupted")
+            self.assertEqual(steps, [("review", 1, True, True), ("edit",)])
+            for field in ("ok", "phase", "rows", "reviews", "coverage", "review_expansions"):
+                self.assertEqual(actual[field], expected[field], field)
+
+            # A changed checkpoint cannot send normal prepare straight to the fallback.
+            saved["rows"][0]["parts"][0]["source_start_us"] += 1
+            state = self.root / "interrupted/ai_editor/plan.json"
+            state.write_text(json.dumps(saved), encoding="utf-8")
+            steps.clear()
+            prepare(self.root / "interrupted")
+            self.assertNotEqual(steps[:1], [("review", 1, True, True)])
+
     def test_mismatches_keep_searching_until_feasible_match(self):
         sentence = copy.deepcopy(self.sentences[0])
         shots = {f'candidate{i}': {**self.shots[0], 'shot_id': f'candidate{i}'} for i in range(24)}
@@ -240,6 +297,48 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(got, key)
         self.assertEqual(review.call_count, 1)
         self.assertEqual(plan['window_repair_attempts'][key]['status'], 'reviewed')
+
+    def test_interrupted_placement_resumes_same_window_at_budget_limit(self):
+        plan = self.plan()
+        sentence, shot = plan["sentences"][0], self.analysis["shots"][0]
+        window = (2_000_000, 4_000_000)
+        bounds = {"start": window[0], "end": window[1]}
+        plan["window_repair_attempts"] = {
+            key: {"index": 1, "status": "rejected"} for key in ("first", "second")}
+
+        with patch.object(editor, "_review_placement_window", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            editor._review_proposed_window(self.manifest, plan, self.root, sentence, shot, window,
+                                           attempt_metadata={"original_source_start_us": window[0]})
+
+        interrupted = json.loads((self.root / "plan.json").read_text(encoding="utf-8"))
+        attempts = interrupted["window_repair_attempts"]
+        key = next(k for k, attempt in attempts.items() if attempt["status"] == "reviewing")
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[key]["window_us"], bounds)
+
+        damaged = copy.deepcopy(interrupted)
+        damaged["window_repair_attempts"][key]["window_us"]["end"] += 1
+        with patch.object(editor, "_review_placement_window") as review:
+            self.assertIsNone(editor._review_proposed_window(
+                self.manifest, damaged, self.root, sentence, shot, window))
+        review.assert_not_called()
+
+        parent = interrupted["reviews"]["1"][0]
+        reviewed = {**parent, "placement_review": True, "placement_verdict": "suitable",
+                    "review_window_us": bounds,
+                    "evidence_intervals_us": [{"start": 2_100_000, "end": 3_000_000}]}
+        with patch.object(editor, "_review_placement_window", return_value=reviewed) as review:
+            self.assertEqual(editor._review_proposed_window(
+                self.manifest, interrupted, self.root, sentence, shot, window), key)
+        self.assertEqual(review.call_args.args[2]["source_start"], 2.0)
+        self.assertEqual(review.call_args.args[2]["source_end"], 4.0)
+        review.assert_called_once()
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(attempts[key]["status"], "reviewed")
+        self.assertEqual(attempts[key]["original_source_start_us"], window[0])
+        self.assertEqual(interrupted["window_reviews"][key]["evidence_intervals_us"],
+                         reviewed["evidence_intervals_us"])
 
     def test_invalid_inapplicable_taxonomy_is_recorded_without_granting_support(self):
         model = {"sentences": [{**s, "scene_ids": ["absorb_rewet"]} for s in self.sentences], "display_pool_ids": []}
@@ -807,11 +906,15 @@ class SelectionRecoveryTests(unittest.TestCase):
     def test_duration_migration_checks_legacy_and_current_analysis_digests(self):
         old = copy.deepcopy(self.analysis)
         old["shots"][0]["material_duration_us"] = 10_000_000
-        old["vision_analysis"] = {"model": "offline", "cache_wait_s": 0.1, "cache_hits": 2}
+        old["vision_analysis"] = {"model": "offline", "cache_wait_s": 0.1, "cache_hits": 2,
+                                  "cache_path": "old/material_vision.json"}
         new = copy.deepcopy(old)
         new["shots"][0]["material_duration_us"] = 9_999_667
-        new["vision_analysis"]["cache_wait_s"] = 3.2
-        for mode, old_digest in (("legacy", contract.digest(old)), ("current", editor._analysis_digest(old))):
+        new["vision_analysis"].update(cache_wait_s=3.2, cache_path="new/material_vision.json")
+        previous_states = (("raw", contract.digest(old)),
+                           ("cache_path", editor._analysis_digest(old, legacy_cache_path=True)),
+                           ("current", editor._analysis_digest(old)))
+        for mode, old_digest in previous_states:
             with self.subTest(mode=mode):
                 root = self.root / mode
                 folder = root / "ai_editor"

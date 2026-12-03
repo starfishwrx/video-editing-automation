@@ -260,7 +260,7 @@ def validate_plan(manifest, analysis, plan, narration_timing):
     groups = {}
     for row in plan["rows"]:
         key = row.get("continuity_key")
-        if not key:
+        if not key or key in groups:
             continue
         group = continuity.validate(plan.get("continuity_reviews", {})[key])
         context = group["input"]
@@ -270,12 +270,9 @@ def validate_plan(manifest, analysis, plan, narration_timing):
         if continuity.is_experiment(group):
             from . import experiment_groups
             experiment_groups.validate_plan(manifest, analysis, plan, group, narration_timing)
-            # Rebuild the selected rows from the immutable allocation and compare.
-            expected = copy.deepcopy(plan)
-            experiment_groups.install(expected, key, group)
-            for member in context["members"]:
-                current = next(r for r in plan["rows"] if r["index"] == member["index"])
-                target = next(r for r in expected["rows"] if r["index"] == member["index"])
+            # Compare every member, regardless of which row leads to this group.
+            for index, target in experiment_groups.selected_rows(key, group).items():
+                current = next(r for r in plan["rows"] if r["index"] == index)
                 if current != target:
                     raise ValueError("CONTINUITY_INPUT_CHANGED")
             groups[key] = group

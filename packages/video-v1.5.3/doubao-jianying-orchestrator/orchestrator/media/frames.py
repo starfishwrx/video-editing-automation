@@ -5,9 +5,14 @@ execution functions without making the media layer depend on their modules.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from fractions import Fraction
+import json
+import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from typing import Callable, Iterable
@@ -88,6 +93,169 @@ def extract_frame(path: Path, timestamp: float, output: Path, *,
 
 def batch_extract_enabled() -> bool:
     return str(os.environ.get("JY_FRAME_BATCH", "1")).strip() != "0"
+
+
+def _companion_probe(ffmpeg: str) -> Path:
+    ffmpeg_path = Path(shutil.which(ffmpeg) or ffmpeg)
+    return ffmpeg_path.with_name("ffprobe" + ffmpeg_path.suffix)
+
+
+def _exact_seek_clock(source: Path, ffmpeg: str) -> Fraction | None:
+    ffprobe = _companion_probe(ffmpeg)
+    if not ffprobe.is_file():
+        return None
+    result = subprocess.run([str(ffprobe), "-v", "error", "-show_entries",
+        "stream=codec_type,codec_name,time_base,start_time:stream_disposition=attached_pic:format=format_name,start_time",
+        "-of", "json", str(source)], capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=30, check=True)
+    data = json.loads(result.stdout)
+    video = [stream for stream in data["streams"] if stream.get("codec_type") == "video"]
+    container = data["format"]
+    if (len(video) != 1 or video[0].get("codec_name") not in {"h264", "hevc"}
+            or video[0].get("disposition", {}).get("attached_pic") != 0
+            or "mov" not in container["format_name"].split(",")
+            or Fraction(container["start_time"]) != 0 or Fraction(video[0]["start_time"]) != 0):
+        return None
+    base = Fraction(video[0]["time_base"])
+    return base if base > 0 else None
+
+
+def _decode_seek_selection(source, ffmpeg, seek, span, filters, directory, *, limit=None):
+    command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "info", "-xerror", "-y",
+        "-copyts", "-start_at_zero", "-ss", f"{seek:.6f}", "-t", f"{span:.6f}",
+        "-i", str(source), "-map", "0:v:0", "-an", "-vf", filters, "-fps_mode", "passthrough"]
+    if limit is not None:
+        command.extend(["-frames:v", str(limit)])
+    command.extend(["-q:v", "2", str(directory / "%05d.jpg")])
+    return run_ffmpeg_decode(command, capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=60)
+
+
+def extract_accurate_seek_frames(source: Path, requests: list[tuple[float, Path]], *, ffmpeg: str) -> set[Path]:
+    """Share one decode for seeks on a verified zero-origin MOV/MP4 video clock.
+
+    Match the individual input seek's millisecond rounding followed by
+    FFmpeg's nearest rescale into stream ticks. The caller handles misses
+    with its existing individual-seek and end-of-file fallback rules.
+    """
+    from .action_frames import showinfo_timestamps
+    from .gpu_runtime import single_frame_gpu
+
+    if len(requests) < 2 or not batch_extract_enabled() or not single_frame_gpu():
+        return set()
+    try:
+        before = source.stat()
+        clock = _exact_seek_clock(source, ffmpeg)
+        if clock is None or any(not math.isfinite(seconds) for seconds, _ in requests):
+            return set()
+        targets = {}
+        for seconds, output in requests:
+            position = Fraction(f"{max(0., seconds):.3f}") / clock
+            tick = int(position + Fraction(1, 2))
+            targets.setdefault(tick, []).append(output)
+        ticks = sorted(targets)
+        if ticks[-1] >= 2**53:
+            return set()
+        seek = max(Fraction(0), ticks[0] * clock - Fraction(1, 2))
+        span = ticks[-1] * clock - seek + Fraction(9, 10)
+        expression = "+".join(f"(isnan(prev_pts)+lt(prev_pts\\,{tick}))*gte(pts\\,{tick})" for tick in ticks)
+        parent = requests[0][1].parent
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".accurate_seek_", dir=parent) as scratch:
+            directory = Path(scratch)
+            result = _decode_seek_selection(source, ffmpeg, float(seek), float(span),
+                f"select='{expression}',showinfo", directory, limit=len(ticks))
+            pts = showinfo_timestamps(result.stderr or "", time_base=clock)
+            files = sorted(directory.glob("*.jpg"))
+            after = source.stat()
+            if (result.returncode or len(files) != len(pts) or pts != sorted(set(pts))
+                    or any(not p.stat().st_size for p in files)
+                    or _file_version(before) != _file_version(after)):
+                return set()
+            completed = set()
+            for tick, outputs in targets.items():
+                index = bisect_left(pts, tick * clock)
+                if index == len(pts):
+                    continue
+                for output in outputs:
+                    shutil.copyfile(files[index], output)
+                    completed.add(output)
+            return completed
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return set()
+
+
+def _file_version(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def extract_verified_preceding_frames(source: Path, source_start: float,
+                                      requests: list[tuple[float, Path]], *, ffmpeg: str) -> dict[Path, Fraction]:
+    """Encode the predicted preceding images and prove them with decoder PTS.
+
+    Packet times only pick which frames to encode. The decoded sequence must
+    actually straddle each requested instant and confirm the nearest image.
+    The caller keeps its ordinary output-tick recovery for every missing image.
+    """
+    from .action_frames import showinfo_timestamps
+    from .gpu_runtime import single_frame_gpu
+
+    if len(requests) < 2 or not batch_extract_enabled() or not single_frame_gpu():
+        return {}
+    if not math.isfinite(source_start) or any(not math.isfinite(seconds) for seconds, _ in requests):
+        return {}
+    seek = max(0., min(seconds for seconds, _ in requests) - 1.25)
+    end = max(seconds for seconds, _ in requests) + .4
+    if end - seek > 30:
+        return {}
+    try:
+        source_version = _file_version(source.stat())
+        clock = _exact_seek_clock(source, ffmpeg)
+        if clock is None:
+            return {}
+        probe = subprocess.run([str(_companion_probe(ffmpeg)), "-v", "error", "-select_streams", "v:0",
+            "-read_intervals", f"{seek:.6f}%{end:.6f}", "-show_entries", "packet=pts", "-of", "csv=p=0",
+            str(source)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=True, timeout=30)
+        packet_ticks = sorted({int(line) for line in probe.stdout.splitlines() if line.strip()})
+        lower = Fraction(f"{source_start - 1e-7:.9f}")
+        predicted = {}
+        for seconds, output in requests:
+            upper = Fraction(f"{seconds + 1e-7:.9f}")
+            index = bisect_right(packet_ticks, upper / clock) - 1
+            if index >= 0:
+                tick = packet_ticks[index]
+                point = tick * clock
+                # Stay past the individual seek's boundary where rounding can
+                # change which input packets FFmpeg would have read.
+                if 0 <= tick < 2**53 and point >= lower and (seconds <= 1 or point >= seconds - 1 + clock):
+                    predicted.setdefault(tick, []).append((upper, output))
+        if not predicted:
+            return {}
+        parent = requests[0][1].parent
+        parent.mkdir(parents=True, exist_ok=True)
+        expression = "+".join(f"eq(pts\\,{tick})" for tick in sorted(predicted))
+        with tempfile.TemporaryDirectory(prefix=".preceding_", dir=parent) as scratch:
+            directory = Path(scratch)
+            result = _decode_seek_selection(source, ffmpeg, seek, end - seek,
+                f"showinfo=checksum=0,select='{expression}'", directory)
+            pts = showinfo_timestamps(result.stderr or "", time_base=clock)
+            jpeg_times = [point for point in pts if point / clock in predicted]
+            files = sorted(directory.glob("*.jpg"))
+            if (result.returncode or len(jpeg_times) != len(files) or pts != sorted(set(pts))
+                    or not pts or any(not p.stat().st_size for p in files)
+                    or _file_version(source.stat()) != source_version):
+                return {}
+            verified = {}
+            for point, file in zip(jpeg_times, files):
+                for upper, output in predicted[int(point / clock)]:
+                    index = bisect_right(pts, upper)
+                    if 0 < index < len(pts) and pts[index - 1] == point:
+                        shutil.copyfile(file, output)
+                        verified[output] = point
+            return verified
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+        return {}
 
 
 def extract_frames_batch(

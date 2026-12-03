@@ -10,6 +10,8 @@ treated as acceptance.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from functools import partial
 import json
 import math
 import os
@@ -25,6 +27,7 @@ try:
     from ..runtime.json_extract import EmptyResponseError, is_blank, iter_json_values
     from ..media.video_decode import run_ffmpeg_decode
     from ..media.action_frames import showinfo_timestamps
+    from ..media.frames import extract_accurate_seek_frames, extract_verified_preceding_frames
     from ..runtime.file_safety import atomic_write_text
     from ..runtime.runtime_policy import load_policy, media_slot
     from ..visual_qc_contract import MATCH_LEVELS, REPORT_VERSION, RESPONSE_VERSION, draft_metadata_fingerprint, normalize_match_level, response_errors, _source_identity, carton_landing_required, clear_carton_landing, member_stage_observed, member_repair, presentation_selection_errors
@@ -34,6 +37,7 @@ except ImportError:
     from orchestrator.runtime.json_extract import EmptyResponseError, is_blank, iter_json_values
     from orchestrator.media.video_decode import run_ffmpeg_decode
     from orchestrator.media.action_frames import showinfo_timestamps
+    from orchestrator.media.frames import extract_accurate_seek_frames, extract_verified_preceding_frames
     from orchestrator.runtime.file_safety import atomic_write_text
     from orchestrator.runtime.runtime_policy import load_policy, media_slot
     from orchestrator.visual_qc_contract import (MATCH_LEVELS, REPORT_VERSION, RESPONSE_VERSION,
@@ -382,8 +386,7 @@ def _call_qc_model(vision_analyzer: Any, sheet: pathlib.Path, prompt: str,
     )
 
 
-def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
-    """Sample the source at the last timeline frame within this physical cut."""
+def _output_frame_times(cut, fps, output_tick):
     start, duration = cut["target_start"], cut["target_duration"]
     if not math.isfinite(fps) or fps <= 0 or duration <= 0:
         return None
@@ -395,6 +398,16 @@ def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
         return None
     source_start = cut["source_start"]
     instant = source_start + max(0., last_tick - start) * cut["source_duration"] / duration
+    return last_tick, instant
+
+
+def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
+    """Sample the source at the last timeline frame within this physical cut."""
+    clock = _output_frame_times(cut, fps, output_tick)
+    if clock is None:
+        return None
+    last_tick, instant = clock
+    source_start = cut["source_start"]
     # Keep input presentation timestamps relative to media start, including
     # after seeking. showinfo reports the PTS of the exact JPEG we retain.
     seek = max(0., instant - 1.)
@@ -418,6 +431,24 @@ def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
         return None
     return {"path": str(path), "timestamp": pts, "mapped_source_time": instant,
             "target_time": last_tick}
+
+
+def _terminal_frame_batch(ffmpeg, cut, fps, requests):
+    windows = {}
+    for suffix, path in requests:
+        tick = int(suffix.rsplit("_output", 1)[1])
+        times = _output_frame_times(cut, fps, tick)
+        if times is not None:
+            windows[path] = (suffix, tick, *times)
+    decoded = extract_verified_preceding_frames(pathlib.Path(cut["source"]), cut["source_start"],
+        [(window[-1], path) for path, window in windows.items()], ffmpeg=ffmpeg)
+    results = {}
+    for path, point in decoded.items():
+        suffix, tick, target, instant = windows[path]
+        results[path] = {"path": str(path), "timestamp": float(point), "suffix": suffix,
+                         "requested_output_tick": tick, "output_tick": tick, "target_time": target,
+                         "mapped_source_time": instant}
+    return results
 
 
 def _locate_output_sample(ffmpeg, row, fps, frame_dir, suffix):
@@ -757,23 +788,51 @@ def _prepare_media(fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
 
-def _resume_frame(ffmpeg: str, source: pathlib.Path, seconds: float, frame: pathlib.Path):
+def _frame_source_binding(source: pathlib.Path) -> dict:
     stat = source.stat()
-    binding = {"source": str(source.resolve()), "size": stat.st_size,
-               "mtime_ns": stat.st_mtime_ns, "seconds": seconds}
-    state = frame.with_suffix(".frame.json")
+    return {"source": str(source.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _bound_frame_exists(frame: pathlib.Path, binding: dict) -> bool:
     try:
-        if frame.is_file() and frame.stat().st_size and json.loads(state.read_text(encoding="utf-8")) == binding:
-            return True, ""
+        return (frame.is_file() and frame.stat().st_size > 0
+                and json.loads(frame.with_suffix(".frame.json").read_text(encoding="utf-8")) == binding)
     except (OSError, ValueError):
-        pass
+        return False
+
+
+def _resume_frame(ffmpeg: str, source: pathlib.Path, seconds: float, frame: pathlib.Path):
+    source_binding = _frame_source_binding(source)
+    binding = {**source_binding, "seconds": seconds}
+    if _bound_frame_exists(frame, binding):
+        return True, ""
     ok, error = _extract(ffmpeg, source, seconds, frame)
     if ok and frame.is_file() and frame.stat().st_size:
-        current = source.stat()
-        if (current.st_size, current.st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
+        if _frame_source_binding(source) != source_binding:
             return False, "QC_SOURCE_CHANGED_DURING_FRAME_PREPARATION"
-        atomic_write_text(state, json.dumps(binding))
+        atomic_write_text(frame.with_suffix(".frame.json"), json.dumps(binding))
     return ok, error
+
+
+def _resume_frame_batch(ffmpeg: str, source: pathlib.Path,
+                        requests: list[tuple[float, pathlib.Path]]) -> set[pathlib.Path]:
+    source_binding = _frame_source_binding(source)
+    ready, pending = set(), []
+    for seconds, frame in requests:
+        if _bound_frame_exists(frame, {**source_binding, "seconds": seconds}):
+            ready.add(frame)
+        else:
+            pending.append((seconds, frame))
+    if len(pending) < 2:
+        return ready
+    decoded = _prepare_media(extract_accurate_seek_frames, source, pending, ffmpeg=ffmpeg)
+    if _frame_source_binding(source) != source_binding:
+        return set()
+    for seconds, frame in pending:
+        if frame in decoded:
+            atomic_write_text(frame.with_suffix(".frame.json"),
+                              json.dumps({**source_binding, "seconds": seconds}))
+    return ready | decoded
 
 
 def _resume_sample_frame(ffmpeg: str, source: pathlib.Path, seconds: float, frame: pathlib.Path,
@@ -796,6 +855,22 @@ def _resume_sample_frame(ffmpeg: str, source: pathlib.Path, seconds: float, fram
             return True, "", candidate
         error = retry_error or error
     return False, error, seconds
+
+
+def _completed_review_batches(vision, requests, workers):
+    """Overlap independent model requests, then release each complete QC batch."""
+    counts = Counter(batch for batch, _, _ in requests)
+    pending = {}
+
+    def run(request):
+        batch, role, call = request
+        return batch, role, call()
+
+    for batch, role, answer in vision._iter_indexed(requests, run, workers):
+        answers = pending.setdefault(batch, {})
+        answers[role] = answer
+        if len(answers) == counts[batch]:
+            yield batch, pending.pop(batch)
 
 
 def main() -> int:
@@ -951,11 +1026,16 @@ def main() -> int:
         frame_issues: list[str] = []
         if not ffmpeg:
             frame_issues.append("FFMPEG_MISSING")
+        from orchestrator.vision import vision_analyzer
+
         claim_frames: dict[int, list[dict[str, Any]]] = {}
         expected_frames = 0
-        for claim, rows in claim_rows:
+        def sample_claim(job):
+            position, (claim, rows) = job
+            fps = 30.0
             if ai_mode and claim.get("selection_mode") == "ai_editor":
-                plan = ai_editor_qc.frame_plan(claim, rows, fps=float(info.get("fps") or 30))
+                fps = float(info.get("fps") or 30)
+                plan = ai_editor_qc.frame_plan(claim, rows, fps=fps)
             elif ai_mode:
                 plan = [(row, f"p{n}_{label}", fraction) for n, row in enumerate(rows, 1)
                         for label, fraction in (("start", 0.05), ("mid", 0.5), ("end", 0.95))]
@@ -964,35 +1044,53 @@ def main() -> int:
             else:
                 plan = [(row, f"p{n}", 0.5) for n, row in enumerate(rows, 1)]
                 plan.append((rows[-1], "end", 0.9))
-            expected_frames += len(plan)
-            frames = claim_frames.setdefault(claim["index"], [])
+            expected = len(plan)
+            frames, errors = [], []
             sampled_outputs = set()
             part_order = {r["index"]: n for n, r in enumerate(rows)}
-            for row, suffix, fraction in plan:
-                if not ffmpeg or not _is_file(pathlib.Path(row["source"])):
-                    continue
-                seconds = row["source_start"] + row["source_duration"] * fraction
-                frame = frame_dir / f"segment_{row['index']:03d}_{suffix}.jpg"
+            sources = {row["index"]: pathlib.Path(row["source"]) for row in rows if ffmpeg
+                       and _is_file(pathlib.Path(row["source"]))}
+            available = [(row, suffix, row["source_start"] + row["source_duration"] * fraction,
+                          frame_dir / f"segment_{row['index']:03d}_{suffix}.jpg")
+                         for row, suffix, fraction in plan if row["index"] in sources]
+            regular, output_ticks = {}, {}
+            for row, suffix, seconds, frame in available:
+                if "_output" in suffix:
+                    output_ticks.setdefault(row["index"], []).append((suffix, frame))
+                else:
+                    regular.setdefault(row["index"], []).append((seconds, frame))
+            prepared_frames = set()
+            for index, requests in regular.items():
+                prepared_frames.update(_resume_frame_batch(ffmpeg, sources[index], requests))
+            prepared_outputs = {}
+            for row in rows:
+                requests = output_ticks.get(row["index"], [])
+                if len(requests) >= 2:
+                    prepared_outputs.update(_prepare_media(_terminal_frame_batch, ffmpeg, row, fps, requests))
+            for row, suffix, seconds, frame in available:
                 output_evidence = {}
                 if "_output" in suffix:
                     if (row["index"], suffix) in sampled_outputs:
                         # A bounded first-tick recovery already supplied this exact display frame.
-                        expected_frames -= 1
+                        expected -= 1
                         continue
-                    located = _prepare_media(_locate_output_sample, ffmpeg, row, float(info.get("fps") or 30),
-                                             frame_dir, suffix)
+                    located = prepared_outputs.get(frame)
+                    if located is None:
+                        located = _prepare_media(_locate_output_sample, ffmpeg, row, fps, frame_dir, suffix)
                     ok, error = bool(located), "OUTPUT_FRAME_MISSING"
                     if located:
                         suffix, frame, seconds = located["suffix"], pathlib.Path(located["path"]), located["timestamp"]
                         sampled_outputs.add((row["index"], suffix))
                         output_evidence = {key: located[key] for key in (
                             "requested_output_tick", "output_tick", "target_time", "mapped_source_time")}
+                elif frame in prepared_frames:
+                    ok, error = True, ""
                 else:
                     ok, error, seconds = _prepare_media(
-                        _resume_sample_frame, ffmpeg, pathlib.Path(row["source"]), seconds, frame,
+                        _resume_sample_frame, ffmpeg, sources[row["index"]], seconds, frame,
                         source_start=row["source_start"], suffix=suffix)
                 if not ok:
-                    frame_issues.append(f"FRAME_EXTRACT_FAILED:S{row['index']:02d}:{suffix}:{error}")
+                    errors.append(f"FRAME_EXTRACT_FAILED:S{row['index']:02d}:{suffix}:{error}")
                     continue
                 item = {
                     "path": str(frame), "label": f"S{claim['index']:02d} {suffix}",
@@ -1002,21 +1100,24 @@ def main() -> int:
                     "timeline_part": part_order[row["index"]], **output_evidence,
                 }
                 frames.append(item)
-                frame_items.append(item)
+            return position, (claim["index"], frames, errors, expected)
+
+        # Claim rows partition the timeline, so jobs have distinct frame paths.
+        # Sampling within each claim stays ordered for first-tick recovery.
+        sampled = vision_analyzer._call_indexed(list(enumerate(claim_rows)), sample_claim,
+                                                load_policy().prep_workers)
+        for position in range(len(claim_rows)):
+            index, frames, errors, expected = sampled[position]
+            claim_frames.setdefault(index, []).extend(frames)
+            frame_items.extend(frames)
+            frame_issues.extend(errors)
+            expected_frames += expected
         result["issues"].extend(frame_issues)
         result["checks"].append({"name": "fresh_source_frames", "status": "FAIL" if frame_issues else "PASS", "count": len(frame_items)})
         if frame_issues or not claim_rows or len(frame_items) < max(2, expected_frames):
             result["warnings"].append("FRESH_FRAME_EVIDENCE_INCOMPLETE")
             result["uncertified"] = True
         else:
-            try:
-                from orchestrator.vision import vision_analyzer
-            except ModuleNotFoundError:
-                # Direct execution puts .../orchestrator on sys.path, not its
-                # package parent.  Add the skill root so this helper works
-                # both as `python -m` and as a file path from the worker.
-                sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-                from orchestrator.vision import vision_analyzer
             sheet = report_dir / "draft_visual_qc_contact_sheet.jpg"
             if not _prepare_media(vision_analyzer._write_sheet, frame_items, sheet, columns=6, tile_width=260, tile_height=190, ffmpeg=ffmpeg):
                 result["issues"].append("CONTACT_SHEET_FAILED")
@@ -1032,7 +1133,6 @@ def main() -> int:
                 bindings = {}
                 checkpoints = {}
                 request_errors = {}
-                physical_by_batch = {}
                 paper_observations = {}
                 approved_observations = {}
                 def prepare_batch(job):
@@ -1091,32 +1191,14 @@ def main() -> int:
 
                 def call_batch(job):
                     batch_no, (claims, chunk_sheet, prompt, response) = job
-                    if experiment_indices(claims):
-                        physical_by_batch[batch_no] = _inspect_experiment_outcomes(
-                            vision_analyzer, claims, claim_frames, report_dir, batch_no, ffmpeg)
-                    for claim in claims:
-                        if claim.get("approved_visual"):
-                            i = claim["index"]
-                            approved_observations[i] = _inspect_approved_show(
-                                vision_analyzer, claim_frames[i], report_dir, i, claim["approved_visual"], ffmpeg)
-                    if result["category"] == "zhipin":
-                        for claim in claims:
-                            if claim.get("approved_visual"):
-                                continue
-                            kinds = {f["kind"] for _, f in ai_editor_contract.paper_claims.requirements(claim["claim"])}
-                            if kinds:
-                                i = claim["index"]
-                                paper_observations[i] = _inspect_paper_facts(
-                                    vision_analyzer, claim_frames[i], report_dir, i, ffmpeg,
-                                    read_labels=bool(kinds & {"quantity", "composition"}), inspect_water="wet_use" in kinds)
                     cached = _load_batch_checkpoint(checkpoints[batch_no],
                         bindings[batch_no], len(claims), response_version, experiment_indices(claims))
                     if cached is not None:
-                        return batch_no, (True, cached)
+                        return True, cached
                     timeout = _remaining_request_timeout()
                     if timeout <= 0:
                         request_errors[batch_no] = {"error_code": "DEADLINE_EXCEEDED"}
-                        return batch_no, (False, "QC_STAGE_DEADLINE_EXCEEDED")
+                        return False, "QC_STAGE_DEADLINE_EXCEEDED"
                     answer = _call_qc_model(vision_analyzer, chunk_sheet,
                         prompt, response, timeout=timeout, expected_count=len(claims),
                         expected_version=response_version, **({"experiment_indices": experiment_indices(claims)} if experiment_indices(claims) else {}))
@@ -1130,11 +1212,36 @@ def main() -> int:
                                 for key in ("error_code", "http_status", "request_id", "finish_reason", "usage")}
                         except (OSError, ValueError, AttributeError):
                             request_errors[batch_no] = {"error_code": "CALL_FAILED"}
-                    return batch_no, answer
+                    return answer
 
-                workers = vision_analyzer._batch_workers(len(jobs))
+                requests = []
+                for job in jobs:
+                    batch_no, (claims, _, _, _) = job
+                    if experiment_indices(claims):
+                        requests.append((batch_no, ("physical", 0), partial(_inspect_experiment_outcomes,
+                            vision_analyzer, claims, claim_frames, report_dir, batch_no, ffmpeg)))
+                    for claim in claims:
+                        i = claim["index"]
+                        if claim.get("approved_visual"):
+                            requests.append((batch_no, ("approved", i), partial(_inspect_approved_show,
+                                vision_analyzer, claim_frames[i], report_dir, i, claim["approved_visual"], ffmpeg)))
+                        elif result["category"] == "zhipin":
+                            kinds = {f["kind"] for _, f in ai_editor_contract.paper_claims.requirements(claim["claim"])}
+                            if kinds:
+                                requests.append((batch_no, ("paper", i), partial(_inspect_paper_facts,
+                                    vision_analyzer, claim_frames[i], report_dir, i, ffmpeg,
+                                    read_labels=bool(kinds & {"quantity", "composition"}),
+                                    inspect_water="wet_use" in kinds)))
+                    requests.append((batch_no, ("semantic", 0), partial(call_batch, job)))
+                workers = vision_analyzer._batch_workers(len(requests))
                 result["batch_workers"] = workers
-                for batch_no, (ok, text) in vision_analyzer._iter_indexed(jobs, call_batch, workers):
+                for batch_no, answers in _completed_review_batches(vision_analyzer, requests, workers):
+                    ok, text = answers[("semantic", 0)]
+                    for (role, index), observation in answers.items():
+                        if role == "paper":
+                            paper_observations[index] = observation
+                        elif role == "approved":
+                            approved_observations[index] = observation
                     claims = prepared[batch_no][0]
                     if not ok:
                         result["response_contract"]["errors"].append(f"B{batch_no:02d}:CALL_FAILED")
@@ -1181,7 +1288,7 @@ def main() -> int:
                                                ai_editor_qc.experiment_output_frames(claim_frames[index])}
                                 model_rows[index] = raw_row
                         if experiment_indices(claims):
-                            physical = physical_by_batch.get(batch_no)
+                            physical = answers.get(("physical", 0))
                             if physical is None:
                                 result["response_contract"]["errors"].append(f"B{batch_no:02d}:EXPERIMENT_PHYSICAL_CALL_FAILED")
                                 result["uncertified"] = True

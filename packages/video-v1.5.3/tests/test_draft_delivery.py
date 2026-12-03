@@ -81,6 +81,19 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'BYTES_DIFFER'):
             delivery.verify_shared(receiver, self.source)
 
+    def test_tree_readback_checks_live_literal_without_hashing_collected_media_twice(self):
+        receiver = self.base / 'receiver'
+        shutil.copytree(self.source, receiver)
+        expected_tree = tree_identity(receiver)
+        expected_check = delivery.verify_shared(receiver, self.source)
+        with patch.object(n, 'digest', wraps=n.digest) as digest:
+            self.assertEqual(delivery.verify_shared_tree(receiver, self.source),
+                             (expected_tree, expected_check))
+        digest.assert_called_once_with(self.media)
+        self.media.write_bytes(b'changed on the share')
+        with self.assertRaisesRegex(RuntimeError, 'BYTES_DIFFER'):
+            delivery.verify_shared_tree(receiver, self.source)
+
     def test_sidecar_file_path_is_rewritten_with_collected_media(self):
         ship = delivery.ship_module()
         meta = n.read_json(self.source / 'draft_meta_info.json')

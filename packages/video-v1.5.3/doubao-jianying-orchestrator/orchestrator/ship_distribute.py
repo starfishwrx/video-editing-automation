@@ -151,7 +151,7 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
     # NAS directory. A partial installation must fail before copying files.
     try:
         require_ship_dependencies(PIPE_ROOT)
-        from tools.draft_delivery import publish_tree, verify_shared
+        from tools.draft_delivery import publish_tree, verify_shared, verify_shared_tree
     except (ImportError, RuntimeError) as exc:
         log(json.dumps({'status': 'FAIL', 'reason': str(exc)}, ensure_ascii=False))
         return 11
@@ -189,9 +189,8 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
             dist = publish_tree(Path(root), Path(nas_dist), staged_identity, copier=robocopy,
                                 reference_root=Path(nas_root))
             dist_skipped = not dist
-            verify_shared(Path(nas_dist), Path(nas_root))
+            dist_identity, _ = verify_shared_tree(Path(nas_dist), Path(nas_root))
             nas_identity = tree_identity(Path(nas_root))
-            dist_identity = tree_identity(Path(nas_dist))
             if tree_identity(Path(root))['sha256'] != staged_identity['sha256']:
                 raise RuntimeError('STAGING_CHANGED_DURING_DELIVERY')
         except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:

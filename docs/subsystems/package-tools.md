@@ -23,6 +23,7 @@
 - 当前候选的 `ship_one` 与修复入口复用 `tools.draft_delivery.collect_delivery_stage` 收集实际引用；`publish_tree` 在同级隐藏目录读回核验后才重命名发布。两个归档入口通过官方导出/导入将每版素材绑定到最终目录，旧目录移动不影响归档稿。安装完整性用 `tools.delivery_runtime` 同时检查 pipeline 与 skills 执行位置；见当前包 `docs/NAS_DELIVERY_STABILITY.md`。
 - `audit`：读取 `task.json/done.json` 与 `report/draft_visual_qc.json`，按策略校验是否满足正式交付（明确 formal、独立 QC=PASS、四项自动验收、包完整）
 - `archive-parent`：把多版本草稿归档到一个父目录（`版本1/版本2/...`），核验后回写收据
+- 分发后读回与归档检查遍历当前草稿树，每个已纳入目录哈希的素材同时用这次读取的 SHA-256 与实际引用文件比较。各次验收仍独立读回，原生草稿继续走原生资产校验。[真实归档读回对照](../production-throughput.md#正式草稿归档读回)
 - `table-update`：将“草稿目录/成片状态”等回写业务表（飞书 Base），使用 `LARK_BASE_TOKEN`
 - `failure-update`：失败/部分失败回执，写“任务状态=生成失败”与“问题反馈”摘要；不写“草稿文件/成功状态/NAS 路径”
 - 唯一维护实现为 `tools/workflow/closed_loop.py`；根 `closed_loop.py` 与 `tools/closed_loop.py` 是同一实现的兼容入口，使用一致的 QC、Windows 自动验收与分发收据闸门。普通导入共享模块状态；两条路径支持包外工作目录直接执行。

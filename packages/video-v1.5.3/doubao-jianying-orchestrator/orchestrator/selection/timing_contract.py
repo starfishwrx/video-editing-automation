@@ -105,7 +105,8 @@ _MEDIAINFO_LOCK = threading.Lock()
 
 
 def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
-                               ffmpeg: str | None = None) -> dict:
+                               ffmpeg: str | None = None,
+                               on_confirmed: Callable[[dict], None] | None = None) -> dict:
     """素材**总时长**的唯一探测口：返回 ``{"duration_us", "source",
     "confidence"}``（整数 µs + 探测来源 + 置信度）。
 
@@ -141,6 +142,8 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
 
     返回 ``duration_us=0``（source="probe_failed"）表示连保守降级都做不了，
     调用方按既有逻辑报 source_probe_failed —— 这是「仍不能确认时保守失败」。
+
+    ``on_confirmed`` 仅在两个读取器都测得视频轨时长时收到最终边界。
     """
     target = str(path)
 
@@ -176,8 +179,12 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
             if math.isfinite(seconds) and seconds > 0:
                 stream_us = int(seconds * US)
                 if mediainfo_us and mediainfo_us < stream_us:
-                    return result(mediainfo_us, "pymediainfo_video_track", PROBE_CONFIDENCE_HIGH)
-                return result(stream_us, "ffprobe_video_stream", PROBE_CONFIDENCE_HIGH)
+                    bound = result(mediainfo_us, "pymediainfo_video_track", PROBE_CONFIDENCE_HIGH)
+                else:
+                    bound = result(stream_us, "ffprobe_video_stream", PROBE_CONFIDENCE_HIGH)
+                if mediainfo_us and on_confirmed is not None:
+                    on_confirmed(bound)
+                return bound
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
         # 3) A packet PTS may include a nonzero stream start time; without

@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,14 @@ ROLES = {"absorption", "rewet", "followup", "bridge", "breathability", "fluoresc
          "sku_change", "promotion", "other", "uncertain"}
 PAIR_LIMIT = 6
 ADJACENT_EXTRA = 4
+_GROUP_REVIEW_BASIS_REQUIREMENT = (
+    "每个member的basis只能填写 editorial_fit、visible_result、readable_label 或 product_display，\n"
+    "分别对应贴切展示、可见结果、可读标称或一般产品展示；不能使用自造的visual_evidence等值。\n"
+)
+
+
+class ExhaustedExperimentGroup(ValueError):
+    """The same frozen group has no remaining supported pairing attempts."""
 
 
 def groups(sentences, *, require_rewet=False):
@@ -305,9 +314,6 @@ def review_group(manifest, context, directory):
     """Independent joint placement review of the exact proposed sentence cuts."""
     from PIL import Image, ImageDraw
     from . import ai_editor as editor
-    # The allocation and receipt retain the cap. Identical physical cuts,
-    # evidence and sentence targets present the same question to the reviewer.
-    context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
     rows, tiles = [], []
     for member in context["members"]:
         for i, cut in enumerate(member["parts"]):
@@ -325,8 +331,15 @@ def review_group(manifest, context, directory):
     for row, image in zip(rows, images):
         draw.text((8, y + 4), f"sentence {row['sentence_index']} part {row['part_index']}", fill="white")
         sheet.paste(image, (0, y + 30)); y += image.height + 30
-    path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
+    path, prompt = _group_review_request(manifest, context, directory)
     path.parent.mkdir(parents=True, exist_ok=True); sheet.save(path, quality=95)
+    return _normalize_review_basis(editor._call(prompt, path.with_suffix(".json"), path), context)
+
+
+def _group_review_request(manifest, context, directory, *, explicit_basis=True):
+    # A cap that yields identical cuts and evidence does not change the question.
+    context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
+    path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
     prompt = identity.policy_prompt(manifest) + "\n联合复核同次实验在固定逐句切片中的实际画面。\n" + json.dumps(
         context, ensure_ascii=False) + """
 图片按sentence/part顺序排列，每个part使用该源片段的实际时间戳。倒液、吸收、按压和提纸必须来自同一场景的同次实验，跨文件或换机位仍要核对布景、台面和巾体状态连续。换布景或无法确认同场时不能通过。
@@ -344,17 +357,80 @@ def review_group(manifest, context, directory):
 "time_sensitive":false,"scene_ids":[],"parts":[{"observation":"本part实际事实",
 "evidence_intervals_us":[{"start":0,"end":100000}]}]}]}。
 members和parts必须与输入逐个同序；证据区间只填各part实际源窗内的可见阶段。
-不能确认同次实验或关键动作结果、阶段错位时拒绝，不因素材不足放行。
 """
+    if explicit_basis:
+        prompt += _GROUP_REVIEW_BASIS_REQUIREMENT
+    prompt += "不能确认同次实验或关键动作结果、阶段错位时拒绝，不因素材不足放行。\n"
     if context.get("allow_experiment_phase_speedup") is True:
         prompt += ("\n卫品吸水组必须完整呈现倒液、液体吸收和纸巾接触后提起展示结果，三个阶段均可按需加速且无固定倍速上限。"
                    "仍须根据实际切片确认各阶段和结果清楚可辨，不将加速画面作为真实耗时证据。")
-    return editor._call(prompt, path.with_suffix(".json"), path)
+    return path, prompt
 
 
-def install(plan, key, group):
-    continuity.validate(group)
-    plan.setdefault("continuity_reviews", {})[key] = copy.deepcopy(group)
+def _normalize_review_basis(review, context):
+    """Canonicalize observed labels only when they agree with the frozen role."""
+    members = review.get("members")
+    if not isinstance(members, list):
+        return review
+    role_aliases = {"absorption": "experiment_absorption", "rewet": "experiment_rewet"}
+    aliases = {m["index"]: role_aliases.get(m["experiment_role"]) for m in context["members"]}
+    normalized = []
+    for row in members:
+        if isinstance(row, dict):
+            index, basis = row.get("index"), row.get("basis")
+            alias = aliases.get(index) if type(index) is int else None
+            if basis == "visual_evidence" or (alias is not None and basis == alias):
+                row = {**row, "basis": "editorial_fit"}
+        normalized.append(row)
+    return {**review, "members": normalized}
+
+
+def _replay_archived_group(manifest, analysis, members, narration_timing, shot_ids, directory):
+    """Revalidate an archived reply with the current cuts and original request binding."""
+    from ..vision import material_cache
+    from . import ai_editor as editor
+
+    def load(name):
+        return json.loads((directory / name).read_text(encoding="utf-8"))
+
+    try:
+        pair = load("pair.pair.json")
+        motion = load("events-complete_pour.motion.json")
+        try:
+            context = _context(manifest, analysis, members, narration_timing, pair, motion, shot_ids)
+        except ValueError as exc:
+            text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
+            if "DURATION_CONFLICT" not in str(exc) or not experiment_events.allows_absorption_focus(text):
+                return None
+            motion = load("events-absorption_focus.motion.json")
+            context = _context(manifest, analysis, members, narration_timing, pair, motion, shot_ids)
+        sheet, prompt = _group_review_request(manifest, context, directory)
+        _, _, _, request = editor._editor_request_binding(prompt, sheet)
+        local = sheet.with_suffix(".json")
+        review = editor._cached_editor_response(local, request, require_route=True)
+        if review is None:
+            # The earlier prompt omitted the explicit list of basis values. The
+            # archived reply must still match that full request and today's cuts.
+            _, prompt = _group_review_request(manifest, context, directory, explicit_basis=False)
+            _, _, _, request = editor._editor_request_binding(prompt, sheet)
+            review = editor._cached_editor_response(local, request, require_route=True)
+        if review is None:
+            return None
+        normalized = _normalize_review_basis(review, context)
+        if normalized == review:
+            return None
+        saved = material_cache.cache_root(directory) / "editor_calls" / (identity.digest(request) + ".json")
+        ledger = json.loads(saved.with_suffix(".call.json").read_text(encoding="utf-8"))
+        if ledger.get("status") == "success" and saved.read_bytes() == local.read_bytes():
+            return pair, motion, context, normalized
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def selected_rows(key, group):
+    """Derive the per-sentence editor rows from a validated group allocation."""
+    rows = {}
     for member in group["input"]["members"]:
         pad = member["target_us"] - member["audio_duration_us"]
         parts = [{"shot_id": p["shot_id"], "source_start_us": p["start_us"],
@@ -362,9 +438,16 @@ def install(plan, key, group):
                  for n, p in enumerate(member["parts"])]
         if any(p["audio_duration_us"] <= 0 for p in parts):
             raise ValueError("EXPERIMENT_PHASE_DURATION_CONFLICT")
-        row = {"index": member["index"], "continuity_key": key, "parts": parts,
-               "reason": "reviewed same-experiment phase fit"}
-        plan["rows"] = [row if r["index"] == member["index"] else r for r in plan["rows"]]
+        rows[member["index"]] = {"index": member["index"], "continuity_key": key, "parts": parts,
+                                  "reason": "reviewed same-experiment phase fit"}
+    return rows
+
+
+def install(plan, key, group):
+    continuity.validate(group)
+    selected = selected_rows(key, group)
+    plan.setdefault("continuity_reviews", {})[key] = copy.deepcopy(group)
+    plan["rows"] = [selected.get(row["index"], row) for row in plan["rows"]]
 
 
 def validate_plan(manifest, analysis, plan, group, narration_timing):
@@ -471,8 +554,80 @@ def assemble_member(manifest, plan, group, index, original):
     return _clear_superseded_scene(segment)
 
 
-def repair(manifest, analysis, plan, directory, narration_timing):
-    """Keep the single-source strategies; add bounded pairing for uncovered groups."""
+def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
+    """Retrieve and rank live pair hypotheses in the existing search order."""
+    from . import ai_editor as editor
+
+    indices = [s["index"] for s in members]
+    def candidates(role):
+        result = []
+        for sentence in members:
+            if sentence["experiment_role"] != role:
+                continue
+            i = sentence["index"]
+            result += [p.get("shot_id") for p in rows[i].get("parts", [])]
+            result += [r["shot_id"] for r in plan.get("reviews", {}).get(str(i), []) if r.get("verdict") == "matched"]
+            result += sentence.get("candidate_ids", [])[:editor.ROUND_SIZE]
+        return [sid for sid in dict.fromkeys(result) if sid in shots
+                and not any(sid in rejected.get(i, set()) for i in indices)][:editor.ROUND_SIZE]
+    first_ids, second_ids = candidates("absorption"), candidates("rewet")
+    # A one-clause group may have no spoken cue for the other side. Retrieve
+    # verification and pour sources from the task pool, including non-neighbours.
+    def other_side(seed, hints):
+        def score(shot):
+            facts = " ".join(str(shot.get(key, "")) for key in ("description", "action", "result",
+                              "evidence_tags", "action_segments"))
+            return -sum(word in facts for word in hints)
+        pool = [sid for sid in sorted(shots, key=lambda sid: score(shots[sid]))
+                if not any(sid in rejected.get(i, set()) for i in indices)]
+        return list(dict.fromkeys(seed + pool))[:editor.ROUND_SIZE]
+    if not second_ids:
+        second_ids = other_side([], ("纸巾", "按压", "擦拭", "提起", "反渗")) + first_ids[:1]
+    if not first_ids:
+        first_ids = other_side([], ("倾倒", "倒液", "倒水", "吸收", "蓝水")) + second_ids[:1]
+    # Consecutive files in one folder (IMG_218 -> IMG_219) are usually the
+    # pour and its verification. Retrieve them even when the per-sentence
+    # shortlist missed one side; the joint pixel review still decides.
+    def neighbours(ids, forward):
+        found = []
+        for sid in ids:
+            for other, shot in shots.items():
+                if other in ids or other in found or any(other in rejected.get(i, set()) for i in indices):
+                    continue
+                a, b = (shots[sid]["video"], shot["video"]) if forward else (shot["video"], shots[sid]["video"])
+                if experiment_contract.adjacency_hint(a, b)["adjacent"]:
+                    found.append(other)
+        return found[:ADJACENT_EXTRA]
+    first_base, second_base = list(first_ids), list(second_ids)
+    second_ids = second_base + neighbours(first_base, True)
+    first_ids = first_base + neighbours(second_base, False)
+    # A bounded search should cover different hypotheses rather than spend
+    # every review on one pour paired with several verification sources;
+    # adjacent-file pairs are tried first.
+    from ..vision import experiment_evidence
+    preferred = [pair for pair in experiment_evidence.preferred_pairs(_scope(manifest, analysis), shots)
+                 if not any(sid in rejected.get(i, set()) for sid in pair for i in indices)]
+    pending_pairs = list(dict.fromkeys(preferred + [(a, b) for a in first_ids for b in second_ids]))
+    preferred_set = set(preferred)
+    pairs, seen_a, seen_b = [], set(), set()
+    while pending_pairs:
+        chosen = min(pending_pairs, key=lambda p: (
+            p not in preferred_set,
+            not experiment_contract.adjacency_hint(shots[p[0]]["video"], shots[p[1]]["video"])["adjacent"],
+            (p[0] in seen_a) + (p[1] in seen_b),
+            (first_ids.index(p[0]) if p[0] in first_ids else len(first_ids))
+            + (second_ids.index(p[1]) if p[1] in second_ids else len(second_ids))))
+        pending_pairs.remove(chosen); pairs.append(chosen)
+        seen_a.add(chosen[0]); seen_b.add(chosen[1])
+    return pairs
+
+
+def _attempts_exhausted(attempts):
+    return len(attempts) >= PAIR_LIMIT and all(a.get("status") == "rejected" for a in attempts.values())
+
+
+def repair(manifest, analysis, plan, directory, narration_timing, *, archived_only=False):
+    """Restore bound group evidence, then try unresolved live pairs when allowed."""
     from . import ai_editor as editor
     if identity.rules_identity(manifest)["category"] != "weipin":
         return False
@@ -491,99 +646,71 @@ def repair(manifest, analysis, plan, directory, narration_timing):
         if targets and not set(indices) <= targets:
             continue  # A directed single-row refill may not replace accepted neighbours.
         rejected = editor.qc_rejected_shots(manifest)
-        def candidates(role):
-            result = []
-            for sentence in members:
-                if sentence["experiment_role"] != role:
-                    continue
-                i = sentence["index"]
-                result += [p.get("shot_id") for p in rows[i].get("parts", [])]
-                result += [r["shot_id"] for r in plan.get("reviews", {}).get(str(i), []) if r.get("verdict") == "matched"]
-                result += sentence.get("candidate_ids", [])[:editor.ROUND_SIZE]
-            return [sid for sid in dict.fromkeys(result) if sid in shots
-                    and not any(sid in rejected.get(i, set()) for i in indices)][:editor.ROUND_SIZE]
-        first_ids, second_ids = candidates("absorption"), candidates("rewet")
-        # A one-clause group may have no spoken cue for the other side. Retrieve
-        # verification and pour sources from the task pool, including non-neighbours.
-        def other_side(seed, hints):
-            def score(shot):
-                facts = " ".join(str(shot.get(key, "")) for key in ("description", "action", "result",
-                                  "evidence_tags", "action_segments"))
-                return -sum(word in facts for word in hints)
-            pool = [sid for sid in sorted(shots, key=lambda sid: score(shots[sid]))
-                    if not any(sid in rejected.get(i, set()) for i in indices)]
-            return list(dict.fromkeys(seed + pool))[:editor.ROUND_SIZE]
-        if not second_ids:
-            second_ids = other_side([], ("纸巾", "按压", "擦拭", "提起", "反渗")) + first_ids[:1]
-        if not first_ids:
-            first_ids = other_side([], ("倾倒", "倒液", "倒水", "吸收", "蓝水")) + second_ids[:1]
-        # Consecutive files in one folder (IMG_218 -> IMG_219) are usually the
-        # pour and its verification. Retrieve them even when the per-sentence
-        # shortlist missed one side; the joint pixel review still decides.
-        def neighbours(ids, forward):
-            found = []
-            for sid in ids:
-                for other, shot in shots.items():
-                    if other in ids or other in found or any(other in rejected.get(i, set()) for i in indices):
-                        continue
-                    a, b = (shots[sid]["video"], shot["video"]) if forward else (shot["video"], shots[sid]["video"])
-                    if experiment_contract.adjacency_hint(a, b)["adjacent"]:
-                        found.append(other)
-            return found[:ADJACENT_EXTRA]
-        first_base, second_base = list(first_ids), list(second_ids)
-        second_ids = second_base + neighbours(first_base, True)
-        first_ids = first_base + neighbours(second_base, False)
-        # A bounded search should cover different hypotheses rather than spend
-        # every review on one pour paired with several verification sources;
-        # adjacent-file pairs are tried first.
-        from ..vision import experiment_evidence
-        preferred = [pair for pair in experiment_evidence.preferred_pairs(_scope(manifest, analysis), shots)
-                     if not any(sid in rejected.get(i, set()) for sid in pair for i in indices)]
-        pending_pairs = list(dict.fromkeys(preferred + [(a, b) for a in first_ids for b in second_ids]))
-        preferred_set = set(preferred)
-        pairs, seen_a, seen_b = [], set(), set()
-        while pending_pairs:
-            chosen = min(pending_pairs, key=lambda p: (
-                p not in preferred_set,
-                not experiment_contract.adjacency_hint(shots[p[0]]["video"], shots[p[1]]["video"])["adjacent"],
-                (p[0] in seen_a) + (p[1] in seen_b),
-                (first_ids.index(p[0]) if p[0] in first_ids else len(first_ids))
-                + (second_ids.index(p[1]) if p[1] in second_ids else len(second_ids))))
-            pending_pairs.remove(chosen); pairs.append(chosen)
-            seen_a.add(chosen[0]); seen_b.add(chosen[1])
         scope = identity.digest({"indices": indices, "sentences": members,
                                  "rules": identity.rules_identity(manifest),
                                  "sampling_protocol": "dense-pair-v2"})[:24]
-        attempts = plan.setdefault("experiment_attempts", {}).setdefault(scope, {})
-        for first, second in pairs:
+        if archived_only:
+            attempts = plan.get("experiment_attempts", {}).get(scope, {})
+            if not _attempts_exhausted(attempts):
+                continue
+        else:
+            attempts = plan.setdefault("experiment_attempts", {}).setdefault(scope, {})
+
+        def live_pairs():
+            if not archived_only and not _attempts_exhausted(attempts):
+                for first, second in _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
+                    yield first, second, None
+
+        replay = []
+        archived_fit_available = False
+        for recorded_key, attempt in attempts.items():
+            shot_ids = attempt.get("shot_ids") or []
+            if (attempt.get("status") == "rejected" and attempt.get("reason") == "CONTINUITY_BASIS_INVALID"
+                    and len(shot_ids) == 2 and all(sid in shots for sid in shot_ids)
+                    and not any(sid in rejected.get(i, set()) for sid in shot_ids for i in indices)):
+                replay.append((shot_ids[0], shot_ids[1], recorded_key))
+        for first, second, recorded_key in chain(replay, live_pairs()):
             key = identity.digest([first, second, identity.source_identity(shots[first]["video"]),
                 identity.source_identity(shots[second]["video"]),
                 [shots[s][k] for s in (first, second) for k in ("source_start", "source_end")]])[:24]
             previous = attempts.get(key)
-            if previous and previous.get("status") == "rejected":
-                continue
-            if not previous and len(attempts) >= PAIR_LIMIT:
-                break
-            attempts[key] = {"status": "reviewing", "shot_ids": [first, second]}
-            editor._save(directory / "plan.json", plan)
             root = directory / "experiments" / scope / key
+            if recorded_key is not None:
+                if key != recorded_key:
+                    continue
+                archived = _replay_archived_group(manifest, analysis, members, narration_timing, (first, second), root)
+                if archived is None:
+                    continue
+                archived_fit_available = True
+            else:
+                archived = None
+                if previous and previous.get("status") == "rejected":
+                    continue
+                if not previous and len(attempts) >= PAIR_LIMIT:
+                    break
+                attempts[key] = {"status": "reviewing", "shot_ids": [first, second]}
+                editor._save(directory / "plan.json", plan)
             try:
-                pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root)
-                try:
-                    context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
-                except ValueError as exc:
-                    absorption_text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
-                    if ("DURATION_CONFLICT" not in str(exc)
-                            or not experiment_events.allows_absorption_focus(absorption_text)):
-                        raise
-                    pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root,
-                                                focus="absorption_focus")
-                    context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
+                if archived is not None:
+                    pair, motion, context, reviewed = archived
+                else:
+                    pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root)
+                    try:
+                        context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
+                    except ValueError as exc:
+                        absorption_text = "".join(s["text"] for s in members if s["experiment_role"] == "absorption")
+                        if ("DURATION_CONFLICT" not in str(exc)
+                                or not experiment_events.allows_absorption_focus(absorption_text)):
+                            raise
+                        pair, motion = observe_pair(manifest, analysis, shots[first], shots[second], root,
+                                                    focus="absorption_focus")
+                        context = _context(manifest, analysis, members, narration_timing, pair, motion, (first, second))
                 for member in context["members"]:
                     locked = plan.get("_locked_members", {}).get(member["index"])
                     if locked is not None and member["parts"] != locked:
                         raise ValueError("EXPERIMENT_ACCEPTED_NEIGHBOUR_CHANGED")
-                reviewed = review_group(manifest, context, root)
+                if archived is None:
+                    reviewed = review_group(manifest, context, root)
                 group = continuity.validate({"schema": continuity.EXPERIMENT_SCHEMA, "input": context,
                     "review": reviewed, "evidence": {"pair": pair, "motion": motion}})
                 group_key = identity.digest([continuity.EXPERIMENT_SCHEMA, context])[:24]
@@ -600,21 +727,34 @@ def repair(manifest, analysis, plan, directory, narration_timing):
                             raise exc
                 plan.update(trial)
                 plan["experiment_attempts"][scope][key]["status"] = "accepted"
+                if archived is not None:
+                    plan["experiment_attempts"][scope][key]["archived_reply_revalidated"] = True
                 plan.setdefault("continuity_repairs", []).append({"indices": indices, "review_key": group_key,
                     "reason": "paired experiment with observed events and local phase speeds"})
                 editor._save(directory / "plan.json", plan)
                 changed = True
                 break
             except (ValueError, KeyError, TypeError, OSError) as exc:
+                if archived is not None:
+                    continue
                 transient = editor.failure_fields(str(exc)).get("failure_class") == "vision"
                 attempts[key].update(status="retryable" if transient else "rejected", reason=str(exc))
                 editor._save(directory / "plan.json", plan)
                 if transient:
                     raise
+        if archived_only:
+            continue
         if not all(continuity.is_experiment((plan.get("continuity_reviews") or {}).get(
                 r.get("continuity_key"))) for r in plan["rows"] if r["index"] in indices):
             # Independently plausible shots cannot bypass a required same-experiment check.
-            raise ValueError(f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed")
+            reason = f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed"
+            exhausted = _attempts_exhausted(attempts)
+            existing = any(continuity.is_experiment(g)
+                           and [m["index"] for m in g["input"]["members"]] == indices
+                           for g in (plan.get("continuity_reviews") or {}).values())
+            if exhausted and not existing and not archived_fit_available:
+                raise ExhaustedExperimentGroup(reason)
+            raise ValueError(reason)
     return changed
 
 

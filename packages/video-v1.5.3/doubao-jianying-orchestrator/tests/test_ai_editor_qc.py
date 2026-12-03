@@ -4,15 +4,54 @@ import io
 import json
 from pathlib import Path
 import sys
+import threading
 import unittest
 from unittest import mock
 
 import test_ai_editor as fixtures
+from test_frame_batch import accurate_seek_test_ffmpeg
 from orchestrator import ai_editor_contract as contract, ai_editor_qc
 from orchestrator import draft_visual_qc as qc, vision_analyzer, visual_qc_contract
 
 
 class AIEditorQCIntegrationTests(unittest.TestCase):
+    def test_independent_requests_overlap_and_both_reach_the_verdict(self):
+        both_started = threading.Barrier(2)
+
+        def observe(value):
+            both_started.wait(timeout=5)
+            return value
+
+        batches = list(qc._completed_review_batches(vision_analyzer, [
+            (2, ("physical", 0), lambda: observe(None)),
+            (2, ("semantic", 0), lambda: observe((True, "response"))),
+        ], 2))
+        self.assertEqual(batches, [(2, {("physical", 0): None, ("semantic", 0): (True, "response")})])
+
+    def test_batch_output_ticks_keep_original_preceding_frame_and_timestamp(self):
+        import os
+        import subprocess
+
+        ffmpeg = accurate_seek_test_ffmpeg()
+        source = self.root / "output-ticks.mp4"
+        with mock.patch.dict(os.environ, {"JY_FRAME_BATCH": "1", "JY_GPU_DISABLE": "1", "JY_GPU_SINGLE_FRAME": "1"}):
+            subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=30:d=2",
+                "-vf", "select='not(mod(n,3))'", "-fps_mode", "vfr", "-c:v", "libx264", "-g", "14",
+                "-video_track_timescale", "600", str(source)], capture_output=True, check=True, timeout=30)
+            cut = {"source": str(source), "source_start": .1, "source_duration": 1.4,
+                   "target_start": 0., "target_duration": 2.}
+            ticks = [3, 9, 16, 24, 31, 46]
+            requests = [(f"p1_output{tick}", self.root / f"batch-{tick}.jpg") for tick in ticks]
+            decoded = qc._terminal_frame_batch(ffmpeg, cut, 30., requests)
+            self.assertEqual(len(decoded), len(ticks))
+            for tick, (_, path) in zip(ticks, requests):
+                single = self.root / f"single-{tick}.jpg"
+                frame = qc._terminal_frame(ffmpeg, cut, 30., single, output_tick=tick)
+                for key in ("timestamp", "mapped_source_time", "target_time"):
+                    self.assertEqual(decoded[path][key], frame[key])
+                self.assertEqual(decoded[path]["output_tick"], tick)
+                self.assertEqual(path.read_bytes(), single.read_bytes())
+
     def test_pcs_identifies_sheets_of_the_primary_pack_in_selection_and_final_cut(self):
         from orchestrator.policy import paper_claims
 

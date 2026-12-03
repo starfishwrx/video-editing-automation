@@ -16,6 +16,8 @@
 ## 3. 素材时长探针（与写入层同尺）
 `probe_material_duration_us(path)`：返回 `{duration_us, source, confidence}`，优先与写入层一致的视频轨时长（`HIGH`）；仅容器时长时“减一帧”保守降级（`LOW`），LOW 值不得参与“已认证”候选窗口生成。
 
+确认双读取器结果后，素材准备和恢复按批提交时长。读回核对原片路径、内容和探测实现身份，失败重跑可复用已完成的探测。[时长凭据批量写入](../adr/0012-bounded-material-recovery.md#2026-12-03-批量写入已核验时长)
+
 ## 4. 单镜窗口求解
 `solve_window(req: WindowRequest) -> WindowSolution`（约束全部同时满足）：
 1) 源边界：`[source_in + head_guard + in_handle, source_out − tail_guard − out_handle]`

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import shutil
+import threading
 import time
 import logging
 
@@ -140,6 +141,8 @@ def _hash_version(path, version):
     return sha
 
 
+_SCHEMA_VERSION = 1
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
     sha TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY(sha,path));
@@ -156,16 +159,28 @@ CREATE INDEX IF NOT EXISTS usage_run ON usage(run,stage);
 CREATE TABLE IF NOT EXISTS preparations (
     sha TEXT NOT NULL, protocol TEXT NOT NULL, record_path TEXT NOT NULL,
     PRIMARY KEY(sha,protocol));
+CREATE TABLE IF NOT EXISTS duration_probes (
+    source_key TEXT NOT NULL, protocol TEXT NOT NULL,
+    duration_us INTEGER NOT NULL CHECK(duration_us>0), reader TEXT NOT NULL,
+    PRIMARY KEY(source_key,protocol));
 """
 
 
 @functools.lru_cache(maxsize=16)
-def _init(path):
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _schema_version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _init(path, db):
     from ..runtime.file_safety import file_lock
-    with file_lock(path.with_suffix(".schema"), timeout=60), contextlib.closing(sqlite3.connect(path, timeout=60)) as db:
+    with file_lock(path.with_suffix(".schema"), timeout=60):
+        version = _schema_version(db)
+        if version == _SCHEMA_VERSION:
+            return
+        if version != 0:
+            raise sqlite3.DatabaseError(f"unsupported material evidence schema version {version}")
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
+        db.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nPRAGMA user_version = {_SCHEMA_VERSION};\nCOMMIT;")
 
 
 @contextlib.contextmanager
@@ -173,8 +188,10 @@ def connect():
     path = database()
     if path is None:
         raise ValueError("MATERIAL_EVIDENCE_DB_UNCONFIGURED")
-    _init(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(path, timeout=60)) as db, db:
+        if _schema_version(db) != _SCHEMA_VERSION:
+            _init(path, db)
         db.row_factory = sqlite3.Row
         yield db
 
@@ -405,3 +422,52 @@ def preparation(sha, policy, save=None, *, preserve_existing=False):
         row = db.execute("SELECT record_path FROM preparations WHERE sha=? AND protocol=?",
                          (sha,policy)).fetchone()
         return Path(row[0]) if row else None
+
+
+_DURATION_PROBE_BATCH_SIZE = 16
+
+
+@optional()
+def _save_duration_probes(rows):
+    with connect() as db:
+        db.executemany("INSERT OR REPLACE INTO duration_probes VALUES(?,?,?,?)", rows)
+
+
+@contextlib.contextmanager
+def duration_probe_writer(protocol):
+    """Buffer completed source probes until a batch fills or the workers finish."""
+    if not protocol:
+        yield None
+        return
+    pending = []
+    lock = threading.Lock()
+
+    def record(source_key, confirmed):
+        with lock:
+            pending.append((source_key, protocol, confirmed["duration_us"], confirmed["source"]))
+            if len(pending) < _DURATION_PROBE_BATCH_SIZE:
+                return
+            batch = pending[:]
+            pending.clear()
+        _save_duration_probes(batch)
+
+    try:
+        yield record
+    finally:
+        if pending:
+            _save_duration_probes(pending)
+
+
+@optional()
+def duration_probe(source_key, protocol, confirmed=None):
+    """Read or record the lower duration observed by both video readers."""
+    if confirmed is not None:
+        _save_duration_probes([(source_key, protocol, confirmed["duration_us"], confirmed["source"])])
+        return None
+    with connect() as db:
+        row = db.execute("SELECT duration_us, reader FROM duration_probes WHERE source_key=? AND protocol=?",
+                         (source_key, protocol)).fetchone()
+    if row and type(row[0]) is int and row[0] > 0 and row[1] in {
+            "pymediainfo_video_track", "ffprobe_video_stream"}:
+        return {"duration_us": row[0], "source": row[1], "confidence": "HIGH"}
+    return None

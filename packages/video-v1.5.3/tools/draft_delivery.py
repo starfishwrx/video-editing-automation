@@ -37,9 +37,17 @@ def verify_shared(root: Path, reference_root: Path) -> dict:
         from tools.native_delivery import verify_shared as verify_native
         return verify_native(root, reference_root)
     root, reference_root = Path(root).resolve(), Path(reference_root).resolve()
+    references, check = _shared_references(root, reference_root)
+    for collected, literal in references:
+        _verify_literal(literal, transport.digest(collected))
+    return check
+
+
+def _shared_references(root: Path, reference_root: Path) -> tuple[list[tuple[Path, Path]], dict]:
     docs, refs = transport.inspect(root)
     if not refs:
         raise RuntimeError("SHARED_MEDIA_REFERENCES_EMPTY")
+    references = []
     for reference in refs:
         literal = Path(reference)
         if not literal.is_absolute() or not same_path(literal.parent, reference_root / "media"):
@@ -47,8 +55,9 @@ def verify_shared(root: Path, reference_root: Path) -> dict:
         if not literal.is_file():
             raise RuntimeError("SHARED_LITERAL_MEDIA_MISSING: " + reference)
         collected = root / "media" / literal.name
-        if not collected.is_file() or transport.digest(collected) != transport.digest(literal):
+        if not collected.is_file():
             raise RuntimeError("SHARED_MEDIA_BYTES_DIFFER: " + reference)
+        references.append((collected, literal))
     info, meta = docs["draft_info.json"], docs["draft_meta_info.json"]
     if (not info.get("id") or meta.get("draft_id") != info["id"]
             or info.get("name") != reference_root.name
@@ -59,9 +68,40 @@ def verify_shared(root: Path, reference_root: Path) -> dict:
                           ("draft_json_file", reference_root / "draft_info.json")):
         if not meta.get(key) or not same_path(meta[key], expected):
             raise RuntimeError("SHARED_REGISTRATION_PATH_MISMATCH: " + key)
-    return {"status": "SHARED_MEDIA_VERIFIED", "literal_references": len(refs),
+    return references, {"status": "SHARED_MEDIA_VERIFIED", "literal_references": len(refs),
             "reference_root": str(reference_root), "desktop_playback_verified": False,
             "visual_verified": False, "requires_same_NAS_access": True}
+
+
+def _verify_literal(literal: Path, sha: str) -> None:
+    if transport.digest(literal) != sha:
+        raise RuntimeError("SHARED_MEDIA_BYTES_DIFFER: " + str(literal))
+
+
+def verify_shared_tree(root: Path, reference_root: Path) -> tuple[dict, dict]:
+    """Hash the current tree and compare each referenced copy with its live literal file."""
+    from tools import native_drafts
+    root = Path(root)
+    if native_drafts.is_native(root):
+        return tree_identity(root), verify_shared(root, reference_root)
+    resolved = root.resolve()
+    references, check = _shared_references(resolved, Path(reference_root).resolve())
+    by_file: dict[Path, list[Path]] = {}
+    for collected, literal in references:
+        by_file.setdefault(collected, []).append(literal)
+
+    def validate_file(path: Path, sha: str) -> None:
+        collected = resolved / path.relative_to(root)
+        for literal in by_file.pop(collected, ()):
+            _verify_literal(literal, sha)
+
+    identity = tree_identity(root, validate_file=validate_file)
+    # Tree bookkeeping may exclude an otherwise valid literal reference.
+    for collected, literals in by_file.items():
+        sha = transport.digest(collected)
+        for literal in literals:
+            _verify_literal(literal, sha)
+    return identity, check
 
 
 def ship_module():
@@ -128,17 +168,25 @@ def publish_tree(source: Path, target: Path, expected: dict, *, copier=None,
     return True
 
 
-def verify_existing_shared(root: Path) -> dict:
-    """Recheck the literal dependency of a previously published draft."""
+def _existing_reference_root(root: Path) -> Path:
     from tools import native_drafts
     if native_drafts.is_native(root):
         payload = native_drafts.documents(root)
-        return verify_shared(root, Path(payload['reference_root']))
+        return Path(payload['reference_root'])
     docs, _ = transport.inspect(Path(root))
     recorded = docs['draft_meta_info.json'].get('draft_fold_path')
     if not isinstance(recorded, str) or not Path(recorded).is_absolute():
         raise RuntimeError('SHARED_REGISTRATION_PATH_MISSING')
-    return verify_shared(Path(root), Path(recorded))
+    return Path(recorded)
+
+
+def verify_existing_shared(root: Path) -> dict:
+    """Recheck the literal dependency of a previously published draft."""
+    return verify_shared(root, _existing_reference_root(root))
+
+
+def verify_existing_shared_tree(root: Path) -> tuple[dict, dict]:
+    return verify_shared_tree(root, _existing_reference_root(root))
 
 
 def archive_shared_copy(source: Path, target: Path) -> dict:
@@ -156,12 +204,12 @@ def archive_shared_copy(source: Path, target: Path) -> dict:
     work = target.parent / ('.nas-package-archive-' + uuid.uuid4().hex)
     transport.package_draft(source, work / 'transport')
     transport.import_package(work / 'transport', target)
-    check = verify_shared(target, target)
+    identity, check = verify_shared_tree(target, target)
     if tree_identity(source)['sha256'] != before['sha256']:
         raise RuntimeError('SOURCE_CHANGED_DURING_DELIVERY')
     transport.cleanup_staging(work, target.parent)
     return {'source_tree_sha256': before['sha256'],
-            'tree_identity': tree_identity(target), 'shared_check': check}
+            'tree_identity': identity, 'shared_check': check}
 
 
 def publish_shared(source: Path, share: Path, name: str, work: Path) -> dict:

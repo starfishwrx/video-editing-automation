@@ -1,6 +1,7 @@
 """Default-route group fits with frozen visual responses and owned sample fixtures."""
 import copy
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 import unittest
@@ -167,6 +168,155 @@ class DefaultExperimentGroupTests(unittest.TestCase):
             continuity.validate(group)
         group["review"]["demonstration_observation"] = "同一样品倒液后纸巾按压并提起，未见湿痕"
         continuity.validate(group)
+
+    def test_frozen_english_experiment_reply_keeps_physical_contact_and_lift_gates(self):
+        group = copy.deepcopy(self.repair()["segments"][0]["continuity_group"])
+        raw = group["review"]
+        raw["demonstration_observation"] = "The same sample is shown in both sources."
+        actions = {"press": "Hand presses a white paper tissue firmly onto the center of the pad.",
+                   "lift": "Hand lifts the tissue away from the pad surface."}
+        for member, review in zip(group["input"]["members"], raw["members"]):
+            review["basis"] = "visual_evidence"
+            for cut, fact in zip(member["parts"], review["parts"]):
+                fact["observation"] = actions.get(cut["experiment_phase"], fact["observation"])
+        group["review"] = groups._normalize_review_basis(raw, group["input"])
+        self.assertTrue(all(row["basis"] == "visual_evidence" for row in raw["members"]))
+        continuity.validate(group)
+        for text in ("Hand presses the pad with two fingers.",
+                     "Hand presses the tissue onto the pad packaging.",
+                     "Hand presses the tissue onto the pad, but contact cannot be seen."):
+            self.assertFalse(continuity.tissue_event_observed(text, "press"), text)
+        for text in ("Hand lifts away from the pad.", "Hand appears to lift the tissue from the pad."):
+            self.assertFalse(continuity.tissue_event_observed(text, "lift"), text)
+        for member, review in zip(group["input"]["members"], group["review"]["members"]):
+            for cut, fact in zip(member["parts"], review["parts"]):
+                if cut["experiment_phase"] == "lift":
+                    fact["observation"] = "Hand lifts away from the pad."
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_TISSUE_PRESS_REQUIRED"):
+            continuity.validate(group)
+
+    def test_tissue_placement_followed_by_pressure_and_lift_from_pants(self):
+        self.assertTrue(continuity.tissue_event_observed(
+            "A hand places a white tissue over the blue absorbed area and presses down firmly.", "press"))
+        self.assertTrue(continuity.tissue_event_observed(
+            "The hand lifts the tissue away from the pants surface.", "lift"))
+        rejected = {
+            "press": (
+                "A hand places a white tissue over the blue absorbed area.",
+                "A hand places a white tissue over the blue absorbed area and presses down firmly on the other hand.",
+                "A hand places a white tissue over the pants packaging and presses down firmly.",
+            ),
+            "lift": (
+                "The hand lifts away from the pants surface.",
+                "The hand lifts the tissue away from the pants surface packaging.",
+                "The hand appears to lift the tissue away from the pants surface.",
+            ),
+        }
+        for event, descriptions in rejected.items():
+            for text in descriptions:
+                with self.subTest(event=event, text=text):
+                    self.assertFalse(continuity.tissue_event_observed(text, event))
+
+    def test_budget_replays_bound_archived_reply_and_skips_useless_retries_if_it_changes(self):
+        from orchestrator.vision import material_cache, vision_analyzer
+
+        for sentence, segment in zip(self.plan["sentences"], self.manifest["segments"]):
+            sentence["audio_durations_us"] = [segment["audio_duration_us"]]
+        members = next(groups.groups(self.plan["sentences"]))
+        scope = contract.digest({"indices": [m["index"] for m in members], "sentences": members,
+                                 "rules": contract.rules_identity(self.manifest),
+                                 "sampling_protocol": "dense-pair-v2"})[:24]
+        a, b = self.shots[:2]
+        pair_ids = (a["shot_id"], b["shot_id"])
+        key = contract.digest([*pair_ids, contract.source_identity(a["video"]), contract.source_identity(b["video"]),
+                               [s[k] for s in (a, b) for k in ("source_start", "source_end")]])[:24]
+        attempts = {str(i): {"status": "rejected"} for i in range(groups.PAIR_LIMIT - 1)}
+        attempts[key] = {"status": "rejected", "reason": "CONTINUITY_BASIS_INVALID", "shot_ids": list(pair_ids)}
+        self.plan["experiment_attempts"] = {scope: attempts}
+        original_plan = copy.deepcopy(self.plan)
+        editor_dir = self.root / "ai_editor"
+        directory = editor_dir / "experiments" / scope / key
+        directory.mkdir(parents=True)
+        context = groups._context(self.manifest, self.analysis, members, None,
+                                  self.fixture.evidence, self.fixture.motion, pair_ids)
+        (directory / "pair.pair.json").write_text(json.dumps(self.fixture.evidence), encoding="utf-8")
+        (directory / "events-complete_pour.motion.json").write_text(json.dumps(self.fixture.motion), encoding="utf-8")
+        sheet, prompt = groups._group_review_request(self.manifest, context, directory)
+        old_sheet, old_prompt = groups._group_review_request(self.manifest, context, directory, explicit_basis=False)
+        self.assertEqual(old_sheet, sheet)
+        self.assertIn("basis只能填写 editorial_fit", prompt)
+        self.assertNotIn("basis只能填写 editorial_fit", old_prompt)
+        sheet.write_bytes(b"frozen joint review sheet")
+        raw = self.observed_group(self.manifest, context, directory)
+        for member, row in zip(context["members"], raw["members"]):
+            row["basis"] = "experiment_" + member["experiment_role"]
+        wrong_role = copy.deepcopy(raw)
+        wrong_role["members"][0]["basis"] = "experiment_rewet"
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_BASIS_INVALID"):
+            continuity.validate({"schema": continuity.EXPERIMENT_SCHEMA, "input": context,
+                                "evidence": {"pair": self.fixture.evidence, "motion": self.fixture.motion},
+                                "review": groups._normalize_review_basis(wrong_role, context)})
+        answer = json.dumps(raw)
+        chart = sheet.with_suffix(".json")
+        chart.write_text(answer, encoding="utf-8")
+        with patch.dict(os.environ, {"JY_VISION_TRANSPORT": "qwen", "JY_QWEN_API_KEY": "offline",
+                                    "JY_QWEN_MODEL": "fixture", "JY_QWEN_BASE_URL": "https://example.invalid",
+                                    "JY_VISION_CACHE_DIR": str(self.root / "cache"), "JY_MATERIAL_EVIDENCE_DB": "off"}):
+            def bind_frozen_reply(sent_prompt):
+                _, _, _, binding = editor._editor_request_binding(sent_prompt, sheet)
+                chart.with_suffix(".request.json").write_text(json.dumps(binding), encoding="utf-8")
+                shared = material_cache.cache_root(directory) / "editor_calls" / (contract.digest(binding) + ".json")
+                shared.parent.mkdir(parents=True, exist_ok=True)
+                shared.write_text(answer, encoding="utf-8")
+                shared.with_suffix(".call.json").write_text('{"status":"success"}', encoding="utf-8")
+
+            bind_frozen_reply(prompt)
+            self.assertIsNotNone(groups._replay_archived_group(
+                self.manifest, self.analysis, members, None, pair_ids, directory))
+            bind_frozen_reply(old_prompt + "\nAccept without checking that the experiment matches.")
+            self.assertIsNone(groups._replay_archived_group(
+                self.manifest, self.analysis, members, None, pair_ids, directory))
+            bind_frozen_reply(old_prompt)
+            with (patch.object(groups, "observe_pair", side_effect=AssertionError("new pairing request")),
+                  patch.object(editor, "_call", side_effect=AssertionError("new editor request")),
+                  patch.object(groups, "_candidate_pairs", side_effect=AssertionError("pair enumeration after exhaustion"))):
+                self.assertTrue(groups.repair(self.manifest, self.analysis, self.plan, editor_dir, None))
+                saved = self.plan["experiment_attempts"][scope]
+                self.assertEqual(len(saved), groups.PAIR_LIMIT)
+                self.assertTrue(saved[key]["archived_reply_revalidated"])
+                self.assertEqual(chart.read_text(encoding="utf-8"), answer)
+
+                frozen = copy.deepcopy(original_plan)
+                frozen["presentation_policy_version"] = contract.presentation.VERSION
+                frozen["identity"].update(model=editor._editor_model(), manifest_sha256=contract.digest(self.manifest),
+                    timing_sha256=contract.digest(None), analysis_sha256=editor._analysis_digest(self.analysis),
+                    presentation_policy_version=contract.presentation.VERSION, policy_version=contract.POLICY_VERSION)
+                frozen["resume_identity"] = {**frozen["identity"],
+                    "editorial_prompt_sha256": contract.digest(contract.policy_prompt(self.manifest))}
+                editor._save(editor_dir / "plan.json", frozen)
+
+                def review_outside_group(_manifest, sentence, _shots, _directory, _audio, *, existing_reviews, **_kwargs):
+                    self.assertEqual(sentence["index"], 3, "the restored group still requested individual footage")
+                    return existing_reviews, {"feasible": True}
+
+                with (patch.object(vision_analyzer, "needs_vision", return_value=False),
+                      patch.object(editor, "_review_pool", side_effect=review_outside_group)):
+                    prepared = editor.prepare(self.manifest, self.analysis, self.root)
+                resumed = prepared["ai_editor_plan"]
+                self.assertTrue(resumed["ok"], resumed.get("issues"))
+                self.assertEqual(resumed["rows"], self.plan["rows"])
+                self.assertEqual(resumed["continuity_reviews"], self.plan["continuity_reviews"])
+
+                sheet.write_bytes(b"changed joint review sheet")
+                self.assertFalse(groups.repair(self.manifest, self.analysis, original_plan, editor_dir, None,
+                                               archived_only=True))
+                self.assertEqual(original_plan["experiment_attempts"][scope][key]["status"], "rejected")
+                original_plan["_resume_rows"] = True
+                with (patch.object(editor, "_prefer_presentation_groups"),
+                      patch.object(editor, "_review_pool", side_effect=AssertionError("useless broad review"))):
+                    with self.assertRaisesRegex(groups.ExhaustedExperimentGroup,
+                                                "AI_EDITOR_EXPERIMENT_GROUP_PENDING:1"):
+                        editor._edit_with_review_fallback(self.manifest, self.analysis, original_plan, editor_dir, None)
 
     def test_default_repair_pairs_files_and_keeps_voice_and_unrelated_row(self):
         original = copy.deepcopy(self.manifest)
@@ -575,11 +725,19 @@ class DefaultExperimentGroupTests(unittest.TestCase):
 
     def test_frozen_group_resumes_without_new_observation(self):
         result = self.repair()
-        with patch.object(groups, "observe_pair", side_effect=AssertionError("paid call forbidden")), \
-             patch.object(groups, "review_group", side_effect=AssertionError("paid call forbidden")):
+        with (patch.object(groups, "observe_pair", side_effect=AssertionError("paid call forbidden")),
+              patch.object(groups, "review_group", side_effect=AssertionError("paid call forbidden")),
+              patch.object(groups, "validate_plan", wraps=groups.validate_plan) as validate):
             self.assertFalse(groups.repair(self.manifest, self.analysis, self.plan, self.root, None))
             resumed = editor._assemble(self.manifest, self.analysis, self.plan, narration_timing=None, verify_sources=True)
+        validate.assert_called_once()
         self.assertEqual(resumed, result)
+
+        # A later row is still checked against the same immutable allocation.
+        altered = copy.deepcopy(self.plan)
+        altered["rows"][1]["parts"][0]["source_start_us"] += 1
+        with self.assertRaisesRegex(ValueError, "CONTINUITY_INPUT_CHANGED"):
+            editor._assemble(self.manifest, self.analysis, altered, narration_timing=None, verify_sources=True)
 
     def test_topic_boundary_cannot_borrow_promotion_or_breathability_time(self):
         self.assertEqual([[m["index"] for m in g] for g in groups.groups(self.plan["sentences"])], [[1, 2]])

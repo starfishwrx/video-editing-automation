@@ -51,15 +51,18 @@ class VisionStageConcurrencyTests(unittest.TestCase):
             "confidence": 0.8, "evidence_time": 0.5,
             "text_tiles": [1] if text else []}]})
 
-    def test_all_media_prepared_before_twenty_calls_and_fast_results_checkpoint(self):
+    def test_ready_sheets_start_calls_and_fast_results_checkpoint(self):
         prepared = set()
         lock = threading.Lock()
         api_barrier = threading.Barrier(20)
         checkpointed = threading.Event()
+        first_call = threading.Event()
         original_persist = vision._persist
         state = {"active": 0, "peak": 0}
 
         def sheet(items, output, **kwargs):
+            if items[0]["shot_id"] == "s19":
+                self.assertTrue(first_call.wait(10), "the last sheet trapped other ready requests")
             with lock:
                 prepared.add(output.name)
             return True
@@ -73,13 +76,14 @@ class VisionStageConcurrencyTests(unittest.TestCase):
                 checkpointed.set()
 
         def api(sheet, prompt, output, **kwargs):
-            self.assertEqual(len(prepared), 20)
             progress = json.loads((self.report / "vision_progress.json").read_text(encoding="utf-8"))
             self.assertEqual(progress["batch_workers"], 20)
             index = int(re.search(r"shot_id=s(\d+)", prompt).group(1))
             with lock:
+                self.assertIn(sheet.name, prepared)
                 state["active"] += 1
                 state["peak"] = max(state["peak"], state["active"])
+            first_call.set()
             try:
                 api_barrier.wait(timeout=10)
                 if index == 0:
@@ -115,12 +119,15 @@ class VisionStageConcurrencyTests(unittest.TestCase):
         self.assertEqual(state["peak"], 2)
         self.assertEqual(vision._batch_workers(20), 20)
 
-    def test_text_sheets_finish_before_reads_and_share_task_api_ceiling(self):
+    def test_text_reads_start_with_ready_sheets_and_share_task_api_ceiling(self):
         prepared = set()
         lock = threading.Lock()
-        state = {"active": 0, "peak": 0, "reads": 0}
+        first_read = threading.Event()
+        state = {"active": 0, "peak": 0, "reads": 0, "visual": 0}
 
         def sheet(items, output, **kwargs):
+            if output.name.startswith("text_") and items[0]["shot_id"] == "s05":
+                self.assertTrue(first_read.wait(10), "the last text sheet trapped other reads")
             with lock:
                 prepared.add(output.name)
             return True
@@ -128,12 +135,16 @@ class VisionStageConcurrencyTests(unittest.TestCase):
         def api(sheet, prompt, output, **kwargs):
             if not sheet.name.startswith("text_"):
                 index = int(re.search(r"shot_id=s(\d+)", prompt).group(1))
+                with lock:
+                    state["visual"] += 1
                 return self.answer(index, text=True)
-            self.assertEqual(sum(name.startswith("text_") for name in prepared), 6)
             with lock:
+                self.assertIn(sheet.name, prepared)
+                self.assertEqual(state["visual"], 6)
                 state["active"] += 1
                 state["reads"] += 1
                 state["peak"] = max(state["peak"], state["active"])
+            first_read.set()
             time.sleep(0.02)
             with lock:
                 state["active"] -= 1

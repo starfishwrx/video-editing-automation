@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import sys
 import tempfile
@@ -200,6 +201,28 @@ class VisionClientTests(unittest.TestCase):
         self.assertEqual(result.request_id, "request-test")
         self.assertGreater(result.metadata["response_bytes"], 0)
         self.assertEqual(server.active, 0)
+
+    def test_model_http_evidence_is_written_after_the_account_slot_is_released(self):
+        from orchestrator.vision import evidence_store
+
+        released = threading.Event()
+
+        @contextmanager
+        def observed_slot(timeout=None):
+            yield SimpleNamespace(acquired=True, waited=0.0)
+            released.set()
+
+        def record(manifest, stage, detail):
+            self.assertTrue(released.is_set())
+            self.assertEqual(stage, "model_http")
+            self.assertEqual(detail["request_id"], "request-test")
+
+        with LocalHTTP() as server, patch.object(client, "vision_slot", observed_slot), \
+                patch.dict(os.environ, {"JY_MATERIAL_EVIDENCE_DB": "offline-fixture"}), \
+                patch.object(evidence_store, "record", side_effect=record) as saved:
+            result = self.call(server)
+        self.assertTrue(result.ok)
+        saved.assert_called_once()
 
     def test_network_disconnect_retries_once(self):
         with LocalHTTP({"disconnect": True}, {"payload": answer()}) as server:
