@@ -4539,14 +4539,16 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                                  and r["shot_id"] not in rejected.get(row["index"], set())]
             coverage = plan["coverage"].get(str(row["index"]) if row["kind"] == "selling_point" else "display_pool", {})
             if not coverage.get("feasible"):
-                for review in plan["reviews"].get(str(row["index"]), []) + plan.get("display_reviews", []):
-                    if failure_fields(str(review.get("error", ""))):
-                        raise ValueError(review["error"])
                 # Matched evidence that is currently too long still enters
                 # placement: short crop + mild speed, or a sentence group.
                 # Never trim the original evidence and relabel it as new.
                 if coverage.get("reason") == "KNOWN_WINDOWS_INFEASIBLE" and row["candidates"]:
                     continue
+                reviews = (plan["reviews"].get(str(row["index"]), []) if row["kind"] == "selling_point"
+                           else plan["display_reviews"])
+                for review in reviews:
+                    if failure_fields(str(review.get("error", ""))):
+                        raise ValueError(review["error"])
                 sentence = plan["sentences"][row["index"] - 1]
                 if (row["kind"] in {"hook", "product_intro"} and not row["selling_points"]
                         and _hook_neighbor(manifest, original, sentence, {})):

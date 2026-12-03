@@ -74,6 +74,41 @@ class PresentationWindowTests(unittest.TestCase):
         self.assertFalse(shot_analyzer.candidate_window(observed, audio_duration_us=3_000_000,
                                                       manifest=self.manifest).ok)
 
+    def test_prepare_limits_failed_calls_to_uncovered_evidence(self):
+        claim = "巾体轻薄"
+        selling = dict(index=1, text=claim, kind="selling_point", scene_ids=[],
+                       candidate_ids=["display"], selling_points=[{"id": "thin", "text": claim}])
+        display = dict(self.sentence, index=2, candidate_ids=["display"])
+        manifest = dict(self.manifest, segments=[dict(text=claim, audio_duration_us=900_000),
+                                                self.manifest["segments"][0]])
+        analysis = {"shots": [self.shot]}
+        matched = dict(self.review, supported_point_ids=["thin"])
+        failed = dict(shot_id="rejected", verdict="uncertain",
+                      error="AI_EDITOR_CALL_FAILED:vision request failed [INVALID_REQUEST]")
+        long_window = {"feasible": False, "reason": "KNOWN_WINDOWS_INFEASIBLE"}
+        unknown = {"feasible": False, "reason": "EVIDENCE_UNKNOWN", "exhausted": False, "uncertain": 1}
+        ready = {"feasible": True, "reason": "READY"}
+        cases = {
+            "display call unrelated to selling point": (([matched], long_window), ([self.review, failed], ready), True),
+            "valid displays can enter placement": (([matched], ready), ([self.review, failed], long_window), True),
+            "selling point has no valid evidence": (([failed], unknown), ([self.review], ready), False),
+            "display has no valid evidence": (([matched], ready), ([failed], unknown), False),
+        }
+        for name, (selling_result, display_result, eligible) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.object(editor, "_inventory", return_value=copy.deepcopy([selling, display])), \
+                    mock.patch.object(editor, "_review_pool", side_effect=(selling_result, display_result)), \
+                    mock.patch.object(editor, "_prepare_presentations"), \
+                    mock.patch.object(editor, "_edit_with_review_fallback") as edit:
+                result = editor.prepare(manifest, analysis, Path(root))["ai_editor_plan"]
+                if eligible:
+                    edit.assert_called_once()
+                    self.assertEqual(result["phase"], "selection_edit")
+                else:
+                    edit.assert_not_called()
+                    self.assertEqual(result["failure"]["failure_code"], "VISION_CALL_FAILED")
+                    self.assertIs(result["failure"]["retryable"], False)
+
     def test_dynamic_failure_reaches_repairs_before_a_feasible_static_substitute(self):
         from orchestrator.selection.ai_editor_recovery import WindowFailure
         analysis,plan=self.short_display_pair()
