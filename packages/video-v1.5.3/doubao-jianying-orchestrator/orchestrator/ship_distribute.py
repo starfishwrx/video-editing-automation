@@ -125,9 +125,12 @@ def mount_nas():
     nas_user = os.environ.get(NAS_USER_ENV, '').strip()
     if not nas_share:
         raise RuntimeError(NAS_SHARE_ENV + '_MISSING')
+    password = os.environ.get(NAS_PASSWORD_ENV, '').strip()
+    if (not nas_user and not password and nas_share.startswith('\\\\')
+            and (Path(nas_share) / '测试产出').is_dir()):
+        return 0
     if not nas_user:
         raise RuntimeError(NAS_USER_ENV + '_MISSING')
-    password = os.environ.get(NAS_PASSWORD_ENV, '').strip()
     if not password:
         raise RuntimeError(NAS_PASSWORD_ENV + '_MISSING')
     r = subprocess.run(['net', 'use', nas_share, password, '/user:' + nas_user],

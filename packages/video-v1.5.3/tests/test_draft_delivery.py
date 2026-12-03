@@ -17,6 +17,18 @@ from acceptance_fixtures import make_acceptance, make_distribution, make_policy
 
 
 class DeliveryTests(unittest.TestCase):
+    def test_ship_can_use_an_attached_windows_share(self):
+        ship = delivery.ship_module()
+        with patch.dict(ship.os.environ, {ship.NAS_SHARE_ENV: r'\\server\share',
+                        ship.NAS_USER_ENV: '', ship.NAS_PASSWORD_ENV: ''}), \
+                patch.object(ship.Path, 'is_dir') as accessible, patch.object(ship.subprocess, 'run') as mount:
+            accessible.return_value = True
+            self.assertEqual(ship.mount_nas(), 0)
+            accessible.return_value = False
+            with self.assertRaisesRegex(RuntimeError, 'JY_NAS_USER_MISSING'):
+                ship.mount_nas()
+            mount.assert_not_called()
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
