@@ -1126,9 +1126,15 @@ def main() -> int:
                     else:
                         try:
                             ledger = json.loads(response.with_suffix(".call.json").read_text(encoding="utf-8"))
-                            request_errors[batch_no] = {key: ledger.get("last_result", {}).get(key)
-                                for key in ("error_code", "http_status", "request_id", "finish_reason", "usage")}
-                        except (OSError, ValueError, AttributeError):
+                            failed_call = ledger.get("last_result", {})
+                            request_errors[batch_no] = {key: failed_call.get(key)
+                                for key in ("error_code", "http_status", "request_id", "finish_reason", "usage", "retryable")}
+                            provider = (failed_call.get("metadata") or {}).get("provider_error_code")
+                            if (failed_call.get("http_status") == 400 and failed_call.get("retryable") is False
+                                    and isinstance(provider, str)
+                                    and provider.casefold() in {"datainspectionfailed", "data_inspection_failed"}):
+                                request_errors[batch_no]["provider_error_hint"] = "CONTENT_INSPECTION_BLOCKED"
+                        except (OSError, ValueError, AttributeError, TypeError):
                             request_errors[batch_no] = {"error_code": "CALL_FAILED"}
                     return batch_no, answer
 
@@ -1145,8 +1151,9 @@ def main() -> int:
                             "error": text[-500:],
                             **request_errors.get(batch_no, {}),
                         })
+                        hint = request_errors.get(batch_no, {}).get("provider_error_hint")
                         result["warnings"].append(
-                            f"POST_DRAFT_VISION_CALL_FAILED:B{batch_no:02d}:" + text[-500:])
+                            f"POST_DRAFT_VISION_CALL_FAILED:B{batch_no:02d}:" + (hint or text[-500:]))
                         result["uncertified"] = True
                         continue
                     try:

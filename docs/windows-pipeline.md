@@ -97,6 +97,10 @@ pwsh -NoProfile -File scripts/install_pipeline_task.ps1 -TaskName VideoAutomatio
 
 指定配音和音乐在选镜及建稿期间按文件字节核对，变化时停止而不自动重建。旧的选镜恢复快照若指定音乐却没有音乐身份，需人工核对并显式处理，不会自动把当前文件冒充原曲。
 
+正式单稿任务在选镜中进程退出、来不及留下终态回执时，原调度入口可以报告 `RESUME_INTERRUPTED_SELECTION`。它核对原输入和运行身份，确认 worker 和选镜进程都已退出，并要求已有无终态的选材检查点、完整素材分析和配音快照。实际恢复绑定原 worker run，记入同一制作账本，仅从冻结选镜阶段继续。坏回执、已消耗的恢复或尝试回到素材准备都会阻断。草稿、独立质检、归档和飞书回写照常验收。
+
+独立质检遇到千问内容审核拦截时，质检报告把该批次标为 `CONTENT_INSPECTION_BLOCKED`，记录该请求的不可重试状态并保留原草稿。该批次仍缺独立证据，须先核实素材或服务商处理结果，再进行新的正式质检。错误含义见[千问错误说明](https://platform.qianwenai.com/docs/api-reference/preparation/error-messages)。
+
 有明确修复后，可使用现有入口定向恢复：`python -m tools.batch_dispatch resume --queue <queue.json> --work-root <work> --record-id <id> --stage qc`。制作缺失才使用 `--stage build`，不会因定时器重复触发而无限重建。
 
 ## 自动验收边界

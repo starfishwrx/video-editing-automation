@@ -215,6 +215,10 @@ def _parse_response(raw: bytes, status: int, headers: dict[str, str],
         hint = next((label for phrase, label in _PROVIDER_MESSAGE_HINTS if phrase in message_lower), None)
         if hint:
             metadata["provider_error_hint"] = hint
+    if status == 400 and isinstance(provider_code, str) and provider_code.casefold() in {
+        "datainspectionfailed", "data_inspection_failed",
+    }:
+        metadata["provider_error_hint"] = "CONTENT_INSPECTION_BLOCKED"
     error_type = " ".join(str(error.get(key, "")) for key in ("code", "type")) if isinstance(error, dict) else ""
     compact_error = re.sub(r"[^a-z0-9]", "", error_type.lower())
     balance_error = any(code in compact_error for code in (

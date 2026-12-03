@@ -362,6 +362,8 @@ class VisionClientTests(unittest.TestCase):
             result = self.call(server)
         self.assertEqual(result.error_code, "INVALID_REQUEST")
         self.assertEqual(result.metadata.get("provider_error_code"), "DataInspectionFailed")
+        self.assertEqual(result.metadata.get("provider_error_hint"), "CONTENT_INSPECTION_BLOCKED")
+        self.assertFalse(result.retryable)
         ledger = self.output.with_suffix(".call.json").read_text(encoding="utf-8")
         self.assertNotIn("private provider detail", ledger)
         unsafe = client._parse_response(

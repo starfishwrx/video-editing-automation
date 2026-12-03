@@ -110,6 +110,73 @@ def _active_task(task_dir: Path) -> bool:
     return True
 
 
+def _interrupted_selection_parent(task: dict, work: Path, prior: dict) -> str | None:
+    """Find the parent of a vanished worker with an unspent selection recovery."""
+    from tools.acceptance import evaluation
+    from tools.process_liveness import assert_process_alive
+
+    rid = task["record_id"]
+    directory = work / rid
+    name = str(task.get("title") or rid).strip()
+    if (str(task.get("delivery_mode") or "").strip().lower() != "formal"
+            or not _safe_name(name) or int(task.get("count") or 1) != 1
+            or task.get("force_rebuild") or task.get("parent_run_id")
+            or int(prior.get("build_attempts", 0)) != 1 or prior.get("last_stage") != "build"
+            or prior.get("input_key") != _input_key(task) or (directory / "done.json").exists()):
+        return None
+    report = directory / "report" / name
+    if not report.resolve().is_relative_to(directory.resolve()):
+        return None
+    if any((report / artifact).exists() for artifact in ("selection_recovery_state.json", "last_result.json")):
+        return None
+    try:
+        worker = _read(directory / ".task_run.lock")
+        inner = _read(report / ".task_run.lock")
+        if not worker.get("process_created_at"):
+            # Legacy outer locks do not establish an exact process identity.
+            return None
+        for owner in (worker, inner):
+            if int(owner["pid"]) <= 0 or not _safe_name(owner.get("run_id")):
+                return None
+            try:
+                assert_process_alive(int(owner["pid"]), owner.get("process_created_at"))
+            except ProcessLookupError:
+                pass
+            else:
+                return None
+        contract = _read(directory / "eval" / "active_contract.json")
+        evaluation.verify_contract(contract)
+        frozen_task = _read(directory / "task.json")
+        if (contract["mode"] != "enforce" or contract["run_id"] != worker["run_id"]
+                or contract["task_id"] != (task.get("task_id") or rid)
+                or frozen_task.get("record_id") != rid
+                or contract["task_sha256"] != evaluation.digest(frozen_task)):
+            return None
+        snapshot = _read(report / "selection_resume.json")
+        if (snapshot.get("run_id") != inner["run_id"] or not snapshot.get("audio_files")
+                or not isinstance(snapshot.get("input_manifest"), dict)
+                or not isinstance(snapshot.get("manifest"), dict) or not isinstance(snapshot.get("timing"), dict)):
+            return None
+        plan = _read(report / "ai_editor" / "plan.json")
+        if (plan.get("attempt_run_id") != inner["run_id"] or plan.get("ok") is not False
+                or plan.get("phase") not in {"selection_candidate_review", "selection_edit"}
+                or plan.get("issues") != []):
+            return None
+        journal = report / "tasks" / inner["run_id"] / "events.jsonl"
+        with journal.open(encoding="utf-8-sig") as stream:
+            events = [json.loads(line) for line in stream if line.strip()]
+        if (not events or not all(isinstance(event, dict) for event in events)
+                or events[0].get("event") != "task_started" or events[0].get("run_id") != inner["run_id"]
+                or any(event.get("event") == "task_finished" for event in events)):
+            return None
+        analysis = _read(report / "shot_candidates.json")
+        if analysis.get("ok") is True and analysis.get("shots"):
+            return worker["run_id"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return None
+
+
 def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     rid = task["record_id"]
     directory = work / rid
@@ -162,6 +229,8 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
             return None, "QC_RETRY_LIMIT"
         return "qc", "REUSE_LOCAL_DRAFTS"
     attempts = int(prior.get("build_attempts", 0))
+    if not done and attempts == 1 and _interrupted_selection_parent(task, work, prior):
+        return "build", "RESUME_INTERRUPTED_SELECTION"
     repair = False
     if done or attempts:
         retryable = done.get("retryable") is True or prior.get("retryable") is True or bool(amendment)
@@ -256,6 +325,10 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             if "attempt" in row:
                 return
             prior = records.setdefault(rid.casefold(), {"input_key": _input_key(tasks_by_id[rid])})
+            if row.get("reason") == "RESUME_INTERRUPTED_SELECTION":
+                parent = _interrupted_selection_parent(tasks_by_id[rid], work, prior)
+                if phase != "worker" or not parent or row.get("parent_run_id") != parent:
+                    raise ValueError("INTERRUPTED_SELECTION_CHANGED")
             if row.get("reason") == "OPERATOR_BGM_AUTO_AFTER_PREFLIGHT":
                 from tools.workflow.bgm_preflight_recovery import authorized_amendment
                 amendment = authorized_amendment(tasks_by_id[rid], work, prior)
@@ -272,13 +345,21 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             kwargs = {"work": work}
             if stage in {"qc", "delivery"}:
                 kwargs["resume_stage"] = stage
+            dispatch_tasks = []
+            for task, row in selected:
+                if row.get("reason") == "RESUME_INTERRUPTED_SELECTION":
+                    row["parent_run_id"] = _interrupted_selection_parent(task, work, records[task["record_id"].casefold()])
+                    if not row["parent_run_id"]:
+                        raise ValueError("INTERRUPTED_SELECTION_CHANGED")
+                    task = dict(task, parent_run_id=row["parent_run_id"])
+                dispatch_tasks.append(task)
             if dispatcher is _default_dispatcher:
                 kwargs["on_task_start"] = record_start
             else:
                 # Injected offline dispatchers model immediate task admission.
                 for task, _ in selected:
                     record_start(task, stage)
-            result = dispatcher([task for task, _ in selected], **kwargs)
+            result = dispatcher(dispatch_tasks, **kwargs)
             if not isinstance(result, list):
                 raise ValueError("DISPATCH_RESULT_LIST_REQUIRED")
             summary["dispatch_results"].extend(result)

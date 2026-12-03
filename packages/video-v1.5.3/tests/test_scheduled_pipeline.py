@@ -36,6 +36,93 @@ class ScheduledPipelineTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(payload), encoding="utf-8")
 
+    def interrupted_selection(self):
+        from tools.acceptance import evaluation
+
+        rid = "order"
+        name = "editable"
+        outer = "order-build"
+        inner = "selection-build"
+        directory = self.work / rid
+        report = directory / "report" / name
+        media = self.root / "media.mp4"
+        media.write_bytes(b"frozen source")
+        task = {"record_id": rid, "task_id": rid, "script": "sample", "delivery_mode": "formal", "title": name}
+        runtime = {"package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64,
+                   "tool_version": "test", "visual_policy_version": "test"}
+        prior = {"build_attempts": 1, "last_stage": "build", "retryable": False,
+                 "input_key": scheduled._input_key(task)}
+        scheduled._write(self.work / "pipeline_state.json", {"schema_version": 1, "records": {rid: prior}})
+        scheduled._write(directory / "task.json", task)
+        scheduled._write(directory / "eval" / "active_contract.json", evaluation.freeze(task, outer, [media], runtime))
+        scheduled._write(directory / ".task_run.lock", {"pid": 100, "process_created_at": 10, "run_id": outer})
+        scheduled._write(report / ".task_run.lock", {"pid": 101, "run_id": inner})
+        journal = report / "tasks" / inner / "events.jsonl"
+        journal.parent.mkdir(parents=True)
+        journal.write_text(json.dumps({"event": "task_started", "run_id": inner}) + "\n", encoding="utf8")
+        scheduled._write(report / "selection_resume.json", {"run_id": inner, "audio_files": [{"path": "frozen.wav"}],
+                                                            "input_manifest": {}, "manifest": {}, "timing": {}})
+        scheduled._write(report / "ai_editor" / "plan.json",
+                         {"attempt_run_id": inner, "phase": "selection_edit", "ok": False, "issues": []})
+        scheduled._write(report / "shot_candidates.json", {"ok": True, "shots": [{"shot_id": "cached"}]})
+        self.queue_tasks([task])
+        return task, report, journal
+
+    def test_interrupted_selection_resumes_with_original_parent_and_budget(self):
+        task, _, _ = self.interrupted_selection()
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            plan = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(plan["tasks"][0]["reason"], "RESUME_INTERRUPTED_SELECTION")
+            original = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+            self.assertEqual(original["build_attempts"], 1)
+
+            def resume(tasks, **kwargs):
+                self.assertEqual(tasks, [dict(task, parent_run_id="order-build")])
+                kwargs["on_task_start"](tasks[0], "build")
+                return [{"record_id": task["record_id"], "status": "ERROR", "retryable": False}]
+
+            with patch.object(scheduled, "_default_dispatcher", side_effect=resume):
+                run = scheduled.run_once(self.queue, self.work)
+            self.assertEqual(run["tasks"][0]["parent_run_id"], "order-build")
+            state = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+            self.assertEqual(state["build_attempts"], 2)
+            self.assertEqual(state["input_key"], original["input_key"])
+            self.assertIsNone(scheduled._plan(task, self.work.resolve(), state)[0])
+
+    def test_interrupted_selection_never_restarts_live_or_completed_sources(self):
+        _, report, journal = self.interrupted_selection()
+
+        def inner_is_live(pid, _creation_time):
+            if pid == 100:
+                raise ProcessLookupError
+
+        with patch("tools.process_liveness.assert_process_alive", side_effect=inner_is_live):
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            started = journal.read_text(encoding="utf8")
+            journal.write_text(started + json.dumps({"event": "task_finished"}) + "\n", encoding="utf8")
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+            journal.write_text(started, encoding="utf8")
+            scheduled._write(report / "selection_recovery_state.json", {"attempts": 1, "status": "RUNNING"})
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+
+    def test_interrupted_selection_refuses_material_restart(self):
+        task, _, _ = self.interrupted_selection()
+
+        def try_material(tasks, **kwargs):
+            kwargs["on_task_start"](tasks[0], "build", phase="material")
+            self.fail("material preparation must not start")
+
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            with patch.object(scheduled, "_default_dispatcher", side_effect=try_material):
+                run = scheduled.run_once(self.queue, self.work)
+        self.assertEqual(run["tasks"][0]["error"], "INTERRUPTED_SELECTION_CHANGED")
+        state = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+        self.assertEqual(state["build_attempts"], 1)
+
     def test_revised_copy_runs_in_its_own_root_and_retains_each_original_receipt(self):
         from tools.first_pass import revision
         for rid, state in (("finished", "OK"), ("partial", "PARTIAL")):
