@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -87,6 +88,7 @@ class CatalogIntakeTests(unittest.TestCase):
         self.task = {"record_id": "rec1", "task_id": "rec1", "script": "商品100%", "voice": "测试音色1.2",
                      "material_dir": str(self.root / "not-enumerated"), "delivery_mode": "formal",
                      "catalog_draft": {"draft": str(self.draft), "edl": str(self.edl)}}
+        self.real_media_probe = catalog_intake._media_probe
         self.patches = [mock.patch("orchestrator.audio.voice_catalog.resolve_voice",
                                    return_value=SimpleNamespace(sami="fixture", speed=1.2)),
                         mock.patch.object(catalog_intake, "_media_probe", return_value=1000000)]
@@ -273,8 +275,10 @@ class CatalogIntakeTests(unittest.TestCase):
 
     def test_catalog_finalizer_reaches_verified_archive_and_table_readback(self):
         """Exercise real local gates; transport and provider are offline fixtures."""
-        (self.draft / "media").mkdir()
-        (self.draft / "media" / "placeholder").write_bytes(b"fixture")
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "color=c=white:s=64x64:r=30:d=1", "-an", "-c:v", "mpeg4",
+                        "-y", str(self.video)], check=True, capture_output=True)
+        self.assertFalse((self.draft / "media").exists())
         task = dict(self.task, title="测试订单", lark_table_id="fixture-table")
         task_dir = self.root / "work" / "rec1"
         task_dir.mkdir(parents=True)
@@ -290,6 +294,7 @@ class CatalogIntakeTests(unittest.TestCase):
         state = {"脚本文案": task["script"], "视频标题": task["title"], "配音名称": task["voice"],
                  "分镜素材": task["material_dir"], "草稿文件": None, "任务状态": ["待完成"]}
         calls = []
+        real_subprocess_run = subprocess.run
         def ship(source, *, task_dir, frozen):
             reference = share / source.name
             target = share / "distribution" / source.name
@@ -301,8 +306,11 @@ class CatalogIntakeTests(unittest.TestCase):
                 "task_id": frozen["task_id"], "run_id": frozen["run_id"], "contract_hash": frozen["contract_hash"],
                 "source_output_sha256": evaluation.output_identity([source])["sha256"], "nas_target": str(target),
                 "transformed_tree_sha256": tree_identity(target)["sha256"],
+                "shared_reference_root": str(reference),
                 "shared_media_references_verified": True}}
         def lark(args, **kwargs):
+            if Path(args[0]).name.lower().startswith("ffprobe"):
+                return real_subprocess_run(args, **kwargs)
             calls.append(args[1])
             if "+record-batch-update" in args:
                 body = json.loads(args[args.index("--json") + 1])
@@ -331,6 +339,7 @@ class CatalogIntakeTests(unittest.TestCase):
                 ok = result.get("ok") is True
             return SimpleNamespace(returncode=0 if ok else 2, stdout=json.dumps(result, ensure_ascii=False), stderr="")
         with mock.patch.object(catalog_intake, "qc_status", return_value="PASS"), \
+             mock.patch.object(catalog_intake, "_media_probe", side_effect=self.real_media_probe), \
              mock.patch.object(evaluation, "runtime_identity", return_value=runtime), \
              mock.patch.object(closed_loop, "DRAFTS", self.draft.parent), \
              mock.patch.object(closed_loop, "lark_cli_executable", return_value="fixture"), \
@@ -339,6 +348,79 @@ class CatalogIntakeTests(unittest.TestCase):
             result = finalization.finalize_closed_loop(task_dir, task, ["d1"], refs, context=context,
                 read_json=batch_worker._read_json, evaluate=evaluate, validate_package=batch_worker.validate_draft_package,
                 ship=ship, run=closed, verify_shared=draft_delivery.verify_shared, tree_identity=tree_identity)
+            self.assertTrue(result.get("ok"), result)
+            done_path, task_path = task_dir / "done.json", task_dir / "task.json"
+            self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
+
+            # No same-name substitute may stand in for the literal video source.
+            original_video = self.video.with_suffix(".saved")
+            fallback = self.draft / "media" / self.video.name
+            self.video.rename(original_video)
+            fallback.parent.mkdir()
+            shutil.copyfile(original_video, fallback)
+            try:
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertFalse(audit["eligible"])
+                self.assertIn("PACKAGE_INCOMPLETE", audit["reasons"])
+                self.assertEqual(closed_loop.archive_parent(task_path, done_path, policy)["status"], "BLOCKED")
+            finally:
+                fallback.unlink()
+                fallback.parent.rmdir()
+                original_video.rename(self.video)
+
+            # Source bytes, collected bytes, and live literal NAS references all matter.
+            source_bytes = self.video.read_bytes()
+            try:
+                self.video.write_bytes(b"modified source")
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertFalse(audit["eligible"])
+            finally:
+                self.video.write_bytes(source_bytes)
+            target = share / "distribution" / "d1"
+            target_media = next((target / "media").iterdir())
+            target_bytes = target_media.read_bytes()
+            try:
+                target_media.write_bytes(b"modified distributed media")
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertFalse(audit["eligible"])
+                self.assertTrue(any(reason.startswith("DISTRIBUTION_") for reason in audit["reasons"]))
+            finally:
+                target_media.write_bytes(target_bytes)
+            reference_media = share / "d1" / "media" / target_media.name
+            reference_bytes = reference_media.read_bytes()
+            try:
+                reference_media.write_bytes(b"modified referenced media")
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertFalse(audit["eligible"])
+                self.assertTrue(any(reason.startswith("DISTRIBUTION_") for reason in audit["reasons"]))
+            finally:
+                reference_media.write_bytes(reference_bytes)
+
+            done = evaluation.read(done_path)
+            try:
+                put(done_path, dict(done, distribution_receipts=[]))
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertIn("DISTRIBUTION_RECEIPTS_MISSING", audit["reasons"])
+                forged = dict(done["distribution_receipts"][0], shared_reference_root=str(share / "wrong"))
+                body = {key: value for key, value in forged.items()
+                        if key not in {"receipt_path", "receipt_sha256"}}
+                forged["receipt_sha256"] = evaluation.digest(body)
+                put(done_path, dict(done, distribution_receipts=[forged]))
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertIn("DISTRIBUTION_RECEIPT_INVALID:d1", audit["reasons"])
+                put(done_path, dict(done, nas_links=[str(share / "d1")]))
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertIn("DISTRIBUTION_LINKS_MISMATCH", audit["reasons"])
+            finally:
+                put(done_path, done)
+            self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
+            self.assertFalse(closed_loop.package_check(self.draft)["ok"])
+            put(task_path, {key: value for key, value in task.items() if key != "catalog_draft"})
+            try:
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertIn("PACKAGE_INCOMPLETE", audit["reasons"])
+            finally:
+                put(task_path, task)
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(result["table"]["status"], "TABLE_UPDATE_VERIFIED")
         self.assertEqual(calls, ["+record-get", "+record-batch-update", "+record-get"])

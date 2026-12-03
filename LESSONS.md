@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261203-catalog-external-media 查表稿的外部素材与归档包
+
+- status: OPEN
+- hits: 1
+- 本地查表稿可直接引用外部素材。归档审核需检查实际时间线的原始引用、冻结输入和已分发包，不能靠本地 media 目录占位，也不能以同名文件替代缺失的原始引用。[工作记录](docs/working.md#2026-12-03)
+
 ### L-20261203-catalog-intake 保留查表稿的镜头与配音
 
 - status: OPEN

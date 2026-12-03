@@ -19,7 +19,7 @@ import subprocess
 import time
 from typing import Any
 from urllib.parse import unquote, urlsplit
-from tools.draft_delivery import archive_shared_copy, verify_existing_shared_tree, verify_shared_tree
+from tools.draft_delivery import archive_shared_copy, same_path, verify_existing_shared_tree, verify_shared_tree
 from tools.acceptance import delivery_gate
 from tools.acceptance.task_review import validate_draft_package
 from tools.lark_command import actor as lark_actor
@@ -106,6 +106,50 @@ def package_check(draft: pathlib.Path) -> dict[str, Any]:
     return {"ok": not issues, "issues": issues, "media_count": len(media)}
 
 
+def _catalog_source_check(draft: pathlib.Path) -> dict[str, Any]:
+    """Check literal timeline references; collected media is checked on NAS.
+
+    A catalog source can legitimately reference selected files outside the
+    draft. Never substitute a same-named local file for a missing reference.
+    """
+    from tools.native_drafts import timeline
+    graph = validate_draft_package(draft, video_extensions=VIDEO_EXTS)
+    issues = list(graph.get("issues") or [])
+    checked = 0
+    try:
+        info = timeline(draft)
+        materials = info.get("materials") or {}
+        for track in info.get("tracks") or []:
+            kind = track.get("type") if isinstance(track, dict) else None
+            if kind not in {"video", "audio"}:
+                continue
+            rows = materials.get("videos" if kind == "video" else "audios") or []
+            by_id = {}
+            for material in rows:
+                if not isinstance(material, dict):
+                    continue
+                key = str(material.get("id") or material.get("material_id") or "")
+                if key in by_id:
+                    issues.append("CATALOG_MATERIAL_ID_DUPLICATED:" + key)
+                by_id[key] = material
+            for segment in track.get("segments") or []:
+                if not isinstance(segment, dict):
+                    issues.append("CATALOG_SEGMENT_INVALID")
+                    continue
+                key = str(segment.get("material_id") or "")
+                item = by_id.get(key) or {}
+                raw = str(item.get("path") or item.get("media_path") or "").strip()
+                path = pathlib.Path(raw) if raw else pathlib.Path()
+                if not raw or not path.is_absolute() or not path.is_file():
+                    issues.append("CATALOG_LITERAL_MEDIA_MISSING:" + (raw or key))
+                else:
+                    checked += 1
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+        issues.append("CATALOG_TIMELINE_INVALID:" + str(exc))
+    return {"ok": bool(graph.get("ok")) and not issues, "issues": issues,
+            "literal_media_references": checked}
+
+
 def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib.Path) -> dict[str, Any]:
     rules = policy(policy_path)
     task = read_json(task_path)
@@ -128,7 +172,8 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
         draft_path = pathlib.Path(str(draft))
         if not draft_path.is_absolute():
             draft_path = DRAFTS / draft_path
-        package_rows.append(package_check(draft_path))
+        package_rows.append(_catalog_source_check(draft_path) if isinstance(task.get("catalog_draft"), dict)
+                            else package_check(draft_path))
     if any(not row.get("ok") for row in package_rows):
         reasons.append("PACKAGE_INCOMPLETE")
     frozen_path = task_dir / 'eval' / 'active_contract.json'
@@ -150,14 +195,22 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
             distribution = done.get('distribution_receipts') or []
             by_name = {str(row.get('draft_name') or ''): row
                        for row in distribution if isinstance(row, dict)}
-            if set(by_name) != set(str(name) for name in done.get('drafts', [])):
+            if (set(by_name) != set(str(name) for name in done.get('drafts', []))
+                    or (isinstance(task.get('catalog_draft'), dict) and len(distribution) != len(by_name))):
                 reasons.append('DISTRIBUTION_RECEIPTS_MISSING')
             else:
+                if isinstance(task.get('catalog_draft'), dict):
+                    links = done.get('nas_links')
+                    if (not isinstance(links, list) or len(links) != len(by_name)
+                            or any(sum(same_path(row['nas_target'], link) for link in links) != 1
+                                   for row in by_name.values())):
+                        reasons.append('DISTRIBUTION_LINKS_MISMATCH')
                 for name, row in by_name.items():
                     try:
                         output_hash = production_eval.output_identity([DRAFTS / name])['sha256']
                         target = pathlib.Path(row['nas_target'])
-                        target_identity, _ = verify_shared_tree(target, target.parent.parent / name)
+                        reference_root = target.parent.parent / name
+                        target_identity, _ = verify_shared_tree(target, reference_root)
                         receipt_body = dict(row)
                         receipt_body.pop('receipt_sha256', None)
                         receipt_body.pop('receipt_path', None)
@@ -170,6 +223,9 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
                                 or row.get('eval_receipt_sha256') != receipt.get('receipt_sha256')
                                 or row.get('eval_status') != 'PASS'
                                 or row.get('shared_media_references_verified') is not True
+                                or (isinstance(task.get('catalog_draft'), dict)
+                                    and (not row.get('shared_reference_root')
+                                         or not same_path(row['shared_reference_root'], reference_root)))
                                 or row.get('receipt_sha256') != production_eval.digest(receipt_body)):
                             reasons.append('DISTRIBUTION_RECEIPT_INVALID:' + name)
                     except (RuntimeError, OSError, ValueError, KeyError, TypeError):
