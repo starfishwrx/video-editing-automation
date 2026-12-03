@@ -4,9 +4,21 @@
 
 ## 查表初稿的正式交付
 
+先用 `orchestrator.cli analyze-shots` 单独入库并生成 `material_catalog.json`。单独分析只看素材。已入库的同一原片可以按内容摘要复用。剪辑任务读取当次文案、配音时长、素材表和同商品使用记录来编排，再产出可编辑稿。素材事实看不清时保留对应区间及疑点，后续可按原片时间点补录。[素材入库与选镜](adr/0016-window-catalog.md)
+
 已完成查表剪辑的订单可沿用同一个 Windows 入口。保留原订单的 `record_id`、标题、文案、音色和配乐选择，设 `delivery_mode` 为 `formal`，在 `catalog_draft.draft` 和 `catalog_draft.edl` 中分别给出可编辑草稿目录与对应剪辑时间线的绝对路径。时间线记录每段入选视频的来源区间和放置时间、逐句字幕、旁白、配乐及其订单来源。
 
 这条路径跳过商品素材池准备。程序从成稿回读轨道和媒体，绑定当前订单与实际剪辑，然后用 `qwen3.8-flash` 检查每句话的画面及跨句实验。检查失败时可以只修指定句或同一次实验，提交新版草稿和时间线。检查通过的订单进入已有的 Windows 验收、归档和飞书写回流程。[验收决策](adr/0005-writing-qc.md#2026-12-03-查表初稿进入正式验收)
+
+### 千问决策模型复检
+
+在包目录加载当前查表任务的千问配置后，用任务目录内的 `task.json` 和原位置的 `catalog_cut_qc.json` 运行。程序读取 Flash 复核过的实际切片，按时间编号抽帧，询问逐句证据以及实验组的倒液、吸收、纸巾接触、提起与结果。若 Flash 当时直接看了视频，两边观察的是同一切片，输入形式分别为视频和抽帧。
+
+```powershell
+uv run --locked python -m tools.acceptance.catalog_decision_qc --task D:/example/task.json --flash-report D:/example/report/draft/catalog_cut_qc.json --output D:/example/decision-qc.json
+```
+
+复检通过千问配置的 `/systemone` 接口，返回模型、请求回包、分类和概率。结果写入独立的本地文件。正式交付沿用原 Flash 验收和读回流程。
 
 ```mermaid
 flowchart LR

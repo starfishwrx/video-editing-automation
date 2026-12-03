@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 496,
+  "file_count": 511,
   "files": [
     {
       "path": ".gitignore"
@@ -459,7 +459,19 @@
       "path": "doubao-jianying-orchestrator/orchestrator/selection/camera_variety.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_editor.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_planning.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_review.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/orchestrator/selection/directed_display.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/orchestrator/selection/edit_history.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/selection/editorial_actions.py"
@@ -612,6 +624,9 @@
       "path": "doubao-jianying-orchestrator/orchestrator/vision/material_cache.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/orchestrator/vision/material_catalog.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/orchestrator/vision/material_corrections.py"
     },
     {
@@ -633,6 +648,9 @@
       "path": "doubao-jianying-orchestrator/orchestrator/vision/shot_value_review.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/orchestrator/vision/source_library.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/orchestrator/vision/temporal_video.py"
     },
     {
@@ -640,6 +658,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/vision/vision_client.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/orchestrator/vision/window_catalog.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/vision_analyzer.py"
@@ -723,6 +744,15 @@
       "path": "doubao-jianying-orchestrator/tests/test_caption_layout.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/tests/test_catalog_editor_review.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_catalog_retrieval_page.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_context_evidence.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/tests/test_default_experiment_groups.py"
     },
     {
@@ -778,6 +808,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_material_cache.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_material_catalog_editing.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_material_evidence.py"
@@ -888,6 +921,9 @@
       "path": "doubao-jianying-orchestrator/tests/test_sentence_planning.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/tests/test_sentence_visual_hook.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/tests/test_shared_comfort.py"
     },
     {
@@ -985,6 +1021,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_weipin_experiment.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_window_catalog.py"
     },
     {
       "path": "examples/concurrency-policy.json"
@@ -1257,6 +1296,9 @@
       "path": "tests/test_catalog_cut_qc.py"
     },
     {
+      "path": "tests/test_catalog_decision_qc.py"
+    },
+    {
       "path": "tests/test_catalog_intake.py"
     },
     {
@@ -1360,6 +1402,9 @@
     },
     {
       "path": "tools/acceptance/catalog_cut_qc.py"
+    },
+    {
+      "path": "tools/acceptance/catalog_decision_qc.py"
     },
     {
       "path": "tools/acceptance/catalog_draft.py"
