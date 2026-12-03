@@ -58,6 +58,21 @@ def authorized_amendment(task: dict, work: Path, prior: dict) -> dict | None:
             return None
         if request.get("original_task_sha256") != _hash(original_path) or request.get("deferred_receipt_sha256") != _hash(deferred_path):
             return None
+        original_contract_path = directory / "eval" / "active_contract.json"
+        revised_contract_path = directory / "bgm_preflight_recovery_contract.json"
+        if (request.get("original_contract_sha256") != _hash(original_contract_path)
+                or request.get("revised_contract_sha256") != _hash(revised_contract_path)):
+            return None
+        from tools.acceptance import evaluation
+        original_contract, revised_contract = _read(original_contract_path), _read(revised_contract_path)
+        evaluation.verify_contract(original_contract)
+        evaluation.verify_contract(revised_contract)
+        if (original_contract.get("mode") != "enforce" or revised_contract.get("mode") != "enforce"
+                or original_contract.get("task_sha256") != evaluation.digest(original)
+                or revised_contract.get("task_sha256") != evaluation.digest(task)
+                or not original_contract.get("inputs")
+                or original_contract.get("inputs") != revised_contract.get("inputs")):
+            return None
         if (not prior or any(int(prior.get(key, 0)) != 0 for key in
                              ("build_attempts", "qc_attempts", "delivery_attempts"))
                 or prior.get("input_key") != _task_key(original)):

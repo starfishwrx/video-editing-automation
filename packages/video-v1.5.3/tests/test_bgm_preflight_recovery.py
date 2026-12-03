@@ -13,6 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.workflow import scheduled
+from tools.acceptance import evaluation
 
 
 class BgmPreflightRecoveryTests(unittest.TestCase):
@@ -33,6 +34,14 @@ class BgmPreflightRecoveryTests(unittest.TestCase):
         self.write(self.task_dir / "task.json", self.original)
         self.write(self.task_dir / "done.json", self.deferred)
         self.write(self.work / "pipeline_runs" / "prior-run.json", self.summary)
+        media = self.work / "input.mp4"
+        media.write_bytes(b"same input")
+        runtime = {"package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64,
+                   "tool_version": "1.6.0", "visual_policy_version": "1"}
+        self.original_contract = evaluation.freeze(self.original, "old", [media], runtime)
+        self.revised_contract = evaluation.freeze(self.revised, "new", [media], runtime)
+        self.write(self.task_dir / "eval" / "active_contract.json", self.original_contract)
+        self.write(self.task_dir / "bgm_preflight_recovery_contract.json", self.revised_contract)
         self.make_request()
 
     def write(self, path, value):
@@ -48,6 +57,8 @@ class BgmPreflightRecoveryTests(unittest.TestCase):
                         "original_task_sha256": self.digest(self.task_dir / "task.json"),
                         "deferred_receipt_sha256": self.digest(self.task_dir / "done.json"),
                         "parent_summary_sha256": self.digest(self.work / "pipeline_runs" / "prior-run.json"),
+                        "original_contract_sha256": self.digest(self.task_dir / "eval" / "active_contract.json"),
+                        "revised_contract_sha256": self.digest(self.task_dir / "bgm_preflight_recovery_contract.json"),
                         "revised_input_key": scheduled._input_key(self.revised)}
         self.write(self.task_dir / "bgm_preflight_recovery_request.json", self.request)
 
@@ -93,6 +104,15 @@ class BgmPreflightRecoveryTests(unittest.TestCase):
             self.write(self.task_dir / "done.json", {**self.deferred, "error": "changed"})
             self.assertEqual(self.plan()[1], "TASK_INPUT_CHANGED_REQUIRES_RESET")
             self.write(self.task_dir / "done.json", {**self.deferred, "terminal_state": "SUCCESS"})
+            self.assertEqual(self.plan()[1], "TASK_INPUT_CHANGED_REQUIRES_RESET")
+
+    def test_rejects_changed_frozen_inputs_even_with_valid_new_contract(self):
+        media = self.work / "input.mp4"
+        media.write_bytes(b"changed input")
+        newer = evaluation.freeze(self.revised, "newer", [media], self.revised_contract["runtime"])
+        self.write(self.task_dir / "bgm_preflight_recovery_contract.json", newer)
+        self.make_request()
+        with patch.dict(os.environ, {"JY_OPERATOR_BGM_AUTO_RECORD": "record"}):
             self.assertEqual(self.plan()[1], "TASK_INPUT_CHANGED_REQUIRES_RESET")
 
     def test_records_amendment_and_spends_first_build_attempt(self):
