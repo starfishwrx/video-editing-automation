@@ -123,7 +123,7 @@ class ReadyWorkTests(unittest.TestCase):
             self.assertIsNone(ai_editor._verified_review_hashes(list(shots), shots))
             identity.assert_not_called()
 
-    def test_ordinary_review_overlaps_verified_sources_within_the_current_round(self):
+    def test_early_stop_reviews_overlap_verified_sources_within_the_current_round(self):
         from orchestrator.vision import evidence_store
 
         hashes = {sid: digit * 64 for sid, digit in zip("abc", "012")}
@@ -148,11 +148,17 @@ class ReadyWorkTests(unittest.TestCase):
               mock.patch.object(evidence_store, "identity", side_effect=hashes.__getitem__),
               mock.patch.object(ai_editor, "_review_distinct_sources", side_effect=overlap) as parallel,
               mock.patch.object(ai_editor, "_iter_review_round") as serial):
-            rows, coverage = ai_editor._review_pool({}, sentence, shots, Path(directory), {})
-            self.assertEqual([r["shot_id"] for r in rows], ["a", "b"])
-            self.assertEqual(coverage["reason"], "READY")
-            self.assertEqual(parallel.call_count, 1)
-            self.assertEqual(parallel.call_args.args[2], ["a", "b"])
+            for short_alternative in (False, True):
+                with self.subTest(short_alternative=short_alternative):
+                    parallel.reset_mock()
+                    rows, coverage = ai_editor._review_pool(
+                        {}, sentence, shots, Path(directory), {}, exhaustive=short_alternative,
+                        stop_at_short_alternative=short_alternative)
+                    self.assertEqual([r["shot_id"] for r in rows], ["a", "b"])
+                    self.assertEqual(coverage["reason"], "READY")
+                    self.assertFalse(coverage["exhausted"])
+                    self.assertEqual(parallel.call_count, 1)
+                    self.assertEqual(parallel.call_args.args[2], ["a", "b"])
             serial.assert_not_called()
 
             shots["b"]["prepared_source_sha256"] = hashes["a"]
@@ -176,9 +182,15 @@ class ReadyWorkTests(unittest.TestCase):
         self.assertEqual(rounds, [(0, ["a", "b", "c"], True), (4, ["e", "f"], True),
                                   (6, ["g", "h"], False), (8, ["i", "j"], False)])
 
-    def test_exhaustive_resume_only_reuses_finished_reviews_with_current_proofs(self):
+    def test_required_review_resume_only_reuses_finished_reviews_with_current_proofs(self):
+        for short_alternative in (False, True):
+            with self.subTest(short_alternative=short_alternative):
+                self._check_interrupted_review(short_alternative)
+
+    def _check_interrupted_review(self, short_alternative):
         from orchestrator import ai_editor_contract as contract
         from orchestrator.runtime import runtime_policy
+        from orchestrator.selection import evidence_recall
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -220,19 +232,28 @@ class ReadyWorkTests(unittest.TestCase):
 
             def run(binding):
                 return ai_editor._review_pool(manifest, sentence, shots, root, {}, exhaustive=True,
+                                             stop_at_short_alternative=short_alternative,
                                              resume_identity={"manifest_sha256": binding})
 
+            lookup = mock.Mock(return_value=(None, None))
             with (mock.patch.object(runtime_policy, "load_policy",
                                     return_value=runtime_policy.RuntimePolicy(prep_workers=2, api_workers=2)),
+                  mock.patch.object(evidence_recall, "_eligible", return_value=short_alternative),
+                  mock.patch.object(evidence_recall, "inspect", new=lookup),
                   mock.patch.object(ai_editor._RequiredReviewCheckpoint, "record", new=confirm_recorded),
                   mock.patch.object(ai_editor, "_review_media", return_value={}),
                   mock.patch.object(ai_editor, "_review", side_effect=interrupted)):
                 with self.assertRaisesRegex(RuntimeError, "review interrupted"):
                     run("frozen")
+            self.assertEqual(lookup.call_count, len(shots) if short_alternative else 0)
+            lookup.reset_mock()
             with (mock.patch.object(ai_editor, "_review_media", return_value={}),
+                  mock.patch.object(evidence_recall, "_eligible", return_value=short_alternative),
+                  mock.patch.object(evidence_recall, "inspect", new=lookup),
                   mock.patch.object(ai_editor, "_review", side_effect=observed) as review):
                 resumed = run("frozen")
                 self.assertEqual([call.args[2]["shot_id"] for call in review.call_args_list], ["b", "b"])
+                lookup.assert_not_called()
                 self.assertEqual([row["shot_id"] for row in resumed[0]], ["a", "b"])
                 self.assertEqual(resumed[1]["reason"], "NO_SUPPORT_AFTER_REVIEW")
                 (root / "a.jpg").write_bytes(b"updated evidence")

@@ -1265,7 +1265,7 @@ def _join_required_review_rounds(ids, shots, reviewed):
 
 
 class _RequiredReviewCheckpoint:
-    """Checkpoint completed reviews in batches during a single exhaustive wave."""
+    """Checkpoint completed reviews within a required round or wave."""
 
     def __init__(self, directory, binding):
         self.path = directory / "required_review_resume" / (binding[:24] + ".json")
@@ -1459,29 +1459,45 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         _save(directory / f"first_look_{sentence['index']:02d}.json",
               {"attempts": located, "focused_feasible": focused_ready})
     from . import evidence_queries, evidence_recall
-    library_alternative = False
-    if stop_at_short_alternative and evidence_recall._eligible(manifest, sentence):
-        for sid in ids:
-            if sid in reviewed_by_id:
-                continue
-            found, _ = evidence_recall.inspect(manifest, sentence, shots[sid], for_placement=True)
-            if (found and (not paper_checks or paper_claims.reusable(sentence["selling_points"], found))
-                    and feasible([found])):
-                reviewed_by_id[sid] = found
-                evidence_queries.record_hit(manifest, shots[sid], found)
-                library_alternative = True
-                break
     batches = ((offset, ids[offset:offset + ROUND_SIZE], False)
                for offset in range(0, len(ids), ROUND_SIZE))
     resume_key = None
-    if exhaustive and not stop_at_short_alternative and not focused_ready:
-        batches = _join_required_review_rounds(ids, shots, reviewed_by_id)
+    if exhaustive and not focused_ready:
+        if not stop_at_short_alternative:
+            batches = _join_required_review_rounds(ids, shots, reviewed_by_id)
         if resume_identity:
             from ..vision import evidence_store
-            resume_key = contract.digest(["exhaustive-review-v1", resume_identity,
+            mode = "short-alternative-review-v1" if stop_at_short_alternative else "exhaustive-review-v1"
+            resume_key = contract.digest([mode, resume_identity,
                                            evidence_store.protocol(manifest), bool(evidence_store.database()),
                                            sentence, ids,
                                            [reviewed_by_id[sid] for sid in ids if sid in reviewed_by_id]])
+    library_alternative = False
+    if stop_at_short_alternative and evidence_recall._eligible(manifest, sentence):
+        library_checkpoint = (directory / "required_review_resume" / f"{resume_key[:24]}-library.json"
+                              if resume_key else None)
+        no_library_cut = False
+        if library_checkpoint is not None:
+            try:
+                no_library_cut = json.loads(library_checkpoint.read_text(encoding="utf-8")) == {"binding": resume_key}
+            except (OSError, ValueError):
+                pass
+        if not no_library_cut:
+            for sid in ids:
+                if sid in reviewed_by_id:
+                    continue
+                found, _ = evidence_recall.inspect(manifest, sentence, shots[sid], for_placement=True)
+                if (found and (not paper_checks or paper_claims.reusable(sentence["selling_points"], found))
+                        and feasible([found])):
+                    reviewed_by_id[sid] = found
+                    evidence_queries.record_hit(manifest, shots[sid], found)
+                    library_alternative = True
+                    break
+            if not library_alternative and library_checkpoint is not None:
+                try:
+                    _save(library_checkpoint, {"binding": resume_key})
+                except OSError:
+                    pass
     for offset, candidates, can_overlap in batches:
         if library_alternative:
             break
@@ -1505,7 +1521,7 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
             continue
         # The current round is already required. Independent sources can finish
         # their followups before another candidate's initial review returns.
-        if not exhaustive and len(chunk) > 1:
+        if (not exhaustive or stop_at_short_alternative) and len(chunk) > 1:
             can_overlap = _verified_review_hashes(chunk, shots) is not None
         round_shots = dict(shots)
         for sid in (chunk if required and hints else []):
@@ -4513,6 +4529,15 @@ def _resume_display_round(manifest, analysis, plan, directory, narration_timing)
     _save(directory / 'plan.json', plan)
 
 
+def _selling_point_fallback_binding(manifest, plan, pending):
+    from ..vision import evidence_store
+
+    exclusions = {index: sorted(ids) for index, ids in qc_rejected_shots(manifest).items()}
+    return contract.digest([plan["resume_identity"], evidence_store.protocol(manifest),
+                            _editor_request_binding("", None)[-1], exclusions,
+                            plan["rows"], plan["coverage"], pending])
+
+
 def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_timing):
     """Place matched evidence first; only then exhaust for a shorter alternative.
 
@@ -4523,8 +4548,41 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
     """
     shots = {str(s['shot_id']): s for s in analysis['shots']}
     rejected = qc_rejected_shots(manifest)
-    expanded_indices = set()
-    shorter_window_tried = set()
+    pending = plan.get("pending_selling_point_review") or {}
+    expanded_indices = set(pending.get("expanded_indices", []))
+    shorter_window_tried = set(pending.get("shorter_window_tried", []))
+
+    def store_reviews(sentence, reason, reviews, coverage):
+        index = sentence["index"]
+        if (sentence["kind"] == "selling_point" and coverage.get("feasible")
+                and coverage.get("exhausted") is False and index not in shorter_window_tried):
+            shorter_window_tried.add(index)
+        else:
+            expanded_indices.add(index)
+        plan['coverage'][str(index)] = coverage
+        plan.setdefault('review_expansions', []).append({'index': index, 'reason': reason,
+                                                        'checked': coverage['checked']})
+        plan['_resume_rows'] = bool(plan.get('rows'))
+        _save(directory / 'plan.json', plan)
+        if not coverage.get('feasible'):
+            for review in reviews + plan.get('display_reviews', []):
+                if failure_fields(str(review.get('error', ''))):
+                    raise ValueError(review['error'])
+
+    def search_selling_point(sentence, reason):
+        index = sentence["index"]
+        reviews, coverage = _review_pool(
+            manifest, sentence, shots, directory, narration_timing or {}, exhaustive=True,
+            stop_at_short_alternative=index not in shorter_window_tried,
+            existing_reviews=plan["reviews"].get(str(index), []), excluded_ids=rejected.get(index, set()),
+            resume_identity=plan.get("resume_identity"))
+        plan["reviews"][str(index)] = reviews
+        plan.pop("pending_selling_point_review", None)
+        store_reviews(sentence, reason, reviews, coverage)
+
+    if pending:
+        sentence = next(s for s in plan["sentences"] if s["index"] == pending["index"])
+        search_selling_point(sentence, pending["reason"])
     while True:
         _resume_display_round(manifest, analysis, plan, directory, narration_timing)
         try:
@@ -4570,26 +4628,15 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
                 if coverage.get("exhausted") or (coverage.get("reason") != "KNOWN_WINDOWS_INFEASIBLE"
                                                   and index not in shorter_window_tried):
                     raise
-                previous = plan["reviews"].get(str(index), [])
-                reviews, coverage = _review_pool(manifest, sentence, shots, directory, narration_timing or {},
-                    exhaustive=True, stop_at_short_alternative=index not in shorter_window_tried,
-                    existing_reviews=previous, excluded_ids=rejected.get(index, set()),
-                    resume_identity=plan.get("resume_identity"))
-                plan["reviews"][str(index)] = reviews
-            if (sentence["kind"] == "selling_point" and coverage.get("feasible")
-                    and coverage.get("exhausted") is False and index not in shorter_window_tried):
-                shorter_window_tried.add(index)
-            else:
-                expanded_indices.add(index)
-            plan['coverage'][str(index)] = coverage
-            plan.setdefault('review_expansions', []).append({'index': index, 'reason': str(exc),
-                                                            'checked': coverage['checked']})
-            plan['_resume_rows'] = bool(plan.get('rows'))
-            _save(directory / 'plan.json', plan)
-            if not coverage.get('feasible'):
-                for review in reviews + plan.get('display_reviews', []):
-                    if failure_fields(str(review.get('error', ''))):
-                        raise ValueError(review['error'])
+                if plan.get("resume_identity"):
+                    pending = {"index": index, "reason": str(exc), "expanded_indices": sorted(expanded_indices),
+                               "shorter_window_tried": sorted(shorter_window_tried)}
+                    plan["pending_selling_point_review"] = {
+                        **pending, "binding": _selling_point_fallback_binding(manifest, plan, pending)}
+                    _save(directory / "plan.json", plan)
+                search_selling_point(sentence, str(exc))
+                continue
+            store_reviews(sentence, str(exc), reviews, coverage)
 
 
 def _display_candidate_ids(sentences):
@@ -4700,8 +4747,22 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                         plan["display_reviews"] = retained
                     else:
                         plan["reviews"][key] = retained
-        plan["phase"] = "selection_inventory"
         plan["attempt_run_id"] = manifest.get("_selection_attempt")
+        pending = previous.get("pending_selling_point_review")
+        if (resume_plan and not duration_resume and not plan.get("invalidated_review_groups")
+                and previous.get("phase") == "selection_edit" and isinstance(pending, dict)
+                and plan.get("rows") and any(s["index"] == pending.get("index") and s["kind"] == "selling_point"
+                                             for s in plan["sentences"])
+                and pending.get("binding") == _selling_point_fallback_binding(
+                    manifest, plan, {key: value for key, value in pending.items() if key != "binding"})):
+            plan["pending_selling_point_review"] = pending
+            plan["review_expansions"] = previous.get("review_expansions", [])
+            plan["phase"] = "selection_edit"
+            _save(directory / "plan.json", plan)
+            _edit_with_review_fallback(manifest, analysis, plan, directory, narration_timing)
+            _save(directory / "plan.json", plan)
+            return {**analysis, "ai_editor_plan": plan}
+        plan["phase"] = "selection_inventory"
         _save(directory / "plan.json", plan)
         if not plan.get("sentences"):
             plan["sentences"] = _inventory(manifest, shots, directory)

@@ -126,6 +126,63 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(plan['review_expansions'][0]['index'], 1)
         self.assertTrue(plan['_resume_rows'])
 
+    def test_prepare_continues_an_interrupted_selling_point_fallback_before_editing(self):
+        from orchestrator.vision import vision_analyzer
+
+        failure = editor.WindowFailure(1, "shot1", "EVIDENCE_SPAN_TOO_LONG")
+        steps = []
+        interrupt = False
+
+        def review(_manifest, sentence, shots, directory, timing, **kwargs):
+            index = sentence["index"]
+            exhaustive = kwargs.get("exhaustive", False)
+            steps.append(("review", index, exhaustive, kwargs.get("stop_at_short_alternative")))
+            if exhaustive and interrupt:
+                raise KeyboardInterrupt
+            feasible = index == 2 or exhaustive
+            coverage = {"checked": 1, "exhausted": False, "feasible": feasible, "uncertain": 0,
+                        "reason": "READY" if feasible else "KNOWN_WINDOWS_INFEASIBLE"}
+            return copy.deepcopy(self.reviews[str(index)]), coverage
+
+        def edit(_manifest, _analysis, plan, directory, timing):
+            steps.append(("edit",))
+            plan["ok"] = False
+            plan["rows"] = copy.deepcopy(self.rows)
+            if not plan["coverage"]["1"]["feasible"]:
+                raise failure
+            plan.update(ok=True, phase="selection_complete")
+
+        def prepare(root):
+            return editor.prepare(self.manifest, self.analysis, root)["ai_editor_plan"]
+
+        with (patch.object(vision_analyzer, "needs_vision", return_value=False),
+              patch.object(editor, "_inventory", return_value=copy.deepcopy(self.sentences)),
+              patch.object(editor, "_review_pool", side_effect=review),
+              patch.object(editor, "_edit_plan", side_effect=edit)):
+            expected = prepare(self.root / "uninterrupted")
+            steps.clear()
+            interrupt = True
+            with self.assertRaises(KeyboardInterrupt):
+                prepare(self.root / "interrupted")
+            saved = json.loads((self.root / "interrupted/ai_editor/plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["pending_selling_point_review"]["index"], 1)
+            self.assertFalse(saved["ok"])
+
+            steps.clear()
+            interrupt = False
+            actual = prepare(self.root / "interrupted")
+            self.assertEqual(steps, [("review", 1, True, True), ("edit",)])
+            for field in ("ok", "phase", "rows", "reviews", "coverage", "review_expansions"):
+                self.assertEqual(actual[field], expected[field], field)
+
+            # A changed checkpoint cannot send normal prepare straight to the fallback.
+            saved["rows"][0]["parts"][0]["source_start_us"] += 1
+            state = self.root / "interrupted/ai_editor/plan.json"
+            state.write_text(json.dumps(saved), encoding="utf-8")
+            steps.clear()
+            prepare(self.root / "interrupted")
+            self.assertNotEqual(steps[:1], [("review", 1, True, True)])
+
     def test_mismatches_keep_searching_until_feasible_match(self):
         sentence = copy.deepcopy(self.sentences[0])
         shots = {f'candidate{i}': {**self.shots[0], 'shot_id': f'candidate{i}'} for i in range(24)}
