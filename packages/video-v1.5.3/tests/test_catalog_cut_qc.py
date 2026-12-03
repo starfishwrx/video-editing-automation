@@ -170,6 +170,18 @@ class CatalogCutQcTests(unittest.TestCase):
         self.assertTrue(qc._dense_valid(reply, mapping))
         reply["checks"][0]["frames"] = [2, 4]
         self.assertFalse(qc._dense_valid(reply, mapping))
+        stage = {"kind": "pour", "frames": [2, 3], "observation": "合成帧", "tissue_outcome": "uncertain"}
+        self.assertTrue(qc._stage_valid(stage, "pour", mapping))
+        stage["frames"] = [2, 4]
+        self.assertFalse(qc._stage_valid(stage, "pour", mapping))
+
+    def test_composition_bridge_only_when_actual_window_continues(self):
+        first = {"index": 1, "text": "添加了吸水因子", "windows": [{"sha256": "a", "source_end": 3}]}
+        second = {"index": 2, "text": "吸收速度快", "windows": [{"sha256": "b", "source_start": 3}]}
+        roles = [{"role": "bridge"}, {"role": "absorption"}]
+        self.assertEqual(qc._groups([first, second], roles), [[2]])
+        second["windows"][0]["sha256"] = "a"
+        self.assertEqual(qc._groups([first, second], roles), [[1, 2]])
 
     def test_spoken_seconds_are_not_a_stopwatch_gate(self):
         response = {"verdict": "fail", "kind": "numeric", "observed": "倒入液体后被吸收", "reason": "未见秒表",
@@ -180,11 +192,32 @@ class CatalogCutQcTests(unittest.TestCase):
         response["observed"] = "未见倒液或吸收"
         self.assertEqual(qc._sentence_status(response, scope), "FAIL")
 
+    def test_partial_effect_requires_observed_before_after_frames(self):
+        response = {"verdict": "fail", "kind": "numeric", "observed": "倒蓝色液体后纸巾按压",
+                    "reason": "未见对比", "evidence": "none", "supported_selling_points": [],
+                    "uncovered_selling_points": ["20倍"]}
+        scope = {"texts": ["20倍吸收力嘎嘎能吸"]}
+        frames = [{"number": i} for i in range(1, 13)]
+        partial = {"verdict": "visible", "before_frame": 1, "after_frame": 4, "observation": "液体减少"}
+        self.assertTrue(qc._partial_valid(partial, frames))
+        self.assertEqual(qc._sentence_status(response, scope, partial), "PASS")
+        self.assertEqual(qc._rule_adjustment(response, scope, partial)["uncovered"], "具体倍数未证明")
+        partial["after_frame"] = 13
+        self.assertFalse(qc._partial_valid(partial, frames))
+
+    def test_fractional_source_start_keeps_current_displayed_frame(self):
+        item = {"path": "synthetic", "sha256": "identity", "source_start": 353734, "source_end": 566667}
+        with mock.patch.object(qc, "_source_timing", return_value=(30., 1.)):
+            seek, offset = qc._source_seek(item, 2.5)
+        self.assertAlmostEqual(seek, 10 / 30)
+        self.assertAlmostEqual(offset, (.353734 - 10/30) * 2.5)
+
     def test_truncated_source_window_cannot_supply_full_cut(self):
         scope = {"start": 0, "end": 1000000, "windows": [{"target_start": 0, "target_end": 1000000,
                  "source_start": 0, "source_end": 1000000, "path": str(self.media[0])}]}
         output = SimpleNamespace(returncode=0, stdout=b"frame=1\nprogress=end\n")
         with mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
+             mock.patch.object(qc, "_source_seek", return_value=(0, 0)), \
              mock.patch.object(qc.shutil, "which", return_value="ffmpeg"), \
              mock.patch.object(qc.subprocess, "run", return_value=output):
             with self.assertRaisesRegex(ValueError, "CUT_SOURCE_WINDOW_FRAME_COVERAGE_INCOMPLETE"):
@@ -193,11 +226,13 @@ class CatalogCutQcTests(unittest.TestCase):
     def test_short_frame_sheet_rejects_incomplete_decode(self):
         output = SimpleNamespace(returncode=0)
         (self.root / "short-frame-000.jpg").write_bytes(b"incomplete")
+        video = self.root / "actual-cut.mp4"
+        video.write_bytes(b"synthetic")
         with mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
              mock.patch.object(qc.shutil, "which", return_value="ffmpeg"), \
              mock.patch.object(qc.subprocess, "run", return_value=output):
             with self.assertRaisesRegex(ValueError, "SHORT_FRAME_EXTRACTION_FAILED"):
-                qc._short_sheet(self.root, self.media[0], {"kind": "sentence"})
+                qc._short_sheet(self.root, video, {"kind": "sentence"})
 
 
 if __name__ == "__main__":

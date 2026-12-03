@@ -18,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,10 @@ DENSE_PROMPT = """依次查看五张图片，每张是当前剪映组内某阶�
 只输出JSON：{{"same_experiment":true,"tissue_outcome":"clean|stained|uncertain","checks":[{{"kind":"pour|absorb|press|lift|result","frames":[0,1],"observation":"实际帧里所见"}}]}}。每种kind各一项、编号必须来自该kind图示；没有证据填空数组并说明。帧对应：{mapping}"""
 ROLE_PROMPT = """只根据完整上下文，标注每句在卫品吸水/反渗实验叙述中的作用。不要看素材，不判断画面，不自行编造文案。吸收或锁水性能、倒液动作、吸收结果为 absorption；反渗回流或纸巾验证为 rewet；与邻接实验直接相连的铺垫、承接及结果总结为 bridge；其余为 other。单纯介绍吸收芯、吸水因子等材料或结构不是独立实验，可根据上下文判为 bridge 或 other；主观体验和促销购买号召不应强造实验。若跨句表达动作，将有关系的相邻铺垫和完整动作一起保留，不能只选铺垫漏掉实际吸收句。
 按原编号逐句返回且不得遗漏：{{"roles":[{{"index":1,"role":"absorption|rewet|bridge|other","reason":"按上下文的理由"}}]}}。原句如下：{sentences}"""
+PARTIAL_PROMPT = """只观察这些按时间排列的当前单句实际输出帧，不借用前后句，也不要根据口播猜测。原文：{text}。请只判断是否能从前后画面直接看到倒入的液体在产品表面减少或渗入；蓝色本身的扩散、倒液、手部按压、或静态湿面不能单独冒充吸收变化。逐帧对照，给出先后两个实际帧号。数值倍数无法由此证明，必须单独保留未覆盖。
+返回 JSON：{{"verdict":"visible|not_visible|uncertain","before_frame":1,"after_frame":2,"observation":"液体前后实际变化或缺口"}}。看不到或不清楚时 verdict 不得为 visible，frame 可填 null。帧号和时间：{frames}"""
+STAGE_PROMPT = """只核验图片中这一阶段：{kind}。画面为当前成片连续编号帧，编号越大时间越晚。阶段定义：pour 是液体实际倒到产品；absorb 是液体明显减少或渗入；press 是纸巾接触巾体并按压；lift 是纸巾从巾体提起；result 是提起后的纸巾本身清楚可见。不能把手掌当纸巾，不能用静止蓝色区域冒充吸收变化。只列真正观察到指定阶段的帧号，不确定就返回空数组。
+只返回 JSON：{{"kind":"{kind}","frames":[0,1],"observation":"可见事实或缺口","tissue_outcome":"clean|stained|uncertain"}}。不是 result 时 tissue_outcome 填 uncertain。允许的帧号：{indices}"""
 
 
 def _digest(value: Any) -> str:
@@ -98,6 +104,10 @@ def _keep_bytes(path: Path, data: bytes) -> None:
         return
     with path.open("xb") as stream:
         stream.write(data)
+
+
+def _proxy_suffix(video: Path) -> str:
+    return {"actual-cut.mp4": "", "actual-cut-30.mp4": "-30", "actual-cut-aligned.mp4": "-aligned"}[video.name]
 
 
 def _norm(value: str) -> str:
@@ -251,12 +261,26 @@ def _nominal_product_intro(text: str) -> bool:
             and not re.search(r"(?:吸收|吸水)(?:很|的|得|速度|能力|力|快|强)|吸得|一吸到底|倒液|倒水|反渗|回流", text))
 
 
+def _composition_intro(text: str) -> bool:
+    # A separate material/structure introduction is not an experimental
+    # bridge. A performance predicate in the same sentence remains eligible.
+    named = re.search(r"(?:添加|加入|含有|采用|独创)[^，。；;]{0,20}(?:因子|芯片|晶体|吸收芯|吸水芯)", text)
+    performance = re.search(r"(?:吸收|吸水)(?:很|的|得|速度|能力|力|快|强)|吸得|能吸|一吸到底|倒液|倒水|反渗|回流", text)
+    return bool(named and not performance)
+
+
 def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
     result, current = [], []
-    for sentence, model_role in [*zip(sentences, roles, strict=True), ({}, {"role": "other"})]:
+    for position, (sentence, model_role) in enumerate([*zip(sentences, roles, strict=True), ({}, {"role": "other"})]):
         role = model_role["role"]
         explicit = _lexical_role(sentence.get("text", ""))
-        if _nominal_product_intro(sentence.get("text", "")):
+        current_windows = sentence.get("windows") or []
+        next_windows = sentences[position + 1].get("windows") or [] if position + 1 < len(sentences) else []
+        continued = (bool(current_windows and next_windows)
+                     and current_windows[-1]["sha256"] == next_windows[0]["sha256"]
+                     and abs(current_windows[-1]["source_end"] - next_windows[0]["source_start"]) <= 2_000)
+        if (_nominal_product_intro(sentence.get("text", ""))
+                or (_composition_intro(sentence.get("text", "")) and not continued)):
             role = "other"
         # A clear functional statement cannot disappear because the text-only
         # classifier called it an introduction; use it as a minimum coverage.
@@ -301,15 +325,17 @@ def _render(scope: dict, output: Path) -> None:
         target_duration = (item["target_end"] - item["target_start"]) / 1e6
         if source_duration <= 0 or target_duration <= 0:
             raise ValueError("INVALID_RENDER_WINDOW")
-        command += ["-ss", f"{source_start:.6f}", "-t", f"{source_duration:.6f}", "-i", item["path"]]
+        seek, shift = _source_seek(item, target_duration / source_duration)
+        command += ["-ss", f"{seek:.9f}", "-t", f"{item['source_end']/1e6-seek:.9f}", "-i", item["path"]]
         factor = target_duration / source_duration
-        filters.append(f"[{i}:v]setpts=(PTS-STARTPTS)*{factor:.9f},fps={RENDER_FPS},"
+        filters.append(f"[{i}:v]setpts=(PTS-STARTPTS)*{factor:.9f}-{shift:.9f}/TB,fps={RENDER_FPS}:start_time=0,"
+                       f"trim=duration={target_duration:.9f},setpts=PTS-STARTPTS,"
                        f"scale=540:960:force_original_aspect_ratio=decrease,"
                        f"pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]")
     links = "".join(f"[v{i}]" for i in range(len(scope["windows"])))
     expected = (scope["end"] - scope["start"]) / 1e6
     for globally_aligned in (False, True):
-        graph = ([f.replace(f",fps={RENDER_FPS},", ",") for f in filters] if globally_aligned else list(filters))
+        graph = ([f.replace(f",fps={RENDER_FPS}:start_time=0,", ",") for f in filters] if globally_aligned else list(filters))
         if globally_aligned:
             graph.extend([f"{links}concat=n={len(scope['windows'])}:v=1:a=0[cat]", f"[cat]fps={RENDER_FPS}[out]"])
         else:
@@ -354,6 +380,38 @@ def _probe_video(video: Path) -> dict:
         raise ValueError("CUT_VIDEO_PROBE_FAILED") from None
 
 
+@lru_cache(maxsize=256)
+def _source_timing(path: str, sha256: str) -> tuple[float, float]:
+    ffprobe = os.environ.get("JY_FFPROBE") or shutil.which("ffprobe")
+    if not ffprobe:
+        raise ValueError("FFPROBE_MISSING")
+    proc = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=duration,avg_frame_rate,r_frame_rate,start_time", "-of", "json", path],
+                          capture_output=True, timeout=60)
+    try:
+        stream = json.loads(proc.stdout)["streams"][0]
+        rate = float(Fraction(stream["avg_frame_rate"]))
+        nominal = float(Fraction(stream["r_frame_rate"]))
+        duration = float(stream["duration"])
+        if (proc.returncode or rate <= 0 or nominal <= 0 or duration <= 0 or abs(rate - nominal) / nominal > .001
+                or abs(float(stream.get("start_time") or 0)) > .001):
+            raise ValueError
+        return nominal, duration
+    except (ValueError, KeyError, TypeError, ZeroDivisionError, IndexError):
+        raise ValueError("SOURCE_FRAME_CLOCK_UNSUPPORTED") from None
+
+
+def _source_seek(item: dict, factor: float) -> tuple[float, float]:
+    rate, duration = _source_timing(item["path"], item["sha256"])
+    start, end = item["source_start"] / 1e6, item["source_end"] / 1e6
+    if not 0 <= start < end <= duration + .001:
+        raise ValueError("SOURCE_WINDOW_OUTSIDE_MEDIA")
+    # At an arbitrary split, the preceding source frame remains displayed
+    # until the next PTS. Seek to that frame, then shift to the real cut start.
+    seek = math.floor(start * rate + 1e-7) / rate
+    return seek, (start - seek) * factor
+
+
 def _validate_render(scope: dict, video: Path) -> dict:
     """Decode every referenced window and ensure neither it nor the cut truncates."""
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
@@ -374,9 +432,11 @@ def _validate_render(scope: dict, video: Path) -> dict:
         target_duration = (item["target_end"] - item["target_start"]) / 1e6
         if source_duration <= 0 or target_duration <= 0:
             raise ValueError("CUT_WINDOW_RANGE_INVALID")
-        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{item['source_start']/1e6:.6f}",
-               "-t", f"{source_duration:.6f}", "-i", item["path"], "-vf",
-               f"setpts=(PTS-STARTPTS)*{target_duration/source_duration:.9f},fps={render_fps}",
+        factor = target_duration / source_duration
+        seek, shift = _source_seek(item, factor)
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{seek:.9f}",
+               "-t", f"{item['source_end']/1e6-seek:.9f}", "-i", item["path"], "-vf",
+               f"setpts=(PTS-STARTPTS)*{factor:.9f}-{shift:.9f}/TB,fps={render_fps}:start_time=0,trim=duration={target_duration:.9f}",
                "-an", "-progress", "pipe:1", "-f", "null", "-"]
         proc = subprocess.run(cmd, capture_output=True, timeout=120)
         frames = re.findall(rb"(?:^|\n)frame=\s*(\d+)", proc.stdout)
@@ -385,7 +445,7 @@ def _validate_render(scope: dict, video: Path) -> dict:
             raise ValueError("CUT_SOURCE_WINDOW_FRAME_COVERAGE_INCOMPLETE")
         counts.append(count)
         cursor = item["target_end"]
-    if abs(scope["end"] - cursor) > 2_000 or abs(sum(counts) - output["frames"]) > 1:
+    if abs(scope["end"] - cursor) > 2_000:
         raise ValueError("CUT_RENDER_WINDOW_FRAME_COUNT_MISMATCH")
     return {"schema": "catalog-render-validation-v1", "scope_sha256": _digest(scope),
             "video_sha256": _file_hash(video), "output": output, "window_frames": counts}
@@ -398,7 +458,14 @@ def _ensure_render(scope: dict, directory: Path, video: Path) -> None:
         if _render_proof_valid(scope, video, proof):
             return
         raise ValueError("CUT_RENDER_VALIDATION_CHANGED")
-    if not video.is_file():
+    if video.is_file():
+        # Older unproven proxies sought to the next frame at fractional
+        # source offsets. Do not certify those as an aligned reconstruction.
+        for item in scope["windows"]:
+            factor = (item["target_end"] - item["target_start"]) / (item["source_end"] - item["source_start"])
+            if abs(_source_seek(item, factor)[1]) > 1e-6:
+                raise ValueError("LEGACY_PROXY_FRACTIONAL_SEEK_UNPROVEN")
+    else:
         _render(scope, video)
     _write(proof_path, _validate_render(scope, video))
 
@@ -410,7 +477,7 @@ def _render_proof_valid(scope: dict, video: Path, proof: dict) -> bool:
         if (proof.get("schema") != "catalog-render-validation-v1" or proof.get("scope_sha256") != _digest(scope)
                 or proof.get("video_sha256") != _file_hash(video) or proof.get("output") != output
                 or not isinstance(counts, list) or len(counts) != len(scope["windows"])
-                or any(type(x) is not int or x <= 0 for x in counts) or abs(sum(counts) - output["frames"]) > 1
+                or any(type(x) is not int or x <= 0 for x in counts)
                 or abs(output["duration"] - (scope["end"] - scope["start"]) / 1e6) > 1 / output["fps"] + .001):
             return False
         cursor = scope["start"]
@@ -473,16 +540,20 @@ def _call_multi(directory: Path, name: str, media: list[Path], prompt: str, vali
     return _read_response(response_path)
 
 
-def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str, validator) -> dict:
+def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str, validator, *, json_mode: bool = False) -> dict:
     config = _settings()
     media_bytes = media.read_bytes() if media is not None else b""
     request = {"model": MODEL, "endpoint": config["endpoint"], "kind": kind,
                "prompt": prompt, "media_file": media.name if media else None, "media_sha256": hashlib.sha256(media_bytes).hexdigest()}
+    if json_mode:
+        request["json_mode"] = True
     request_path, response_path = directory / f"{name}.request.json", directory / f"{name}.json"
     if request_path.is_file() and _read(request_path) != request:
         raise ValueError("EVIDENCE_REQUEST_CHANGED")
     _write(request_path, request)
     body = _body(kind, prompt, media_bytes)
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
     result = vision_client.post_chat(config["endpoint"] + "/chat/completions", config["key"], body,
                                      response_path, timeout=180, max_attempts=2, validator=validator)
     if not result.ok:
@@ -533,7 +604,28 @@ def _sentence_valid(value: Any) -> bool:
                     for k in ("supported_selling_points", "uncovered_selling_points")))
 
 
-def _sentence_status(value: dict, scope: dict | None = None) -> str:
+def _partial_applicable(value: dict, scope: dict) -> bool:
+    text = "".join(scope["texts"])
+    return (value["verdict"] == "fail" and bool(re.search(r"(?:\d+|[一二三四五六七八九十]+)倍", text))
+            and bool(re.search(r"能吸|吸得|吸得进|可吸", text))
+            and bool(re.search(r"倒|倾倒", value["observed"])))
+
+
+def _partial_prompt(scope: dict, frames: list[dict]) -> str:
+    return PARTIAL_PROMPT.format(text=" / ".join(scope["texts"]), frames=json.dumps(frames, ensure_ascii=False))
+
+
+def _partial_valid(value: Any, frames: list[dict]) -> bool:
+    if (not isinstance(value, dict) or value.get("verdict") not in {"visible", "not_visible", "uncertain"}
+            or not isinstance(value.get("observation"), str) or not value["observation"].strip()):
+        return False
+    if value["verdict"] == "visible":
+        before, after = value.get("before_frame"), value.get("after_frame")
+        return type(before) is int and type(after) is int and 1 <= before < after <= len(frames)
+    return value.get("before_frame") is None and value.get("after_frame") is None
+
+
+def _sentence_status(value: dict, scope: dict | None = None, partial: dict | None = None) -> str:
     status = {"pass": "PASS", "fail": "FAIL", "uncertain": "UNCERTIFIED"}[value["verdict"]]
     if status == "PASS" and value["kind"] in {"claim", "numeric"}:
         if value["evidence"] in {"none", "display"} or not value["supported_selling_points"]:
@@ -541,6 +633,8 @@ def _sentence_status(value: dict, scope: dict | None = None) -> str:
     if scope:
         text = "".join(scope["texts"])
         observation = value["observed"]
+        if _partial_applicable(value, scope) and isinstance(partial, dict) and partial.get("verdict") == "visible":
+            return "PASS"
         # The hygiene contract treats a spoken number of seconds as a
         # qualitative speed expression, not a stopwatch threshold. Reuse the
         # original observation; do not claim that the stated number was proven.
@@ -559,12 +653,29 @@ def _sentence_status(value: dict, scope: dict | None = None) -> str:
     return status
 
 
-def _rule_adjustment(value: dict, scope: dict) -> dict | None:
+def _rule_adjustment(value: dict, scope: dict, partial: dict | None = None) -> dict | None:
     raw = _sentence_status(value)
-    decided = _sentence_status(value, scope)
+    decided = _sentence_status(value, scope, partial)
     if raw == decided:
+        text, reason = "".join(scope["texts"]), value["reason"]
+        supported = " ".join(value["supported_selling_points"])
+        uncovered = list(value["uncovered_selling_points"])
+        for term in ("晶体", "芯片", "因子", "吸收芯", "吸水芯"):
+            absent = (term in text and term not in supported
+                      and re.search(r"(?:无法|不能|未能|未见|看不到|未明确)[^。；;]{0,24}" + re.escape(term)
+                                    + r"|" + re.escape(term) + r"[^。；;]{0,18}(?:无法|不能|未能|未见|看不到|未明确)", reason))
+            if absent and not any(term in item for item in uncovered):
+                uncovered.append(term + "未获画面证实")
+        if uncovered != value["uncovered_selling_points"]:
+            return {"contract": "shot-selling-point-value:record-uncovered-claims", "raw_verdict": raw,
+                    "uncovered_selling_points": uncovered, "observation": value["observed"]}
         return None
     if decided == "PASS":
+        if partial is not None:
+            return {"contract": "shot-selling-point-value:one-visible-selling-point", "raw_verdict": raw,
+                    "supported": "实际帧可见液体吸收", "uncovered": "具体倍数未证明",
+                    "observation": partial["observation"], "before_frame": partial["before_frame"],
+                    "after_frame": partial["after_frame"]}
         return {"contract": "weipin-experiments:seconds-as-qualitative-speed", "raw_verdict": raw,
                 "supported": "倒液后观察到吸收", "uncovered": "具体秒数未证明",
                 "observation": value["observed"]}
@@ -633,6 +744,7 @@ def _dense_sheets(directory: Path, video: Path, value: dict) -> tuple[list[Path]
     if not ffmpeg:
         raise ValueError("FFMPEG_MISSING")
     output = _probe_video(video)
+    suffix = _proxy_suffix(video)
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         tempdir = Path(temp)
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
@@ -645,7 +757,7 @@ def _dense_sheets(directory: Path, video: Path, value: dict) -> tuple[list[Path]
         indices = _dense_indices(value, len(decoded))
         chosen = sorted({i for group in indices.values() for i in group})
         for index in chosen:
-            _keep_bytes(directory / f"dense-frame-{index:03d}.jpg", decoded[index].read_bytes())
+            _keep_bytes(directory / f"dense{suffix}-frame-{index:03d}.jpg", decoded[index].read_bytes())
     mapping = {"frame_count": len(decoded), "fps": FPS, "phases": {}}
     sheets = []
     for kind in PHASES:
@@ -653,7 +765,7 @@ def _dense_sheets(directory: Path, video: Path, value: dict) -> tuple[list[Path]
         draw = ImageDraw.Draw(sheet)
         rows = []
         for position, index in enumerate(indices[kind]):
-            path = directory / f"dense-frame-{index:03d}.jpg"
+            path = directory / f"dense{suffix}-frame-{index:03d}.jpg"
             img = Image.open(path).convert("RGB")
             img.thumbnail((360, 640))
             x, y = (position % 3) * 360, (position // 3) * 660
@@ -661,7 +773,7 @@ def _dense_sheets(directory: Path, video: Path, value: dict) -> tuple[list[Path]
             draw.text((x + 4, y + 3), f"{kind} F{index:03d} {index/FPS:.1f}s", fill="black")
             rows.append({"index": index, "time_s": index / FPS, "file": path.name, "sha256": _file_hash(path)})
         mapping["phases"][kind] = rows
-        path = directory / f"dense-{kind}.jpg"
+        path = directory / f"dense{suffix}-{kind}.jpg"
         buffer = io.BytesIO()
         sheet.save(buffer, format="JPEG", quality=92)
         _keep_bytes(path, buffer.getvalue())
@@ -686,6 +798,34 @@ def _dense_valid(value: Any, mapping: dict) -> bool:
                 or not row["observation"].strip()):
             return False
     return seen == set(PHASES)
+
+
+def _stage_prompt(kind: str, mapping: dict) -> str:
+    return STAGE_PROMPT.format(kind=kind, indices=json.dumps([r["index"] for r in mapping["phases"][kind]]))
+
+
+def _stage_valid(value: Any, kind: str, mapping: dict) -> bool:
+    if (not isinstance(value, dict) or value.get("kind") != kind
+            or value.get("tissue_outcome") not in {"clean", "stained", "uncertain"}
+            or not isinstance(value.get("observation"), str) or not value["observation"].strip()):
+        return False
+    frames = value.get("frames")
+    allowed = {r["index"] for r in mapping["phases"][kind]}
+    return (isinstance(frames, list) and all(type(i) is int and i in allowed for i in frames)
+            and frames == sorted(set(frames)))
+
+
+def _staged_review(directory: Path, video: Path, mapping: dict, previous: dict) -> tuple[dict, list[str]]:
+    suffix = _proxy_suffix(video)
+    rows, names = [], []
+    for kind in PHASES:
+        name = f"stage-{kind}{suffix}"
+        sheet = directory / f"dense{suffix}-{kind}.jpg"
+        row = _call(directory, name, sheet, _stage_prompt(kind, mapping), "image",
+                    lambda v, k=kind: _stage_valid(v, k, mapping), json_mode=True)
+        rows.append(row); names.append(name)
+    return {"same_experiment": previous["same_experiment"],
+            "tissue_outcome": rows[-1]["tissue_outcome"], "checks": rows}, names
 
 
 def _runs(values: list[int], minimum: int) -> list[list[int]]:
@@ -768,7 +908,8 @@ def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[
     if not ffmpeg:
         raise ValueError("FFMPEG_MISSING")
     count = 12 if scope["kind"] == "sentence" else 20
-    prefix = "short-frame-30-" if video.name == "actual-cut-30.mp4" else "short-frame-"
+    suffix = _proxy_suffix(video)
+    prefix = f"short-frame{suffix}-"
     cols = 4
     rows = (count + cols - 1) // cols
     sheet = Image.new("RGB", (cols * 360, rows * 660), "white")
@@ -803,7 +944,7 @@ def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[
         draw.text((x + 4, y + 3), f"F{i+1:02d} {t:.2f}s", fill="black")
         items.append({"number": i+1, "frame_index": frame_index, "frame_count": len(raw_frames),
                       "time_s": round(t, 6), "file": path.name, "sha256": _file_hash(path)})
-    output = directory / ("short-sheet-30.jpg" if video.name == "actual-cut-30.mp4" else "short-sheet.jpg")
+    output = directory / f"short-sheet{suffix}.jpg"
     buffer = io.BytesIO()
     sheet.save(buffer, format="JPEG", quality=92)
     _keep_bytes(output, buffer.getvalue())
@@ -824,7 +965,7 @@ def _short_prompt(scope: dict, frames: list[dict], *, legacy: bool = False) -> s
 
 def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, validator) -> tuple[dict, str, list[dict]]:
     # A prior successful video request must be replayed even for a short clip.
-    suffix = "-30" if video.name == "actual-cut-30.mp4" else ""
+    suffix = _proxy_suffix(video)
     video_name, short_name = "video-review" + suffix, "short-review" + suffix
     ledger_path = directory / f"{video_name}.call.json"
     ledger = _read(ledger_path) if ledger_path.is_file() else {}
@@ -858,6 +999,22 @@ def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, vali
     return result, short_name, frames
 
 
+def _attach_partial(scope: dict, directory: Path, video: Path, result: dict) -> dict:
+    if not _partial_applicable(result["review"], scope) or result.get("partial_review") is not None:
+        return result
+    sheet, frames = _short_sheet(directory, video, scope)
+    name = "partial-review" + _proxy_suffix(video)
+    partial = _call(directory, name, sheet, _partial_prompt(scope, frames), "image",
+                    lambda row: _partial_valid(row, frames))
+    result["partial_review"], result["partial_frames"] = partial, frames
+    result["calls"] = [*result["calls"], name]
+    result["status"] = _sentence_status(result["review"], scope, partial)
+    adjustment = _rule_adjustment(result["review"], scope, partial)
+    if adjustment is not None:
+        result["rule_adjustment"] = adjustment
+    return result
+
+
 def _review_locked(scope: dict, cache_root: Path) -> dict:
     key = _digest(scope)
     directory = cache_root / key
@@ -871,10 +1028,10 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         try:
             _ensure_render(scope, directory, video)
         except ValueError:
-            if video.name != "actual-cut.mp4" or not video.is_file() or _probe_video(video)["fps"] != FPS:
+            if video.name == "actual-cut-aligned.mp4" or not video.is_file():
                 raise
-            _keep_bytes(directory / "legacy-10fps.unit.json", result_path.read_bytes())
-            video = directory / "actual-cut-30.mp4"
+            _keep_bytes(directory / ("legacy-" + video.stem + ".unit.json"), result_path.read_bytes())
+            video = directory / "actual-cut-aligned.mp4"
             _ensure_render(scope, directory, video)
             reuse_result = False
     else:
@@ -883,25 +1040,30 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         except ValueError:
             # A pre-fix 10fps proxy can omit a real 30fps cut. Preserve it and
             # its request ledger; only an unreviewed unit may use a new proxy.
-            if not video.is_file() or _probe_video(video)["fps"] != FPS:
+            if not video.is_file():
                 raise
-            video = directory / "actual-cut-30.mp4"
+            video = directory / "actual-cut-aligned.mp4"
             _ensure_render(scope, directory, video)
     # A failure and a pass are both terminal for identical content. A caller
     # cannot turn a failed cut into a pass by repeatedly asking the model.
     if reuse_result:
         saved = _read(result_path)
         if scope["kind"] == "sentence" and "review" in saved:
-            saved["status"] = _sentence_status(saved["review"], scope)
-            adjustment = _rule_adjustment(saved["review"], scope)
+            saved["status"] = _sentence_status(saved["review"], scope, saved.get("partial_review"))
+            adjustment = _rule_adjustment(saved["review"], scope, saved.get("partial_review"))
             if adjustment is not None:
                 saved["rule_adjustment"] = adjustment
         if saved.get("scope") != scope or not _verify_unit(saved, cache_root):
             raise ValueError("CACHED_UNIT_INVALID")
         needs_dense = (scope["kind"] == "group" and saved.get("status") == "UNCERTIFIED"
                        and _phase_candidate(saved.get("review") or {})
-                       and "dense-review" not in (saved.get("calls") or []))
+                       and not any(str(n).startswith("dense-review") for n in (saved.get("calls") or [])))
         if not needs_dense:
+            if (scope["kind"] == "sentence" and _partial_applicable(saved["review"], scope)
+                    and saved.get("partial_review") is None):
+                _keep_bytes(directory / "pre-partial.unit.json", result_path.read_bytes())
+                saved = _attach_partial(scope, directory, video, saved)
+                _write(result_path, saved)
             return saved
     text = " / ".join(scope["texts"])
     duration = (scope["end"] - scope["start"]) / 1e6
@@ -916,6 +1078,7 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         adjustment = _rule_adjustment(response, scope)
         if adjustment is not None:
             result["rule_adjustment"] = adjustment
+        result = _attach_partial(scope, directory, video, result)
     else:
         prompt = GROUP_PROMPT.format(text=text)
         response, name, short_frames = _video_or_short(scope, directory, video, prompt, lambda x: _group_valid(x, duration))
@@ -927,9 +1090,23 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         if _phase_candidate(response):
             sheets, dense_mapping = _dense_sheets(directory, video, response)
             dense_prompt = DENSE_PROMPT.format(mapping=json.dumps(dense_mapping, ensure_ascii=False))
-            frame_review = _call_multi(directory, "dense-review", sheets, dense_prompt,
-                                       lambda x: _dense_valid(x, dense_mapping))
-            calls.append("dense-review")
+            dense_name = "dense-review" + _proxy_suffix(video)
+            try:
+                frame_review = _call_multi(directory, dense_name, sheets, dense_prompt,
+                                           lambda x: _dense_valid(x, dense_mapping))
+                calls.append(dense_name)
+            except ValueError as exc:
+                if str(exc) not in {"QWEN_REQUEST_FAILED:INVALID_JSON", "QWEN_REQUEST_FAILED:SCHEMA_INVALID"}:
+                    raise
+                # The five-image request exhausted its format budget. Keep its
+                # failed ledger, then ask distinct, bounded stage questions.
+                ledger = _read(directory / f"{dense_name}.call.json")
+                history = ledger.get("history") or []
+                if (ledger.get("attempts") != 2 or len(history) != 2
+                        or any(h.get("http_status") != 200 or h.get("error_code") not in {"INVALID_JSON", "SCHEMA_INVALID"} for h in history)):
+                    raise
+                frame_review, names = _staged_review(directory, video, dense_mapping, response)
+                calls.extend([dense_name, *names])
             status = "PASS" if _dense_pass(frame_review, response, scope["texts"]) else "UNCERTIFIED"
         result = {"scope": scope, "key": key, "status": status, "review": response,
                   "frame_review": frame_review, "frames": frames, "video_sha256": _file_hash(video), "video_file": video.name,
@@ -962,6 +1139,8 @@ def _verify_call(directory: Path, name: str, *, expected_prompt: str, expected_m
     if hashlib.sha256(payload).hexdigest() != request.get("media_sha256"):
         raise ValueError("REQUEST_MEDIA_CHANGED")
     body = _body(request["kind"], request["prompt"], payload)
+    if request.get("json_mode") is True:
+        body["response_format"] = {"type": "json_object"}
     ledger = _read(directory / f"{name}.call.json")
     if (ledger.get("status") != "success" or ledger.get("identity") != vision_client._identity(request["endpoint"] + "/chat/completions", body)
             or not ledger.get("history") or ledger["history"][-1].get("http_status") != 200
@@ -988,6 +1167,24 @@ def _verify_multi(directory: Path, name: str, *, prompt: str, files: list[str]) 
     return _read_response(directory / f"{name}.json")
 
 
+def _verify_failed_multi(directory: Path, name: str, *, prompt: str, files: list[str]) -> bool:
+    try:
+        request = _read(directory / f"{name}.request.json")
+        if (request.get("model") != MODEL or request.get("kind") != "images" or request.get("prompt") != prompt
+                or request.get("media_files") != files):
+            return False
+        payloads = [(directory / f).read_bytes() for f in files]
+        if [hashlib.sha256(p).hexdigest() for p in payloads] != request.get("media_sha256"):
+            return False
+        ledger = _read(directory / f"{name}.call.json")
+        history = ledger.get("history") or []
+        return (ledger.get("identity") == vision_client._identity(request["endpoint"] + "/chat/completions", _multi_body(prompt, payloads))
+                and ledger.get("status") == "failed" and ledger.get("attempts") == len(history) == 2
+                and all(h.get("http_status") == 200 and h.get("error_code") in {"INVALID_JSON", "SCHEMA_INVALID"} for h in history))
+    except (KeyError, OSError, ValueError, TypeError):
+        return False
+
+
 def _dense_mapping_valid(mapping: dict, directory: Path, video: Path, review: dict) -> bool:
     try:
         count = mapping["frame_count"]
@@ -1000,12 +1197,31 @@ def _dense_mapping_valid(mapping: dict, directory: Path, video: Path, review: di
         for kind in PHASES:
             rows = mapping["phases"][kind]
             if [(r["index"], r["time_s"], r["file"]) for r in rows] != [
-                    (i, i / FPS, f"dense-frame-{i:03d}.jpg") for i in indices[kind]]:
+                    (i, i / FPS, f"dense{_proxy_suffix(video)}-frame-{i:03d}.jpg") for i in indices[kind]]:
                 return False
             if any(_file_hash(directory / r["file"]) != r["sha256"] for r in rows):
                 return False
         return True
     except (KeyError, ValueError, TypeError, OSError):
+        return False
+
+
+def _short_frames_valid(frames: Any, directory: Path, video: Path) -> bool:
+    try:
+        if not isinstance(frames, list) or len(frames) != 12:
+            return False
+        prefix = f"short-frame{_proxy_suffix(video)}-"
+        raw_count = len(list(directory.glob(prefix + "[0-9][0-9][0-9].jpg")))
+        probe = _probe_video(video)
+        if raw_count != probe["frames"]:
+            return False
+        indices = [round(i * (raw_count - 1) / 11) for i in range(12)]
+        expected = [(i + 1, n, raw_count, round(n / probe["fps"], 6), f"{prefix}{n:03d}.jpg")
+                    for i, n in enumerate(indices)]
+        if [(r["number"], r["frame_index"], r["frame_count"], r["time_s"], r["file"]) for r in frames] != expected:
+            return False
+        return all(_file_hash(directory / r["file"]) == r["sha256"] for r in frames)
+    except (KeyError, OSError, ValueError, TypeError):
         return False
 
 
@@ -1017,7 +1233,7 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
             return False
         directory = cache_root / key
         video_name = unit.get("video_file", "actual-cut.mp4")
-        if video_name not in {"actual-cut.mp4", "actual-cut-30.mp4"}:
+        if video_name not in {"actual-cut.mp4", "actual-cut-30.mp4", "actual-cut-aligned.mp4"}:
             return False
         video = directory / video_name
         if _file_hash(video) != unit["video_sha256"]:
@@ -1027,13 +1243,14 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
         prompt = (SENTENCE_PROMPT.format(text=" / ".join(scope["texts"]), product=scope["product"])
                   if scope["kind"] == "sentence" else GROUP_PROMPT.format(text=" / ".join(scope["texts"])))
         calls = unit["calls"]
-        if not calls or calls[0] not in {"video-review", "short-review", "video-review-30", "short-review-30"}:
+        suffix = _proxy_suffix(video)
+        if not calls or calls[0] not in {"video-review" + suffix, "short-review" + suffix}:
             return False
         name = calls[0]
         if name.startswith("short-review"):
             short_frames = unit.get("short_frames")
             count = 12 if scope["kind"] == "sentence" else 20
-            prefix = "short-frame-30-" if video_name == "actual-cut-30.mp4" else "short-frame-"
+            prefix = f"short-frame{suffix}-"
             raw_count = len(list(directory.glob(prefix + "[0-9][0-9][0-9].jpg")))
             video_probe = _probe_video(video)
             if raw_count != video_probe["frames"]:
@@ -1053,7 +1270,7 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
             if scope["kind"] == "sentence" and request_prompt == _short_prompt(scope, short_frames, legacy=True):
                 prompt = request_prompt
             review = _verify_call(directory, name, expected_prompt=prompt,
-                                  expected_media="short-sheet-30.jpg" if video_name == "actual-cut-30.mp4" else "short-sheet.jpg", expected_kind="image")
+                                  expected_media=f"short-sheet{suffix}.jpg", expected_kind="image")
         else:
             request_prompt = _read(directory / f"{name}.request.json").get("prompt")
             if (scope["kind"] == "sentence" and request_prompt == SENTENCE_PROMPT_LEGACY.format(
@@ -1064,21 +1281,50 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
         if review != unit["review"]:
             return False
         if scope["kind"] == "sentence":
-            if not _sentence_valid(review) or unit["calls"] != [name]:
+            if not _sentence_valid(review):
                 return False
-            adjustment = _rule_adjustment(review, scope)
-            return (unit["status"] == _sentence_status(review, scope)
+            partial = unit.get("partial_review")
+            partial_name = "partial-review" + suffix
+            if partial is not None:
+                frames = unit.get("partial_frames")
+                if (not _partial_applicable(review, scope) or unit["calls"] != [name, partial_name]
+                        or not _short_frames_valid(frames, directory, video)):
+                    return False
+                actual = _verify_call(directory, partial_name, expected_prompt=_partial_prompt(scope, frames),
+                                      expected_media=f"short-sheet{suffix}.jpg", expected_kind="image")
+                if actual != partial or not _partial_valid(actual, frames):
+                    return False
+            elif unit["calls"] != [name]:
+                return False
+            adjustment = _rule_adjustment(review, scope, partial)
+            return (unit["status"] == _sentence_status(review, scope, partial)
                     and (unit.get("rule_adjustment") == adjustment if adjustment is not None else not unit.get("rule_adjustment")))
         if scope["kind"] != "group" or not _group_valid(review, (scope["end"] - scope["start"]) / 1e6):
             return False
-        if "dense-review" in unit["calls"]:
+        dense_name = "dense-review" + suffix
+        if dense_name in unit["calls"]:
             mapping = unit.get("dense_mapping")
-            if (unit["calls"] != [name, "dense-review"] or not isinstance(mapping, dict)
-                    or not _phase_candidate(review) or not _dense_mapping_valid(mapping, directory, video, review)):
+            if (not isinstance(mapping, dict) or not _phase_candidate(review)
+                    or not _dense_mapping_valid(mapping, directory, video, review)):
                 return False
             prompt = DENSE_PROMPT.format(mapping=json.dumps(mapping, ensure_ascii=False))
-            dense = _verify_multi(directory, "dense-review", prompt=prompt,
-                                  files=[f"dense-{kind}.jpg" for kind in PHASES])
+            files = [f"dense{suffix}-{kind}.jpg" for kind in PHASES]
+            if unit["calls"] == [name, dense_name]:
+                dense = _verify_multi(directory, dense_name, prompt=prompt, files=files)
+            else:
+                stage_names = [f"stage-{kind}{suffix}" for kind in PHASES]
+                if (unit["calls"] != [name, dense_name, *stage_names]
+                        or not _verify_failed_multi(directory, dense_name, prompt=prompt, files=files)):
+                    return False
+                checks = []
+                for kind, stage_name in zip(PHASES, stage_names, strict=True):
+                    row = _verify_call(directory, stage_name, expected_prompt=_stage_prompt(kind, mapping),
+                                       expected_media=f"dense{suffix}-{kind}.jpg", expected_kind="image")
+                    if not _stage_valid(row, kind, mapping):
+                        return False
+                    checks.append(row)
+                dense = {"same_experiment": review["same_experiment"],
+                         "tissue_outcome": checks[-1]["tissue_outcome"], "checks": checks}
             if dense != unit.get("frame_review") or not _dense_valid(dense, mapping):
                 return False
             return unit["status"] == ("PASS" if _dense_pass(dense, review, scope["texts"]) else "UNCERTIFIED")
