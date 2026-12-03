@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import wave
 
 from . import evaluation as pe
 
@@ -61,10 +63,16 @@ def qc_statuses(task_dir: Path, done: dict, draft_root: Path, *, task=None) -> l
             report = pe.read(path)
             task_path = task_dir / "task.json"
             scope = task if task is not None else (pe.read(task_path) if task_path.is_file() else {})
-            status = pe.visual_qc_contract.report_status(report, report_dir=path.parent, manifest=scope)
-            if not pe.visual_qc_contract.report_matches_draft(report, draft):
-                status = "UNCERTIFIED"
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            if "catalog_draft" in scope:
+                from tools.acceptance import catalog_draft as catalog_intake
+                status = catalog_intake.qc_status(report, draft=draft, task=scope, report_dir=path.parent)
+                if status == "PASS":
+                    catalog_intake.windows_check(scope, draft)
+            else:
+                status = pe.visual_qc_contract.report_status(report, report_dir=path.parent, manifest=scope)
+                if not pe.visual_qc_contract.report_matches_draft(report, draft):
+                    status = "UNCERTIFIED"
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError, wave.Error):
             status = "UNCERTIFIED"
         statuses.append(status)
     return statuses

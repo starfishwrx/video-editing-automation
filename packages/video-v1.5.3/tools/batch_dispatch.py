@@ -72,7 +72,7 @@ def product_key(task: dict) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def formal_delivery_count(receipt: dict) -> int:
+def formal_delivery_count(receipt: dict, task: dict | None = None) -> int:
     """Count verified *draft* deliveries, not exported MP4s (legacy API name)."""
     if receipt.get("distribution_status") != "SHIPPED_VERIFIED":
         return 0
@@ -81,8 +81,15 @@ def formal_delivery_count(receipt: dict) -> int:
         if not isinstance(row, dict) or row.get("status") != "PASS" or not row.get("report"):
             continue
         report = _read(Path(row["report"]))
-        if (report_status(report) == "PASS" and report.get("draft")
-                and report_matches_draft(report, Path(report["draft"]))):
+        if task and "catalog_draft" in task:
+            from tools.workflow import catalog_intake
+            draft = Path(str(report.get("draft") or ""))
+            passed_report = bool(report.get("draft")) and catalog_intake.qc_status(
+                report, draft=draft, task=task, report_dir=Path(row["report"]).parent) == "PASS"
+        else:
+            passed_report = (report_status(report) == "PASS" and report.get("draft")
+                             and report_matches_draft(report, Path(report["draft"])))
+        if passed_report:
             passed.add(str(row.get("draft")))
     delivered = {str(row.get("draft_name")) for row in receipt.get("distribution_receipts", [])
                  if isinstance(row, dict) and row.get("draft_name")
@@ -100,8 +107,15 @@ def _qc_pending(task: dict, work: Path) -> bool:
         for name in done["drafts"]:
             row = reports.get(name) or {}
             report = _read(Path(row["report"])) if row.get("report") else {}
-            if (row.get("status") != "PASS" or report_status(report) != "PASS"
-                    or not report.get("draft") or not report_matches_draft(report, Path(report["draft"]))):
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                current = (catalog_intake.qc_status(report, draft=Path(report["draft"]), task=task,
+                            report_dir=Path(row["report"]).parent)
+                           if report.get("draft") and row.get("report") else "UNCERTIFIED")
+            else:
+                current = (report_status(report) if report.get("draft") and
+                           report_matches_draft(report, Path(report["draft"])) else "UNCERTIFIED")
+            if row.get("status") != "PASS" or current != "PASS":
                 return True
     if any(row.get("status") not in {"PASS", "PASS_WITH_GAPS", "PASS_WITH_DEGRADED"}
            for row in done.get("qc_reports", []) if isinstance(row, dict)):
@@ -220,6 +234,10 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
         facts[name] = selected_media.get(name)
     if report.get("ready") and check_narration:
         try:
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                catalog_intake.selected_inputs(task)
+                return {"ready": True, "reason": None, "runtime": facts}
             segments = fixed_narration_segments(task)
             if segments:
                 validate_explicit_audio(segments, ROOT, ffprobe=str(facts.get("ffprobe") or "ffprobe"))
@@ -284,8 +302,9 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     task = {key: value for key, value in task.items() if not key.startswith("_dispatch_")}
     task_dir = work / task["record_id"]
     task_dir.mkdir(parents=True, exist_ok=True)
-    path = task_dir / "task.json"
-    prior_deliveries = formal_delivery_count(_read(task_dir / "done.json"))
+    # A proposed catalog revision must not overwrite the currently frozen task.
+    path = task_dir / ("catalog_candidate.json" if "catalog_draft" in task and stage == "build" else "task.json")
+    prior_deliveries = formal_delivery_count(_read(task_dir / "done.json"), task)
     if stage in {"qc", "delivery"}:
         if not path.is_file():
             raise ValueError("TASK_SNAPSHOT_REQUIRED_FOR_RESUME")
@@ -302,7 +321,7 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
         timeout=max(1, float(env["JY_TASK_DEADLINE_EPOCH"]) - time.time()) + 30)
     atomic_write_text(task_dir / "dispatch_worker.log", (proc.stdout or "") + "\n" + (proc.stderr or ""))
     receipt = _read(task_dir / "done.json")
-    deliveries = max(0, formal_delivery_count(receipt) - prior_deliveries) if proc.returncode == 0 else 0
+    deliveries = max(0, formal_delivery_count(receipt, task) - prior_deliveries) if proc.returncode == 0 else 0
     preflight_only = (receipt.get("status") == "ERROR" and any(
         isinstance(row, dict) and row.get("preflight_only") is True for row in receipt.get("failures") or []))
     return {"record_id": task["record_id"], "stage": stage, "rc": proc.returncode,
@@ -371,7 +390,15 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
             task["_dispatch_admitted_clock"] = started_clock
             task["_dispatch_wait_origin"] = "supervisor_admission"
             unique.append(task)
-    pending = [(task, "build" if task.get("force_rebuild") else resume_stage if resume_stage in {"qc", "delivery"} else
+    def is_catalog_revision(task):
+        if resume_stage or "catalog_draft" not in task:
+            return False
+        from tools.workflow.catalog_intake import revision_allowed
+        task_dir = work / task["record_id"]
+        return revision_allowed(task, task_dir, _read(task_dir / "done.json"))
+
+    pending = [(task, "build" if task.get("force_rebuild") or is_catalog_revision(task)
+                else resume_stage if resume_stage in {"qc", "delivery"} else
                 "qc" if not resume_stage and _qc_pending(task, work) else "build") for task in unique]
     pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)  # stable FIFO
     if dry_run:
@@ -416,7 +443,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     and not (previous.get("first_pass_cohort_id") == saved.get("cohort") and previous.get("terminal_state") == "DELIVERED")):
                 retained_cohort = saved.get("cohort")
             if (not retained_cohort and not task.get("force_rebuild") and not resume_stage
-                    and previous.get("terminal_state") == "DELIVERED" and formal_delivery_count(previous) >= max(1, int(task.get("count") or 1))):
+                    and previous.get("terminal_state") == "DELIVERED" and formal_delivery_count(previous, task) >= max(1, int(task.get("count") or 1))):
                 continue
             cohort = retained_cohort or run_file.stem
             task["_dispatch_first_pass_cohort"] = cohort
@@ -506,12 +533,13 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     requested_stage = task.get("_dispatch_resume_stage") or resume_stage
                     if not requested_stage:
                         previous = _read(task_work / task["record_id"] / "done.json")
-                        if not task.get("force_rebuild") and formal_delivery_count(previous) >= max(1, int(task.get("count") or 1)):
+                        if not task.get("force_rebuild") and formal_delivery_count(previous, task) >= max(1, int(task.get("count") or 1)):
                             pending.remove((task, stage))
                             record({"record_id": task["record_id"], "status": "ALREADY_DELIVERED",
                                     "stage": "complete", "formal_deliveries": 0})
                             continue
-                    if stage not in {"qc", "delivery"} and task["record_id"] not in preflight_results:
+                    if (stage not in {"qc", "delivery"} and task["record_id"] not in preflight_results
+                            and "catalog_draft" not in task):
                         voice_error = _voice_error(task)
                         audio_error = voice_error or _bgm_error(task)
                         if audio_error:
@@ -543,7 +571,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                                 "error": "ENVIRONMENT_PRECHECK_FAILED: " + str(checked.get("reason") or "NOT_READY"),
                                 "retryable": True, "formal_deliveries": 0})
                         continue
-                    if stage in {"qc", "delivery"} or rid in frozen_builds:
+                    if stage in {"qc", "delivery"} or rid in frozen_builds or "catalog_draft" in task:
                         if sum(kind == "task" for kind, *_ in futures.values()) >= policy.task_workers:
                             continue
                     elif key in failed:
@@ -641,7 +669,10 @@ def main(argv=None) -> int:
         with slot("production_task", policy.task_workers, slot_dir=Path(policy.slot_dir), timeout=0) as admission:
             if not admission.acquired:
                 raise RuntimeError("DISPATCH_TASK_CAPACITY_EXCEEDED")
-            if args.stage in {"qc", "delivery"}:
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                catalog_intake.process(task, stage=args.stage, worker=batch_worker)
+            elif args.stage in {"qc", "delivery"}:
                 batch_worker.resume_task_qc(task, delivery_only=args.stage == "delivery")
             else:
                 task.update(retry_deferred=True, retry_error=True)

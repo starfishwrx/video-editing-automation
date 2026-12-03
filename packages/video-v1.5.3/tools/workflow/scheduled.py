@@ -129,6 +129,15 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     from tools.first_pass import revision_work_root
     if revision_work_root(task, work) != work:
         return "build", "NEW_SCRIPT_REVISION"
+    if "catalog_draft" in task and (directory / "eval" / "active_contract.json").exists():
+        from tools.workflow import catalog_intake
+        task_path = directory / "task.json"
+        frozen_task = _read(task_path) if task_path.is_file() else {}
+        pending_path = directory / "catalog_revision_pending.json"
+        pending = _read(pending_path) if pending_path.is_file() else {}
+        differs = _input_key(frozen_task) != _input_key(task)
+        if (differs or pending.get("status") == "PENDING") and catalog_intake.revision_allowed(task, directory, done):
+            return "build", "CATALOG_NEW_DRAFT_REVISION"
     if prior and prior.get("input_key") != _input_key(task):
         # A scheduled tick is not permission to overwrite a frozen run. Queue
         # edits require a new record or explicit, targeted recovery/reset.
@@ -243,6 +252,8 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             if "attempt" in row:
                 return
             prior = records.setdefault(rid.casefold(), {"input_key": _input_key(tasks_by_id[rid])})
+            if actual_stage == "build" and row.get("reason") == "CATALOG_NEW_DRAFT_REVISION":
+                prior["input_key"] = _input_key(tasks_by_id[rid])
             key = actual_stage + "_attempts"
             prior[key] = int(prior.get(key, 0)) + 1
             prior.update(last_stage=actual_stage, last_attempt_at=_now(), retryable=False)

@@ -39,14 +39,25 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
                 else pathlib.Path("") for row in report_rows]
     qc_payloads = [read_json(path) if path.is_file() else {} for path in qc_files]
     qc_payloads = [row if isinstance(row, dict) else {} for row in qc_payloads]
-    statuses = [pe.visual_qc_contract.report_status(row) for row in qc_payloads]
+    catalog = "catalog_draft" in task
+    statuses = []
     seen_drafts = set()
     qc_identity_valid = len(report_rows) == len(outputs) and bool(outputs)
-    for ref, report in zip(report_rows, qc_payloads):
+    for ref, report, path in zip(report_rows, qc_payloads, qc_files):
         draft_name = ref.get("draft") if isinstance(ref, dict) else None
         target = output_by_name.get(str(draft_name))
-        if (target is None or str(draft_name) in seen_drafts
-                or not pe.visual_qc_contract.report_matches_draft(report, target)):
+        if catalog and target is not None:
+            from tools.acceptance import catalog_draft as catalog_intake
+            try:
+                status = catalog_intake.qc_status(report, draft=target, task=task, report_dir=path.parent)
+                identity_ok = status in {"PASS", "FAIL"}
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+                status, identity_ok = "UNCERTIFIED", False
+        else:
+            status = pe.visual_qc_contract.report_status(report)
+            identity_ok = bool(target is not None and pe.visual_qc_contract.report_matches_draft(report, target))
+        statuses.append(status)
+        if target is None or str(draft_name) in seen_drafts or not identity_ok:
             qc_identity_valid = False
         if target is not None:
             seen_drafts.add(str(draft_name))
@@ -59,13 +70,17 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
                  "PASS" if len(statuses) == len(drafts) and statuses and qc_identity_valid
                  and all(s == "PASS" for s in statuses)
                  else "UNCERTIFIED")
-    contract_status = ("VALIDATED" if len(qc_payloads) == len(drafts) and qc_payloads and qc_identity_valid
+    contract_status = ("VALIDATED" if catalog and qc_identity_valid and statuses
+                       and all(s in {"PASS", "FAIL"} for s in statuses) else
+                       "VALIDATED" if not catalog and len(qc_payloads) == len(drafts) and qc_payloads and qc_identity_valid
                        and all(isinstance(row.get("response_contract"), dict)
                                and row["response_contract"].get("status") == "VALIDATED"
                                and status in {"PASS", "PASS_WITH_DEGRADED", "FAIL"}
                                for row, status in zip(qc_payloads, statuses)) else "UNCERTIFIED")
+    if catalog:
+        from tools.acceptance.catalog_cut_qc import SCHEMA as catalog_qc_version
     qc = dict(binding, qc_status=qc_status, contract_status=contract_status,
-              response_version=(qc_payloads[0].get("response_contract", {}).get("version")
+              response_version=(catalog_qc_version if catalog else qc_payloads[0].get("response_contract", {}).get("version")
                                 if qc_payloads and len({r.get("response_contract", {}).get("version") for r in qc_payloads}) == 1
                                 else "MIXED_OR_MISSING"),
               status="FAIL" if qc_status == "FAIL" else "PASS" if qc_status in {"PASS", "PASS_WITH_DEGRADED"} else "UNCERTIFIED",
