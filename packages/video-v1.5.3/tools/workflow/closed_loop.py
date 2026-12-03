@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import time
 from typing import Any
+from urllib.parse import unquote, urlsplit
 from tools.draft_delivery import archive_shared_copy, verify_existing_shared_tree, verify_shared_tree
 from tools.acceptance import delivery_gate
 from tools.acceptance.task_review import validate_draft_package
@@ -297,8 +298,36 @@ def _table_cell_matches(field: str, actual: Any, expected: Any) -> bool:
             target = match[2]
             if target.startswith('http://\\\\'):
                 target = target[7:]
+            elif isinstance(expected, str) and expected.startswith('\\\\'):
+                # Base renders some UNC links as a percent-encoded HTTP URL.
+                try:
+                    url = urlsplit(target)
+                except ValueError:
+                    return False
+                if url.scheme in {'http', 'https'} and url.netloc and not (url.query or url.fragment):
+                    target = '\\\\' + url.netloc + unquote(url.path).replace('/', '\\')
             return match[1] == expected and target == expected
     return actual == expected
+
+
+def _catalog_order_conflict(cells: dict, task: dict, parent: str) -> list[str]:
+    """A completed cut belongs to one order and may have outlived that order's inputs."""
+    changed = []
+    expected = {"脚本文案": "script", "视频标题": "title", "配音名称": "voice"}
+    for field, key in expected.items():
+        if key in task and cells.get(field) != task[key]:
+            changed.append(field)
+    if task.get("material_dir"):
+        value = cells.get("分镜素材")
+        if not _table_cell_matches("草稿文件", value, task["material_dir"]):
+            changed.append("分镜素材")
+    destination = cells.get("草稿文件")
+    same_destination = bool(destination) and _table_cell_matches("草稿文件", destination, parent)
+    if (destination or "已完成" in (cells.get("任务状态") or [])) and not same_destination:
+        changed.append("草稿文件")
+    if not same_destination and "bgm" in task and (cells.get("BGM名称") or "") != (task["bgm"] or ""):
+        changed.append("BGM名称")
+    return changed
 
 
 def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib.Path) -> dict[str, Any]:
@@ -324,6 +353,15 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
         title = bgm_title(source)
         if title and title not in titles:
             titles.append(title)
+    if not titles and task.get("catalog_draft"):
+        # Plain catalog drafts store the editor's music choice in the same
+        # prepared BGM receipt that passed the frozen-audio audit above.
+        edl = read_json(pathlib.Path(task["catalog_draft"]["edl"]))
+        receipt_path = (edl.get("provenance") or {}).get("bgm_receipt")
+        if receipt_path:
+            selected = read_json(pathlib.Path(receipt_path)).get("selected") or {}
+            if selected.get("title"):
+                titles.append(selected["title"])
     if titles:
         patch['BGM名称'] = '\n'.join(titles)
     payload = {"update_records": {record_id: patch}}
@@ -352,6 +390,25 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
                'target_identity': target_identity, 'task_identity': task_identity, 'write_acknowledged': ack,
                'readback_verified': False, 'retryable': True, 'resume_stage': 'qc', 'phase': 'delivery',
                'next_action': 'retry_table_readback', 'created_at': time.strftime('%Y-%m-%d %H:%M:%S')}
+    read_args = ['base', '+record-get', '--base-token', base_token, '--table-id', table_id,
+                 '--as', lark_actor(), '--format', 'json', '--record-id', record_id]
+    if task.get("catalog_draft") and not ack:
+        look = lark_command(read_args, executable=lark_cli_executable(), profile=profile)
+        try:
+            response = subprocess.run(look, capture_output=True, text=True, encoding='utf-8',
+                                      errors='replace', timeout=30)
+            content = json.loads(response.stdout or '{}')
+            cells = _table_readback_cells(content, record_id) if (
+                response.returncode == 0 and isinstance(content, dict) and content.get('ok') is True) else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+            cells = {}
+        conflicts = _catalog_order_conflict(cells, task, parent) if cells else []
+        if not cells or conflicts:
+            receipt.update(status='TABLE_ORDER_CHANGED' if cells else 'TABLE_ORDER_READ_FAILED',
+                           mismatched_fields=conflicts, retryable=not cells,
+                           next_action='refresh_order' if cells else 'retry_table_update')
+            write_json(receipt_path, receipt)
+            return receipt
     if not ack:
         try:
             result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -367,8 +424,6 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
             return receipt
         # Persist ACK before any read so an interrupted recovery need not write twice.
         write_json(receipt_path, receipt)
-    read_args = ['base', '+record-get', '--base-token', base_token, '--table-id', table_id,
-                 '--as', lark_actor(), '--format', 'json', '--record-id', record_id]
     for field in patch:
         read_args.extend(['--field-id', field])
     read_command = lark_command(read_args, executable=lark_cli_executable(), profile=profile)
