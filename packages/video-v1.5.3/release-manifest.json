@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 491,
+  "file_count": 496,
   "files": [
     {
       "path": ".gitignore"
@@ -1254,6 +1254,12 @@
       "path": "tests/test_batch_dispatch.py"
     },
     {
+      "path": "tests/test_catalog_cut_qc.py"
+    },
+    {
+      "path": "tests/test_catalog_intake.py"
+    },
+    {
       "path": "tests/test_closed_loop_entrypoints.py"
     },
     {
@@ -1351,6 +1357,12 @@
     },
     {
       "path": "tools/acceptance/__init__.py"
+    },
+    {
+      "path": "tools/acceptance/catalog_cut_qc.py"
+    },
+    {
+      "path": "tools/acceptance/catalog_draft.py"
     },
     {
       "path": "tools/acceptance/delivery_gate.py"
@@ -1468,6 +1480,9 @@
     },
     {
       "path": "tools/workflow/__init__.py"
+    },
+    {
+      "path": "tools/workflow/catalog_intake.py"
     },
     {
       "path": "tools/workflow/closed_loop.py"

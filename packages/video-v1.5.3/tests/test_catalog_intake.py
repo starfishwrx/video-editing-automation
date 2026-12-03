@@ -265,6 +265,8 @@ class CatalogIntakeTests(unittest.TestCase):
                 self.assertEqual(interrupted["run_id"], new_run)
                 completed = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
             self.assertEqual(completed["status"], "OK")
+            self.assertEqual(completed["terminal_state"], "DELIVERED")
+            self.assertIsNone(completed["resume_stage"])
             self.assertEqual(completed["run_id"], new_run)
             self.assertEqual(delivery_runs, [new_run, new_run])
             self.assertFalse(catalog_flow.revision_allowed(self.task, td, completed))

@@ -1,0 +1,204 @@
+"""Offline synthetic tests; these fixtures are never production QC evidence."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from tools.acceptance import catalog_cut_qc as qc
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+class CatalogCutQcTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.draft = self.root / "draft"
+        self.draft.mkdir()
+        self.media = [self.root / "first.mp4", self.root / "second.mp4", self.root / "voice.wav"]
+        for i, path in enumerate(self.media):
+            path.write_bytes(bytes([i + 1]) * 40)
+        tracks = [
+            {"name": "Video", "type": "video", "segments": [
+                {"material_id": "v1", "target_timerange": {"start": 0, "duration": 1000000},
+                 "source_timerange": {"start": 0, "duration": 1000000}},
+                {"material_id": "v2", "target_timerange": {"start": 1000000, "duration": 1000000},
+                 "source_timerange": {"start": 0, "duration": 1000000}}]},
+            {"name": "Narration", "type": "audio", "segments": [
+                {"material_id": "a", "target_timerange": {"start": 0, "duration": 2000000}}]},
+            {"name": "Subtitles", "type": "text", "segments": [
+                {"material_id": "t1", "target_timerange": {"start": 0, "duration": 1000000}},
+                {"material_id": "t2", "target_timerange": {"start": 1000000, "duration": 1000000}}]},
+        ]
+        materials = {"videos": [{"id": "v1", "path": str(self.media[0])}, {"id": "v2", "path": str(self.media[1])}],
+                     "audios": [{"id": "a", "path": str(self.media[2])}],
+                     "texts": [{"id": "t1", "content": json.dumps({"text": "同款产品"})},
+                               {"id": "t2", "content": json.dumps({"text": "趁活动囤"})}], "speeds": []}
+        save(self.draft / "draft_info.json", {"id": "synthetic", "tracks": tracks, "materials": materials})
+        self.task = {"script": "同款产品，趁活动囤。", "product": "示例"}
+        self.report_dir = self.root / "work" / "one" / "report" / "draft"
+        self.calls = []
+
+    def fake_post(self, url, key, body, output, **kwargs):
+        content = body["messages"][0]["content"]
+        prompt = content[-1]["text"]
+        self.calls.append(prompt)
+        if "标注每句" in prompt:
+            result = {"roles": [{"index": i, "role": "other", "reason": "一般介绍"} for i in (1, 2)]}
+        else:
+            result = {"verdict": "fail" if "趁活动囤" in prompt else "pass",
+                      "kind": "cta" if "趁活动囤" in prompt else "experience",
+                      "observed": "实际画面示例", "reason": "合成测试", "evidence": "display",
+                      "supported_selling_points": [], "uncovered_selling_points": []}
+        assert kwargs["validator"](result)
+        output = Path(output)
+        output.write_text("说明：\n```json\n" + json.dumps(result, ensure_ascii=False) + "\n```", encoding="utf-8")
+        save(output.with_suffix(".call.json"), {"status": "success", "identity": qc.vision_client._identity(url, body),
+                                               "history": [{"http_status": 200, "ok": True}]})
+        return SimpleNamespace(ok=True)
+
+    @staticmethod
+    def fake_render(scope, output):
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(qc._digest(scope).encode())
+
+    @staticmethod
+    def fake_ensure(scope, directory, video):
+        if not video.exists():
+            CatalogCutQcTests.fake_render(scope, video)
+        save(directory / "actual-cut.render.json", {"synthetic": True})
+
+    @staticmethod
+    def fake_short_sheet(directory, video, scope):
+        count, raw_count = 12, 10
+        for i in range(raw_count):
+            (directory / f"short-frame-{i:03d}.jpg").write_bytes(bytes([i]))
+        sheet = directory / "short-sheet.jpg"
+        sheet.write_bytes(b"synthetic sheet")
+        frames = []
+        for i in range(count):
+            index = round(i * (raw_count - 1) / (count - 1))
+            path = directory / f"short-frame-{index:03d}.jpg"
+            frames.append({"number": i + 1, "frame_index": index, "frame_count": raw_count,
+                           "time_s": index / 10, "file": path.name, "sha256": qc._file_hash(path)})
+        return sheet, frames
+
+    def test_current_evidence_bound_and_fail_is_not_reasked(self):
+        with mock.patch.object(qc, "_settings", return_value={"endpoint": "https://example.test", "key": "synthetic", "model": qc.MODEL}), \
+             mock.patch.object(qc, "_render", side_effect=self.fake_render), \
+             mock.patch.object(qc, "_ensure_render", side_effect=self.fake_ensure), \
+             mock.patch.object(qc, "_render_proof_valid", return_value=True), \
+             mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
+             mock.patch.object(qc, "_short_sheet", side_effect=self.fake_short_sheet), \
+             mock.patch.object(qc.vision_client, "post_chat", side_effect=self.fake_post):
+            first = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(first["status"], "FAIL")
+            self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
+            self.assertEqual(len(self.calls), 3)
+            # role inference is replayed by the shared client; simulate its cache
+            # through _semantic_plan so this test observes sentence calls only.
+            plan = {"roles": first["group_roles"], "groups": first["group_coverage"]}
+            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
+                second = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(second["status"], "FAIL")
+            self.assertEqual(len(self.calls), 3)
+            self.media[0].write_bytes(b"edited-media")
+            self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
+            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
+                changed = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(len(self.calls), 4)  # untouched second sentence's FAIL remains frozen
+            self.assertEqual(changed["status"], "FAIL")
+            changed["status"] = "PASS"
+            self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
+
+    def test_absorption_group_uses_semantics_and_covers_explicit_statement(self):
+        sentences = [{"index": i, "text": t} for i, t in enumerate(
+            ["中凸吸收芯", "量大那几天", "也不用担心", "一吸到底", "不反渗", "活动囤货"], 1)]
+        roles = [{"role": role} for role in ("other", "bridge", "bridge", "other", "rewet", "other")]
+        self.assertEqual(qc._groups(sentences, roles), [[2, 3, 4, 5]])
+        self.assertEqual(qc._lexical_role("中凸吸收芯"), "other")
+        named = [{"index": 1, "text": "这款蓝芯瞬吸卫生巾"}, {"index": 2, "text": "让你一吸到底"}]
+        self.assertEqual(qc._groups(named, [{"role": "absorption"}, {"role": "absorption"}]), [[2]])
+
+    def test_multiple_claims_can_pass_with_one_supported_and_remainder_listed(self):
+        response = {"verdict": "pass", "kind": "claim", "observed": "可见面层", "reason": "支持面层",
+                    "evidence": "visible_action", "supported_selling_points": ["面层"],
+                    "uncovered_selling_points": ["20倍"]}
+        self.assertTrue(qc._sentence_valid(response))
+        self.assertEqual(qc._sentence_status(response), "PASS")
+        response["supported_selling_points"] = []
+        self.assertEqual(qc._sentence_status(response), "FAIL")
+
+    def test_group_needs_all_phases_order_and_tissue_result(self):
+        phases = [{"kind": k, "start_s": a, "end_s": b, "observation": "合成测试"}
+                  for k, a, b in [("pour", 0., .5), ("absorb", .5, 1.), ("press", 1., 1.5),
+                                  ("lift", 1.5, 1.8), ("result", 1.8, 2.4)]]
+        result = {"verdict": "complete", "same_experiment": True, "tissue_outcome": "clean",
+                  "observation": "合成", "phases": phases}
+        self.assertTrue(qc._group_valid(result, 2.5))
+        self.assertTrue(qc._phase_pass(result, ["不反渗"]))
+        result["phases"] = phases[:-1]
+        self.assertFalse(qc._phase_pass(result, ["不反渗"]))
+        result["phases"] = phases
+        result["tissue_outcome"] = "stained"
+        self.assertFalse(qc._phase_pass(result, ["不反渗"]))
+
+    def test_dense_frames_settle_overlapping_coarse_times(self):
+        phases = [{"kind": k, "start_s": a, "end_s": b, "observation": "合成测试"}
+                  for k, a, b in [("pour", 0., .5), ("absorb", .5, 1.), ("press", 1., 1.5),
+                                  ("lift", 1.5, 2.), ("result", 1.5, 2.)]]
+        earlier = {"verdict": "complete", "same_experiment": True, "tissue_outcome": "clean", "phases": phases}
+        self.assertTrue(qc._phase_candidate(earlier))
+        dense = {"same_experiment": True, "tissue_outcome": "clean", "checks": [
+            {"kind": k, "frames": f, "observation": "合成测试"} for k, f in
+            [("pour", [0, 1]), ("absorb", [5, 6, 7]), ("press", [10, 11]),
+             ("lift", [12, 13]), ("result", [14, 15, 16, 17, 18])]]}
+        self.assertTrue(qc._dense_pass(dense, earlier, ["不反渗"]))
+        dense["checks"][-1]["frames"] = [14, 15, 17, 18]
+        self.assertFalse(qc._dense_pass(dense, earlier, ["不反渗"]))
+
+    def test_dense_response_cannot_cite_a_frame_not_in_sent_images(self):
+        mapping = {"phases": {k: [{"index": 2}, {"index": 3}] for k in qc.PHASES}}
+        reply = {"same_experiment": True, "tissue_outcome": "clean", "checks": [
+            {"kind": k, "frames": [2, 3], "observation": "合成帧"} for k in qc.PHASES]}
+        self.assertTrue(qc._dense_valid(reply, mapping))
+        reply["checks"][0]["frames"] = [2, 4]
+        self.assertFalse(qc._dense_valid(reply, mapping))
+
+    def test_spoken_seconds_are_not_a_stopwatch_gate(self):
+        response = {"verdict": "fail", "kind": "numeric", "observed": "倒入液体后被吸收", "reason": "未见秒表",
+                    "evidence": "none", "supported_selling_points": [], "uncovered_selling_points": ["15秒"]}
+        scope = {"texts": ["15秒超瞬吸科技"]}
+        self.assertEqual(qc._sentence_status(response, scope), "PASS")
+        self.assertEqual(qc._rule_adjustment(response, scope)["uncovered"], "具体秒数未证明")
+        response["observed"] = "未见倒液或吸收"
+        self.assertEqual(qc._sentence_status(response, scope), "FAIL")
+
+    def test_truncated_source_window_cannot_supply_full_cut(self):
+        scope = {"start": 0, "end": 1000000, "windows": [{"target_start": 0, "target_end": 1000000,
+                 "source_start": 0, "source_end": 1000000, "path": str(self.media[0])}]}
+        output = SimpleNamespace(returncode=0, stdout=b"frame=1\nprogress=end\n")
+        with mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
+             mock.patch.object(qc.shutil, "which", return_value="ffmpeg"), \
+             mock.patch.object(qc.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(ValueError, "CUT_SOURCE_WINDOW_FRAME_COVERAGE_INCOMPLETE"):
+                qc._validate_render(scope, self.media[0])
+
+    def test_short_frame_sheet_rejects_incomplete_decode(self):
+        output = SimpleNamespace(returncode=0)
+        (self.root / "short-frame-000.jpg").write_bytes(b"incomplete")
+        with mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
+             mock.patch.object(qc.shutil, "which", return_value="ffmpeg"), \
+             mock.patch.object(qc.subprocess, "run", return_value=output):
+            with self.assertRaisesRegex(ValueError, "SHORT_FRAME_EXTRACTION_FAILED"):
+                qc._short_sheet(self.root, self.media[0], {"kind": "sentence"})
+
+
+if __name__ == "__main__":
+    unittest.main()

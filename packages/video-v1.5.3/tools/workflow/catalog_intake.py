@@ -219,7 +219,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 payload.update(worker._batch_result_contract("OK", run_id=run_id, parent_run_id=parent,
                     task_id=str(task.get("task_id") or rid), manifest_sha256=worker._payload_sha256(task),
                     runtime=runtime, task_log=str(report_root)))
-                payload.update(status="OK", delivery_mode="formal", catalog_windows_check=checked)
+                payload.update(status="OK", delivery_mode="formal", terminal_state="DELIVERED",
+                               resume_stage=None, catalog_windows_check=checked)
             else:
                 failure = {"phase": "closed_loop", "type": "delivery_or_table_gate", "detail": result,
                            "message": str(result), "retryable": True, "resume_stage": "delivery"}
