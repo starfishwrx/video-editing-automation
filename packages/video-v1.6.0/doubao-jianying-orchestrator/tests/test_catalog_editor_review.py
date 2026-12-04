@@ -13,6 +13,35 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_display_menu_spreads_sources_and_observed_times_without_dropping_proof(self):
+        shots = [{"shot_id": f"{source}{i}", "video": f"root/产品展示/{source}.mov"}
+                 for source in "abcde" for i in (1, 2)]
+        proof = {"shot_id": "lab", "video": "root/吸水实验/lab.mov"}
+        shots.insert(2, proof)
+        sources = catalog_planning.display_sources(shots)
+        history = {"a1": [{"start_us": 0, "end_us": 1000}]}
+
+        def menu(record):
+            task = {"record_id": record}
+            ordered = catalog_planning.display_window_order(shots, sources, task, history)
+            self.assertEqual(ordered[2], proof)
+            choices = [{"id": f"{s['shot_id']}/{start}", "facts": [f"{s['shot_id']}/{start}"],
+                        "shot": s["shot_id"], "full_window_us": {"start": start, "end": start + 100}}
+                       for s in ordered for start in (0, 3000)]
+            result = catalog_planning.spread_display_options({1: choices}, sources, task, history)[1]
+            self.assertCountEqual(result, choices)
+            self.assertEqual(result[4:6], choices[4:6])
+            display = [item for item in result if item["shot"] in sources]
+            first_sources = [sources[item["shot"]] for item in display[:5]]
+            self.assertEqual(len(set(first_sources)), 5)
+            self.assertEqual(first_sources[-1], sources["a1"])
+            occupied = [item for item in display if item["shot"] == "a1"]
+            self.assertEqual([item["full_window_us"]["start"] for item in occupied], [3000, 0])
+            return tuple(item["id"] for item in display)
+
+        self.assertEqual(menu("row-1"), menu("row-1"))
+        self.assertGreater(len({menu(str(i))[0] for i in range(8)}), 1)
+
     def test_continuing_options_use_forward_windows_across_all_three_cues(self):
         def option(identifier, start, end, shot="waist"):
             return {"id": identifier, "shot": shot, "full_window_us": {"start": start, "end": end}}
@@ -24,6 +53,10 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(catalog_planning.continuing_options([1, 2, 3], choices, 20),
                          [["stretch", "release", "hold"]])
         self.assertEqual(catalog_planning.continuing_options([1, 2, 3], choices, 10), [])
+        choices[2] = [option("wrong", 1000, 2000, "wrapper"), option("release", 1000, 2000, "next-window")]
+        same_source = {"waist": "source-a", "next-window": "source-a", "wrapper": "source-b"}
+        self.assertEqual(catalog_planning.continuing_options([1, 2, 3], choices, 0, same_source),
+                         [["stretch", "release", "hold"]])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
