@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from array import array
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import closing
 import math
 import os
@@ -32,11 +32,55 @@ _MEDIA_WORKERS = 4
 _MEDIA_SLOTS = threading.BoundedSemaphore(_MEDIA_WORKERS)
 
 
+class _MediaCommands:
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self._lock = threading.Lock()
+        self._children = set()
+
+    def read(self, args, **options):
+        with self._lock:
+            if self.cancelled.is_set():
+                raise CancelledError()
+            child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+            self._children.add(child)
+        try:
+            with child:
+                try:
+                    stdout, stderr = child.communicate(timeout=45)
+                except subprocess.TimeoutExpired as exc:
+                    child.kill()
+                    exc.output, exc.stderr = child.communicate()
+                    raise
+                if child.returncode:
+                    raise subprocess.CalledProcessError(child.returncode, args, stdout, stderr)
+                return stdout
+        finally:
+            with self._lock:
+                self._children.discard(child)
+
+    def cancel(self):
+        with self._lock:
+            self.cancelled.set()
+            for child in self._children:
+                if child.poll() is None:
+                    child.kill()
+
+
 def _ordered_media_results(fn, items):
     """Run bounded media work concurrently, yielding results in input order."""
+    commands = _MediaCommands()
+
     def run(item):
-        with _MEDIA_SLOTS:
-            return fn(item)
+        while not _MEDIA_SLOTS.acquire(timeout=0.1):
+            if commands.cancelled.is_set():
+                raise CancelledError()
+        try:
+            if commands.cancelled.is_set():
+                raise CancelledError()
+            return fn(item, commands)
+        finally:
+            _MEDIA_SLOTS.release()
 
     items = iter(items)
     pool = ThreadPoolExecutor(max_workers=_MEDIA_WORKERS)
@@ -54,9 +98,10 @@ def _ordered_media_results(fn, items):
                 continue
             pending.append(pool.submit(run, item))
     finally:
-        # Checks only read the selected files. Report the first error promptly
-        # even if another in-flight decoder is waiting for its own timeout.
-        pool.shutdown(wait=False, cancel_futures=True)
+        try:
+            commands.cancel()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
 
 def is_catalog(task: dict) -> bool:
@@ -109,10 +154,12 @@ def _normalize_text(value: object) -> str:
     return "".join(c for c in value if c == "%" or (not c.isspace() and not unicodedata.category(c).startswith("P")))
 
 
-def _media_probe(path: Path, kind: str, ffprobe: str) -> int:
-    result = subprocess.run([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=45, check=True)
-    payload = json.loads(result.stdout)
+def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands | None = None) -> int:
+    if commands is None:
+        commands = _MediaCommands()
+    output = commands.read([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+                           text=True, encoding="utf-8", errors="replace")
+    payload = json.loads(output)
     streams = [s for s in payload.get("streams", []) if s.get("codec_type") == kind]
     if not streams:
         raise ValueError("CATALOG_MEDIA_STREAM_MISSING:" + str(path))
@@ -235,7 +282,7 @@ def _verify_narration_binding(task: dict, timing: dict, full_audio: Path, preset
         expected = stream.readframes(stream.getnframes())
     ffmpeg = os.environ.get("FFMPEG_BIN") or "ffmpeg"
 
-    def decode_row(row):
+    def decode_row(row, commands):
         raw = _absolute_file(row.get("raw_sami"), "RAW_TTS")
         processed = _absolute_file(row.get("tts_path"), "TTS")
         backend = _absolute_file(row.get("backend_marker"), "TTS_BACKEND")
@@ -247,8 +294,8 @@ def _verify_narration_binding(task: dict, timing: dict, full_audio: Path, preset
                 or pe.file_hash(raw) != row.get("raw_sha256") or pe.file_hash(processed) != row.get("tts_sha256")
                 or row.get("pcm_sample_count") != count or row.get("pcm_match") != "EXACT"):
             raise ValueError("CATALOG_NARRATION_TTS_PROVENANCE_INVALID")
-        pcm = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-i", str(processed), "-ac", "1", "-ar", "48000",
-                              "-f", "s16le", "-"], capture_output=True, check=True, timeout=45).stdout
+        pcm = commands.read([ffmpeg, "-v", "error", "-nostdin", "-i", str(processed), "-ac", "1", "-ar", "48000",
+                             "-f", "s16le", "-"])
         return count, pcm
 
     offset = 0
@@ -356,8 +403,8 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
             raise ValueError("CATALOG_AUDIO_MUST_COVER_TIMELINE:" + key)
         if key == "music" and not math.isclose(float(segment.get("volume", 0)), float(row.get("volume", 1)), abs_tol=1e-6):
             raise ValueError("CATALOG_BGM_VOLUME_MISMATCH")
-    def probe(key):
-        return _media_probe(Path(key[0]), key[1], ffprobe)
+    def probe(key, commands):
+        return _media_probe(Path(key[0]), key[1], ffprobe, commands)
     with closing(_ordered_media_results(probe, probes)) as results:
         for key, duration in zip(probes, results):
             probes[key] = duration
