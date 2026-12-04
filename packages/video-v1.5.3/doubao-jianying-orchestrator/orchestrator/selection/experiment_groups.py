@@ -1,8 +1,3 @@
-"""Default same-experiment pairing and phase fits, using existing pixel observers.
-
-The result is the ordinary per-sentence/multi-shot manifest. Narration, captions,
-music and unrelated rows stay in the existing production and recovery chain.
-"""
 from __future__ import annotations
 
 import copy
@@ -28,11 +23,10 @@ _GROUP_REVIEW_BASIS_REQUIREMENT = (
 
 
 class ExhaustedExperimentGroup(ValueError):
-    """The same frozen group has no remaining supported pairing attempts."""
+    pass
 
 
 def groups(sentences, *, require_rewet=False):
-    """Find adjacent experiment clauses, including one clause carrying the whole demonstration."""
     current = []
     for row in [*sentences, {}]:
         role = inferred_role(row)
@@ -76,7 +70,6 @@ def _samples(shot, directory, *, ffmpeg, ffprobe, font_path):
     saved = root / "samples.json"
     if saved.is_file():
         return temporal_samples.validate(json.loads(saved.read_text("utf-8")))
-    # Preserve an interrupted normalization; never overwrite source or evidence.
     if root.exists():
         root = directory / "media" / (key + "-" + str(len(list((directory / "media").iterdir()))))
     return temporal_samples.prepare(shot["video"], root, ffmpeg=ffmpeg, ffprobe=ffprobe, font_path=font_path)
@@ -92,11 +85,6 @@ def _window(shot, samples):
 
 
 def _pour_focus_ranges(manifest, first, directory):
-    """Located pour range of the A source, used only to choose which frames to show.
-
-    The phase locator is a retrieval hint; the pair observer still has to see
-    and report the pour itself. Any locator failure falls back to even sampling.
-    """
     try:
         from .. import rulepack
         from ..vision import phase_timing
@@ -118,7 +106,6 @@ def _pour_focus_ranges(manifest, first, directory):
 
 
 def observe_pair(manifest, analysis, first, second, directory, *, focus="complete_pour"):
-    """Pair actual source frames, then locate/refine events on the configured route."""
     from ..runtime.platform_env import find_ffmpeg
     from ..vision import experiment_pair_review, experiment_event_review, experiment_evidence
     ffmpeg, ffprobe = find_ffmpeg()
@@ -131,9 +118,6 @@ def observe_pair(manifest, analysis, first, second, directory, *, focus="complet
         raise ValueError("EXPERIMENT_FONT_MISSING")
     scoped = _scope(manifest, analysis)
     if first["shot_id"] == second["shot_id"]:
-        # One complete source can also need local phase compression. Reuse the
-        # same phase locator as the single-source strategy to retrieve disjoint
-        # A/B windows; the pair and event observers must still confirm them.
         from .. import rulepack
         from ..vision import phase_timing
         scene = next(s for s in rulepack.for_manifest(manifest)["scenes"] if s.get("id") == "absorb_test")
@@ -173,8 +157,6 @@ def _observe_bound_pair(scoped, manifest, first, second, samples, windows, direc
     if not pair.get("reused_from_task"):
         experiment_evidence.remember_pair(scoped, cache_key, pair)
     experiment_contract.validate_pair_evidence(scoped, pair, require_disjoint_windows=False)
-    # GLM and Qwen both use the existing image client; no implicit switch to a
-    # separate Qwen video service is needed by the default production entry.
     output = directory / ("events-" + focus + ".json")
     saved_motion = output.with_suffix(".motion.json")
     if saved_motion.is_file():
@@ -192,7 +174,6 @@ def _observe_bound_pair(scoped, manifest, first, second, samples, windows, direc
 
 
 def _align_short_phase_fragments(planned, sentence_targets, fps):
-    """Keep tiny phase fragments on one side of a sentence boundary when possible."""
     frame_sliver = round(2_000_000 / fps)
     boundaries, total = [], 0
     for duration in sentence_targets[:-1]:
@@ -208,9 +189,6 @@ def _align_short_phase_fragments(planned, sentence_targets, fps):
                 end = cursor + part['segment_us']
                 fragment = boundary - cursor
                 if 0 < fragment <= frame_sliver and boundary < end and i:
-                    # Preserve every source interval and phase. Shift output
-                    # time from this phase to an earlier phase that can take it
-                    # without slowing down or reducing result visibility.
                     available = part['segment_us'] - phase_min[(part['source_start_us'], part['source_end_us'])]
                     donor = next((p for p in reversed(parts[:i])
                                   if p['source_end_us'] - p['source_start_us'] - p['segment_us'] >= fragment), None)
@@ -270,8 +248,6 @@ def _context(manifest, analysis, members, narration_timing, pair, motion, shot_i
             raise ValueError("EXPERIMENT_PAIR_SOURCE_CHANGED")
         sources[sid] = {"identity": source, "start_us": round(shot["source_start"] * 1e6),
                         "end_us": round(shot["source_end"] * 1e6)}
-    # Split constant-speed physical parts at the existing sentence boundaries.
-    # Both sides use one rounded source cut, so there is neither a gap nor replay.
     sentence_index, used = 0, 0
     for sid, fit in zip(shot_ids, planned):
         for physical in fit["retiming"]["parts"]:
@@ -294,8 +270,6 @@ def _context(manifest, analysis, members, narration_timing, pair, motion, shot_i
                     sentence_index += 1; used = 0
     if sentence_index != len(allocated) or used:
         raise ValueError("EXPERIMENT_PHASE_DURATION_CONFLICT")
-    # Coarse observation windows may overlap at a sampled boundary. Only the
-    # event-refined, actually selected cuts must be disjoint and ordered.
     paired_paths = tuple(m["samples"]["original"]["path"] for m in pair["members"])
     continuity.source_chain([(p["source_identity"]["path"], p["start_us"], p["end_us"])
                              for m in allocated for p in m["parts"]], (paired_paths,))
@@ -311,7 +285,6 @@ def _context(manifest, analysis, members, narration_timing, pair, motion, shot_i
 
 
 def review_group(manifest, context, directory):
-    """Independent joint placement review of the exact proposed sentence cuts."""
     from PIL import Image, ImageDraw
     from . import ai_editor as editor
     rows, tiles = [], []
@@ -337,7 +310,6 @@ def review_group(manifest, context, directory):
 
 
 def _group_review_request(manifest, context, directory, *, explicit_basis=True):
-    # A cap that yields identical cuts and evidence does not change the question.
     context = {k: v for k, v in context.items() if k != "task_absorb_speed_cap"}
     path = directory / ("group-" + identity.digest(context)[:24] + ".jpg")
     prompt = identity.policy_prompt(manifest) + "\n联合复核同次实验在固定逐句切片中的实际画面。\n" + json.dumps(
@@ -368,7 +340,6 @@ members和parts必须与输入逐个同序；证据区间只填各part实际源�
 
 
 def _normalize_review_basis(review, context):
-    """Canonicalize observed labels only when they agree with the frozen role."""
     members = review.get("members")
     if not isinstance(members, list):
         return review
@@ -386,7 +357,6 @@ def _normalize_review_basis(review, context):
 
 
 def _replay_archived_group(manifest, analysis, members, narration_timing, shot_ids, directory):
-    """Revalidate an archived reply with the current cuts and original request binding."""
     from ..vision import material_cache
     from . import ai_editor as editor
 
@@ -409,8 +379,6 @@ def _replay_archived_group(manifest, analysis, members, narration_timing, shot_i
         local = sheet.with_suffix(".json")
         review = editor._cached_editor_response(local, request, require_route=True)
         if review is None:
-            # The earlier prompt omitted the explicit list of basis values. The
-            # archived reply must still match that full request and today's cuts.
             _, prompt = _group_review_request(manifest, context, directory, explicit_basis=False)
             _, _, _, request = editor._editor_request_binding(prompt, sheet)
             review = editor._cached_editor_response(local, request, require_route=True)
@@ -429,7 +397,6 @@ def _replay_archived_group(manifest, analysis, members, narration_timing, shot_i
 
 
 def selected_rows(key, group):
-    """Derive the per-sentence editor rows from a validated group allocation."""
     rows = {}
     for member in group["input"]["members"]:
         pad = member["target_us"] - member["audio_duration_us"]
@@ -455,8 +422,6 @@ def validate_plan(manifest, analysis, plan, group, narration_timing):
                for m in group["input"]["members"]]
     context = _context(manifest, analysis, members, narration_timing, group["evidence"]["pair"],
                        group["evidence"]["motion"], group["input"]["pair_shot_ids"])
-    # Existing bounded groups predate the digest. Their underlying pair/motion
-    # artifacts were validated while reconstructing the allocation above.
     if "evidence_digest" not in group["input"]:
         context.pop("evidence_digest")
     if context != group["input"]:
@@ -475,7 +440,6 @@ def validate_plan(manifest, analysis, plan, group, narration_timing):
 
 
 def _clear_superseded_scene(segment):
-    """A verified paired cut supersedes the earlier single-source absorption decision."""
     rule = segment.get("scene_rule") or {}
     if rule and rule.get("id") != "absorb_test":
         return segment
@@ -520,8 +484,6 @@ def assemble_member(manifest, plan, group, index, original):
             "source_start_us": start, "source_end_us": end, "segment_us": target,
             "segment_s": target / 1e6, "material_s": (end - start) / 1e6,
             "speed": (end - start) / target, "video_speed": (end - start) / target,
-            # The group has already solved the shared budget. A one-part
-            # member must not be independently cropped/re-timed by the engine.
             "speed_range_override": [(end - start) / target, (end - start) / target],
             "preferred_speed": 1.0, "playback_observation": playback, "time_sensitive": observed["time_sensitive"],
             "visual_role": "direct_evidence" if observed["time_sensitive"] else "product_display",
@@ -555,7 +517,6 @@ def assemble_member(manifest, plan, group, index, original):
 
 
 def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
-    """Retrieve and rank live pair hypotheses in the existing search order."""
     from . import ai_editor as editor
 
     indices = [s["index"] for s in members]
@@ -571,8 +532,6 @@ def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
         return [sid for sid in dict.fromkeys(result) if sid in shots
                 and not any(sid in rejected.get(i, set()) for i in indices)][:editor.ROUND_SIZE]
     first_ids, second_ids = candidates("absorption"), candidates("rewet")
-    # A one-clause group may have no spoken cue for the other side. Retrieve
-    # verification and pour sources from the task pool, including non-neighbours.
     def other_side(seed, hints):
         def score(shot):
             facts = " ".join(str(shot.get(key, "")) for key in ("description", "action", "result",
@@ -585,9 +544,6 @@ def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
         second_ids = other_side([], ("纸巾", "按压", "擦拭", "提起", "反渗")) + first_ids[:1]
     if not first_ids:
         first_ids = other_side([], ("倾倒", "倒液", "倒水", "吸收", "蓝水")) + second_ids[:1]
-    # Consecutive files in one folder (IMG_218 -> IMG_219) are usually the
-    # pour and its verification. Retrieve them even when the per-sentence
-    # shortlist missed one side; the joint pixel review still decides.
     def neighbours(ids, forward):
         found = []
         for sid in ids:
@@ -601,9 +557,6 @@ def _candidate_pairs(manifest, analysis, plan, members, shots, rows, rejected):
     first_base, second_base = list(first_ids), list(second_ids)
     second_ids = second_base + neighbours(first_base, True)
     first_ids = first_base + neighbours(second_base, False)
-    # A bounded search should cover different hypotheses rather than spend
-    # every review on one pour paired with several verification sources;
-    # adjacent-file pairs are tried first.
     from ..vision import experiment_evidence
     preferred = [pair for pair in experiment_evidence.preferred_pairs(_scope(manifest, analysis), shots)
                  if not any(sid in rejected.get(i, set()) for sid in pair for i in indices)]
@@ -627,7 +580,6 @@ def _attempts_exhausted(attempts):
 
 
 def repair(manifest, analysis, plan, directory, narration_timing, *, archived_only=False):
-    """Restore bound group evidence, then try unresolved live pairs when allowed."""
     from . import ai_editor as editor
     if identity.rules_identity(manifest)["category"] != "weipin":
         return False
@@ -644,7 +596,7 @@ def repair(manifest, analysis, plan, directory, narration_timing, *, archived_on
             continue
         targets = set(manifest.get("ai_refill_indices") or [])
         if targets and not set(indices) <= targets:
-            continue  # A directed single-row refill may not replace accepted neighbours.
+            continue
         rejected = editor.qc_rejected_shots(manifest)
         scope = identity.digest({"indices": indices, "sentences": members,
                                  "rules": identity.rules_identity(manifest),
@@ -746,7 +698,6 @@ def repair(manifest, analysis, plan, directory, narration_timing, *, archived_on
             continue
         if not all(continuity.is_experiment((plan.get("continuity_reviews") or {}).get(
                 r.get("continuity_key"))) for r in plan["rows"] if r["index"] in indices):
-            # Independently plausible shots cannot bypass a required same-experiment check.
             reason = f"AI_EDITOR_EXPERIMENT_GROUP_PENDING:{indices[0]}:pairing_or_phase_fit_unconfirmed"
             exhausted = _attempts_exhausted(attempts)
             existing = any(continuity.is_experiment(g)
@@ -759,7 +710,6 @@ def repair(manifest, analysis, plan, directory, narration_timing, *, archived_on
 
 
 def certify_rule_groups(manifest, analysis, matched, directory, narration_timing):
-    """Bind legacy and mixed-mode absorption groups to the same source and cut review."""
     from . import ai_editor as editor
     from .. import rulepack
     from ..policy import scene_rules
@@ -770,8 +720,6 @@ def certify_rule_groups(manifest, analysis, matched, directory, narration_timing
     shots = {s["shot_id"]: s for s in analysis.get("shots", [])}
     detected = [g["positions"] for g in scene_rules._split_groups(segments, rules, shots, category="weipin")
                 if g["scene"]["id"] == "absorb_test"]
-    # A plain match or preview gap can lack scene_rule and a selected video.
-    # A clear narrated experiment still needs the same complete evidence.
     identified = [{"index": i, "text": row.get("text"), "scene_ids": (row.get("ai_selection") or {}).get("sentence_scene_ids")}
                   for i, row in enumerate(segments, 1)]
     detected.extend([m["index"] - 1 for m in run] for run in groups(identified))
@@ -779,7 +727,6 @@ def certify_rule_groups(manifest, analysis, matched, directory, narration_timing
                 if (rule := row.get("scene_rule") or {}).get("id") == "absorb_test" and rule.get("group")}
     covered = set()
     candidate_groups = sorted(existing) + [tuple(p) for p in detected]
-    # NOTE: A single-source placeholder can split a complete narrated experiment into smaller runs.
     for positions in sorted(candidate_groups, key=len, reverse=True):
         if not positions or covered.intersection(positions):
             continue
@@ -838,7 +785,6 @@ def certify_rule_groups(manifest, analysis, matched, directory, narration_timing
 
 
 def refill_groups(manifest, analysis, by_index, wanted, directory, narration_timing):
-    """Recheck the whole pair while freezing accepted neighbours and all outside cuts."""
     from . import ai_editor as editor
     affected = {}
     for index in wanted:
@@ -885,7 +831,6 @@ def refill_groups(manifest, analysis, by_index, wanted, directory, narration_tim
                 "_frozen_segments": {i: copy.deepcopy(row) for i, row in by_index.items() if i not in indices},
                 "_locked_members": {m["index"]: copy.deepcopy(m["parts"]) for m in old["input"]["members"]
                                     if m["index"] not in targets}}
-            # Resume the finite pairing budget of this directed group repair.
             try:
                 previous = json.loads((plan_path / "plan.json").read_text("utf-8"))
                 if previous.get("refill_input") == identity.digest([manifest, old, sorted(targets)]):

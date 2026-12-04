@@ -1,15 +1,4 @@
-"""GPU 与 CPU 解码对比：用生产里的稳定性检测、场景探测和抽帧函数各跑一遍。
-
-    python tools/bench_gpu_decode.py <视频文件或目录...> [--limit N] [--out report.json]
-    python tools/bench_gpu_decode.py <视频...> --ladder 1,3,6,9,12 [--ladder-cpu] [--out ...]
-
-每个视频、每一步先跑 GPU（不设 JY_GPU_DISABLE），再跑 CPU（JY_GPU_DISABLE=1），
-记录耗时、加速比和 ``gpu_runtime`` 统计出的解码结果。只读源视频；抽出的帧放临时目录。
-
-``--ladder`` 是并发阶梯：每一档同时跑 N 路整段运动曲线解码（不经槽位限流），
-记录总耗时、吞吐（视频秒/墙钟秒）、显存峰值、解码器占用峰值和回退 CPU 的次数，
-用来确定 JY_GPU_DECODE_SLOTS 的拐点。
-"""
+'GPU 与 CPU 解码对比：用生产里的稳定性检测、场景探测和抽帧函数各跑一遍。'
 from __future__ import annotations
 
 import argparse
@@ -36,7 +25,6 @@ STEPS = ("stability", "scene", "frames")
 
 
 def collect_videos(inputs: list[str], limit: int, min_mb: float) -> list[Path]:
-    """展开目录，按（文件名, 大小）去重，大文件优先。"""
     found: list[Path] = []
     for raw in inputs:
         path = Path(raw)
@@ -124,8 +112,6 @@ def warm_cache(video: Path) -> None:
 
 
 class GpuSampler:
-    """后台每 0.5 秒读一次 nvidia-smi，记录显存占用和解码器占用的峰值。"""
-
     def __init__(self) -> None:
         self.mem_used: list[int] = []
         self.decoder: list[int] = []

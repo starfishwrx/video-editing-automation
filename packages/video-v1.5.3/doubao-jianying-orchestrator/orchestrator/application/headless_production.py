@@ -1,4 +1,3 @@
-"""Default writer adapter for already selected, voiced and aligned clips."""
 from pathlib import Path
 import hashlib
 import json
@@ -24,15 +23,6 @@ from ..runtime.file_safety import file_lock
 
 @contextmanager
 def _draft_write_io_slot(engine, cache):
-    """Serialize the media-heavy draft-write stage across workers on this host.
-
-    Rotated camera sources are re-encoded to lossless upright working copies
-    (~10x the camera file size) and every copy is read several times for
-    integrity hashes and then copied into the draft. Three workers doing this
-    at once on one spinning disk thrash it (~40MB/s total, queue 8-12), which
-    is what pushed drafts past their stage deadline. One writer at a time keeps
-    the disk sequential; selection/vision stay parallel.
-    """
     if os.environ.get('JY_DRAFT_WRITE_SERIALIZE', '1').strip() == '0':
         yield
         return
@@ -70,7 +60,6 @@ def _same_audio_samples(covered_us, facts):
 
 
 def make_plan(engine, clips, bgm_path, overrides, cues, name, font_path, *, video_overrides=None):
-    """Pure cut mapping; no selection, TTS, home registration or QC promotion."""
     for key in ('effects', 'filters', 'adjustments', 'subtitle_style', 'video_layout', 'canvas'):
         if engine.m.get(key):
             raise ValueError('HEADLESS_PRODUCTION_OPTION_UNSUPPORTED:' + key)
@@ -114,8 +103,6 @@ def make_plan(engine, clips, bgm_path, overrides, cues, name, font_path, *, vide
                                for member in group['input']['members'] for p in member['parts'])):
                 raise ValueError('HEADLESS_EXPERIMENT_CUT_CHANGED')
             video['authorized_experiment_phase_speedup'] = True
-        # Preserve requested transitions; unsupported effects fail explicitly in
-        # the backend instead of silently dropping a production rule.
         if c.transition:
             if not videos or c.transition.get('type') not in {'叠化', 'dissolve'}:
                 raise ValueError('HEADLESS_TRANSITION_UNSUPPORTED')
@@ -139,8 +126,6 @@ def make_plan(engine, clips, bgm_path, overrides, cues, name, font_path, *, vide
                       'source_start': c.source_start, 'audio_mode': c.audio_mode, 'text': c.text,
                       'transition': c.transition, 'stability': c.stability,
                       'visual_missing': bool(c.visual_missing), 'operator_note': c.visual_missing_note})
-    # Full sentence coverage is stricter than the old one-frame timing
-    # tolerance. A short video must never silently consume the end of speech.
     for slices in audio_groups.values():
         path, _, _, origin = slices[0]
         cursor = 0
@@ -187,7 +172,6 @@ def write_draft(engine, clips, bgm_path):
         root = Path(find_drafts_root(engine.editor_root)).resolve()
         root.mkdir(parents=True, exist_ok=True)
         name = str(engine.m.get('draft_name') or '豆包剪映编排草稿')
-        # Native production never overwrites an old or human-edited draft.
         if (root / name).exists():
             return {'status': 'HEADLESS_TARGET_EXISTS', 'draft_path': None, 'formal_delivery_allowed': False}
         overrides = engine._normalize_narrations(clips)
@@ -213,8 +197,6 @@ def write_draft(engine, clips, bgm_path):
         cache = Path(os.environ['JY_WORK_ROOT']) / '.cache' if os.environ.get('JY_WORK_ROOT') else engine.report_dir
         with _draft_write_io_slot(engine, cache):
             prepared, video_overrides, prechecked = {}, {}, {}
-            # Check every source first so an incompatible later clip does not
-            # cause partial transcoding before the legacy fallback.
             for path in {str(Path(clip.video).resolve()) for clip in clips}:
                 identity = source_normalization.identity(Path(path))
                 facts = source_normalization.probe_media(path, ffprobe=str(engine.ffprobe or 'ffprobe'))

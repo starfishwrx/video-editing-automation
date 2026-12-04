@@ -1,4 +1,3 @@
-"""Bounded media work preserves requested evidence, including real VFR input."""
 import os
 import json
 from pathlib import Path

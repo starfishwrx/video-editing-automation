@@ -1,4 +1,3 @@
-"""Successful HTTP/CLI acknowledgement is not a delivery receipt."""
 import json
 import os
 from pathlib import Path
@@ -156,7 +155,7 @@ class TableReadbackTests(unittest.TestCase):
         self.run_update([self.response({'ok': True})] + [self.response({'ok': False})] * 3)
         receipt_path = self.root / 'table_update_receipt.json'
         receipt = json.loads(receipt_path.read_text())
-        receipt.pop('status')  # ACK persisted, child interrupted before first read.
+        receipt.pop('status')
         self.write(receipt_path, receipt)
         self.write(self.done, {'status': 'ERROR', 'error': 'outer timeout',
                               'failures': [{'phase': 'preflight', 'type': 'error'}]})

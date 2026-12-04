@@ -1,4 +1,3 @@
-"""Action hints from the visible phase of a solved source window."""
 from __future__ import annotations
 
 import math
@@ -18,7 +17,6 @@ def _action_name(label):
 
 
 def window_action(shot, start, end):
-    """Only compare actions when the annotated phase covers the whole cut."""
     segments = shot.get("action_segments") or []
     if not segments:
         return _action_name(shot.get("action"))

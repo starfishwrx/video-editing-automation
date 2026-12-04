@@ -1,4 +1,3 @@
-"""A new interpreter/package/profile must process real rotated media and 48k speech."""
 import json
 import os
 from pathlib import Path

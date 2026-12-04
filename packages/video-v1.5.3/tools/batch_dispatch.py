@@ -30,7 +30,6 @@ from tools.queueing.contracts import meeting_bgm_spec, task_product_fields, task
 
 
 def _string_seconds(value) -> str:
-    """Format seconds for env vars: integer seconds as '360', otherwise keep float string."""
     try:
         val = float(value)
         return str(int(val)) if float(val).is_integer() else str(val)
@@ -47,23 +46,19 @@ def _read(path: Path) -> dict:
 
 
 def product_key(task: dict) -> str:
-    # Even explicit SKU identities include their source location: two different
-    # material inventories may not silently borrow the other's observations.
     manifest = task.get("manifest") if isinstance(task.get("manifest"), dict) else {}
     sources = task.get("material_sources") or manifest.get("material_sources") or []
     if not isinstance(sources, list):
-        sources = []  # The task preflight will report the invalid inventory.
+        sources = []
     try:
         fields = task_product_fields(task)
     except ValueError:
-        fields = {}  # The task preflight will report the invalid manifest.
+        fields = {}
     identity = {key: fields.get(key) for key in ("product", "product_key", "product_id", "brand", "sku", "category")}
     from orchestrator import ai_editor_contract, rulepack
     mode = ai_editor_contract.selection_mode(task_runtime_overrides(task))
     identity["selection_mode"] = mode
     if mode != "ai_editor" and not rulepack.normalize_category(identity.get("category")):
-        # Group by the inferred category and its textual basis. The source
-        # inventory/directory is already part of the product key below.
         identity["category_inference"] = rulepack.detect_category({**fields,
             "full_script": str(task.get("script") or ""),
             "draft_name": str(task.get("title") or task.get("record_id") or "")})
@@ -71,14 +66,11 @@ def product_key(task: dict) -> str:
     if catalog_file:
         identity["material_catalog_file"] = str(Path(catalog_file).expanduser().resolve()).casefold()
     identity["material_dir"] = str(Path(str(task.get("material_dir") or ".")).resolve()).casefold()
-    # The first source can determine the category; order also changes stable
-    # candidate numbering, so reversed inventories cannot share preparation.
     identity["sources"] = [str(Path(str(path)).resolve()).casefold() for path in sources]
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
 
 
 def formal_delivery_count(receipt: dict, task: dict | None = None) -> int:
-    """Count verified *draft* deliveries, not exported MP4s (legacy API name)."""
     if receipt.get("distribution_status") != "SHIPPED_VERIFIED":
         return 0
     passed = set()
@@ -130,7 +122,6 @@ def _qc_pending(task: dict, work: Path) -> bool:
 
 
 def _resumes_frozen_build(task: dict, work: Path) -> bool:
-    """These workers consume their bound match/analysis, including on failure."""
     from tools.workflow import selection_recovery
     if task.get("force_rebuild"):
         return False
@@ -175,7 +166,6 @@ def _child_env(policy_file: Path, policy: RuntimePolicy, task: dict | None = Non
 
 
 def _voice_error(task: dict) -> str | None:
-    """Validate the worker's normalized voice/tempo before paid analysis."""
     from orchestrator.audio import library_resources
     from orchestrator.task_inputs import normalize_meeting_task
     from orchestrator.voice_catalog import resolve_voice
@@ -184,8 +174,6 @@ def _voice_error(task: dict) -> str | None:
         task = normalize_meeting_task(task)
         if str(task.get("voice_tempo_status") or "").lower() == "invalid":
             return "VOICE_TEMPO_INVALID: refusing category-default fallback"
-        # Match batch_worker's string contract, including voice_original fallback.
-        # Empty/default voices keep the existing automatic/default choice later.
         voice = str(task.get("voice") or "").strip() or os.environ.get("JY_OPERATOR_VOICE", "").strip()
         select_voice_tempo(voice, voice_tempo=task.get("voice_tempo"))
         for name in ("jianying_voice_catalog.csv", "tts_speakers.csv"):
@@ -213,7 +201,6 @@ def _bgm_error(task: dict) -> str | None:
 
 def _production_preflight(task: dict, *, environment_cache: dict | None = None,
                           check_narration: bool = True) -> dict:
-    """Check the actual task's writer and configuration before material AI."""
     from orchestrator.application.cli import _production_environment_report
     from orchestrator.runtime.platform_env import environment_report
     from orchestrator.runtime.task_log import runtime_facts
@@ -264,7 +251,6 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
 
 
 def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
-    """Validate hot caches or prepare a cold product through the canonical CLI."""
     import batch_worker
     from orchestrator.vision import window_catalog
     overrides = task_runtime_overrides(task)
@@ -316,8 +302,6 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
                          "message": str(row.get("analysis_error") or "no validated observation")[:300]}
                         for row in payload.get("shots") or [] if isinstance(row, dict)
                         and str(row.get("shot_id")) not in excluded and not is_reusable_analysis_row(row))
-        # The previous stdout tail contained the end of a huge source inventory,
-        # hiding the actual bad source/answer from every dependent task.
         summary = {"analysis_file": str(output), "returncode": proc.returncode,
                    "problem_count": len(problems), "problems": problems[:8]}
         raise RuntimeError("MATERIAL_PREP_INCOMPLETE: " + json.dumps(summary, ensure_ascii=False))
@@ -334,14 +318,11 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     task = {key: value for key, value in task.items() if not key.startswith("_dispatch_")}
     task_dir = work / task["record_id"]
     task_dir.mkdir(parents=True, exist_ok=True)
-    # A proposed catalog revision must not overwrite the currently frozen task.
     path = task_dir / ("catalog_candidate.json" if "catalog_draft" in task and stage == "build" else "task.json")
     prior_deliveries = formal_delivery_count(_read(task_dir / "done.json"), task)
     if stage in {"qc", "delivery"}:
         if not path.is_file():
             raise ValueError("TASK_SNAPSHOT_REQUIRED_FOR_RESUME")
-        # QC resumes the frozen run. Replacing its normalized task snapshot
-        # with a fresh queue row would invalidate the hash-bound review input.
         if str(_read(path).get("record_id") or "") != str(task["record_id"]):
             raise ValueError("TASK_SNAPSHOT_RECORD_MISMATCH")
     else:
@@ -366,7 +347,6 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
 
 def submit(tasks: list[dict], *, work: Path, policy: RuntimePolicy,
            resume_stage: str | None = None) -> Path:
-    """Preserve a legacy submission for manual recovery; do not auto-execute it."""
     spool = Path(policy.slot_dir) / "batch_submissions"
     spool.mkdir(parents=True, exist_ok=True)
     path = spool / (str(time.time_ns()) + "-" + uuid.uuid4().hex + ".json")
@@ -436,19 +416,14 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
     pending = [(task, "build" if task.get("force_rebuild") or is_catalog_revision(task)
                 else resume_stage if resume_stage in {"qc", "delivery"} else
                 "qc" if not resume_stage and _qc_pending(task, work) else "build") for task in unique]
-    pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)  # stable FIFO
+    pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)
     if dry_run:
         return [{"record_id": task["record_id"], "stage": "material" if resume_stage == "material" else stage,
                  "product_key": product_key(task)} for task, stage in pending]
     work.mkdir(parents=True, exist_ok=True)
     policy_file = work / "batch_dispatch_policy.json"
-    # One supervisor covers all queues on this account/host, not merely this
-    # queue file. A second entry fails rather than creating another 4 workers.
     with _supervisor(policy) as owner:
         if not owner:
-            # A fire-and-forget handoff cannot update the submitting scheduler's
-            # attempt state after a later preflight failure. Refuse it here so
-            # the same normal entry can retry safely after the current run.
             return [{"record_id": task["record_id"], "status": "BLOCKED", "stage": "preflight",
                      "error": "DISPATCH_SUPERVISOR_BUSY_RETRY", "retryable": True, "formal_deliveries": 0}
                     for task in unique]
@@ -500,8 +475,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
             except Exception as exc:
                 outcome = {"record_id": task["record_id"], "status": "ERROR",
                            "error": str(exc), "formal_deliveries": 0, "rc": 1}
-            # Queue wait includes material wait; these two components partition
-            # it rather than representing additional elapsed wall-clock time.
             material_wait = max(0.0, min(before, ready_clock) - admitted) if stage not in {"qc", "delivery"} else 0.0
             queue_wait = max(0.0, before - admitted)
             return dict(outcome, stage=stage, elapsed_s=time.monotonic() - before,
@@ -518,7 +491,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
             return output, time.monotonic() - before, error
 
         def record(row):
-            # Legacy field is retained, but it never means a rendered MP4.
             row.setdefault("verified_draft_deliveries", row.get("formal_deliveries", 0))
             row["delivery_metric"] = "verified_draft_deliveries"
             row["final_mp4_deliveries"] = None
@@ -554,9 +526,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     pending.clear()
                 pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)
                 if not pending and not futures:
-                    # Submission writes and shutdown share this short lock.
-                    # No submission can land between the final scan and lease
-                    # release: a late submitter takes over ownership itself.
                     with file_lock(Path(policy.slot_dir) / "batch_dispatch_lifecycle"):
                         if any(path not in submitted_files for path in
                                (Path(policy.slot_dir) / "batch_submissions").glob("*.json")):
@@ -585,8 +554,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                             continue
                     rid = task["record_id"]
                     if rid not in preflight_results:
-                        # QC resumes the persisted task, not the current queue
-                        # row; check the same settings the worker will read.
                         frozen = _read(task_work / rid / "task.json") if stage in {"qc", "delivery"} else {}
                         actual_task = frozen if frozen.get("record_id") == rid else task
                         try:
@@ -634,8 +601,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     env = _child_env(policy_file, policy, task)
                     if key in ready and rid not in frozen_builds:
                         env["JY_SHARED_ANALYSIS_FILE"] = ready[key]
-                    # Persist admission only after preflight and a worker slot,
-                    # immediately before dispatching this specific task.
                     if on_task_start:
                         on_task_start(task, stage)
                     future = task_pool.submit(timed_runner, task, stage, env, task_work,
@@ -647,8 +612,6 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                 poll_interval = float(os.environ.get("JY_DISPATCH_POLL_INTERVAL_S", "1.0"))
                 completed, _ = wait(futures, timeout=max(0.01, poll_interval), return_when=FIRST_COMPLETED)
                 if not completed:
-                    # Timed out with no task completed; continue the loop to absorb new submissions
-                    # and to fill any freed worker slots.
                     continue
                 for future in completed:
                     kind, key, task = futures.pop(future)

@@ -1,11 +1,3 @@
-"""背景音乐选择与铺底制作。
-
-- 读取随包云音乐索引，按ID获取实时链接；下载缓存留在本机。
-- select_bgm：按情绪/风格关键词或 music_id / 本地路径选曲，返回候选供二次选择。
-- prepare_bgm_track：用 ffmpeg 裁剪到成片时长、自动压到铺底响度、首尾淡变，
-  产出可直接铺到 BGM 轨的成品（固化“比人声低约 12dB、不抢旁白”的经验）。
-  响度口径为 EBU R128（LUFS），与 `audio_loudness` 的旁白归一同一把尺子。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -31,7 +23,6 @@ def _stable_json(value: object) -> str:
 
 
 def _candidate_identity(candidate: dict) -> str:
-    """Hash stable track identity, ignoring mutable ranking/score metadata."""
     music_id = str(candidate.get("music_id") or "").strip()
     if music_id:
         identity = {"music_id": music_id}
@@ -45,11 +36,6 @@ def _candidate_identity(candidate: dict) -> str:
 
 
 def _leading_silence_end(log: str, *, onset_tolerance_s: float = 0.08) -> float | None:
-    """Return the end of silence only when detection begins at timeline zero.
-
-    FFmpeg may report a tiny negative start (or scientific notation) for a
-    one-sample onset. A later silence must not be mistaken for leading silence.
-    """
     number = r"(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
     match = re.search(r"silence_start:\s*(invalid param|" + number[1:-1] +
                       r")[\s\S]*?silence_end:\s*" + number,
@@ -74,13 +60,6 @@ def select_bgm_for_task(candidates: list[dict], *, task_identity: object,
                         batch_identity: object, state_dir: Path,
                         explicit_path: str = "", explicit_music_id: str = "",
                         excluded_candidate_hashes: set[str] | None = None) -> dict:
-    """Choose and receipt one adapted candidate for a task.
-
-    `task_identity` must be stable across retries (e.g. record_id/task_id plus
-    immutable script identity); `batch_identity` groups the current batch.
-    `state_dir` is deliberately mandatory so selection state never writes to a
-    global or guessed location. Explicit path/id bypasses random selection.
-    """
     if explicit_path:
         return {"path": explicit_path, "selection_mode": "explicit_path"}
     if explicit_music_id:
@@ -116,12 +95,9 @@ def select_bgm_for_task(candidates: list[dict], *, task_identity: object,
             batch = json.loads(batch_path.read_text(encoding="utf-8")) if batch_path.is_file() else {}
         except (OSError, ValueError, TypeError):
             batch = {}
-        # Keep history even for tracks outside this task's candidate pool. A
-        # later task may return to an earlier pool, and must still avoid its
-        # already selected tracks until that pool has cycled through them.
         used = list(dict.fromkeys(str(x) for x in batch.get("used_candidate_hashes", [])))
         remaining = [key for key in pool if key not in used]
-        if not remaining:  # a full cycle is exhausted; begin a new rotation
+        if not remaining:
             used = [key for key in used if key not in pool]
             remaining = list(pool)
         picked_key = random.SystemRandom().choice(remaining)
@@ -137,7 +113,6 @@ def select_bgm_for_task(candidates: list[dict], *, task_identity: object,
 
 
 def confirm_bgm_for_task(task_identity: object, state_dir: Path, selected: dict) -> None:
-    """Freeze a validated task choice under the same lock used by the selector."""
     task_key = hashlib.sha256(_stable_json(task_identity).encode("utf-8")).hexdigest()
     receipt = Path(state_dir) / ("task-" + task_key + ".json")
     with file_lock(Path(state_dir) / ".selection", timeout=15):
@@ -152,7 +127,6 @@ def confirm_bgm_for_task(task_identity: object, state_dir: Path, selected: dict)
         _atomic_json(receipt, value)
 
 
-# 情绪/风格关键词 → 曲库分类/标题匹配词
 MOOD_ALIASES: dict[str, tuple[str, ...]] = {
     "轻快": ("轻快", "轻松", "欢快", "开心", "快乐", "活泼", "俏皮", "愉悦", "Ukulele", "Happy", "Upbeat"),
     "舒缓": ("舒缓", "轻柔", "安静", "宁静", "放松", "治愈", "温暖", "Relax", "Calm", "Lofi", "Soft"),
@@ -163,7 +137,6 @@ MOOD_ALIASES: dict[str, tuple[str, ...]] = {
     "国风": ("国风", "古风", "中国风", "传统"),
 }
 
-# 脚本/AI剧情关键词 → BGM 情绪标签（有序，命中越多越靠前）；与音色推荐同一思路
 SCRIPT_BGM_RULES: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     (("带货", "种草", "下单", "买", "优惠", "促销", "爆款", "引流", "闭眼冲", "链接", "划算",
       "囤", "价", "叫卖", "直播", "奶被纸"), ("轻快", "动感")),
@@ -178,7 +151,6 @@ SCRIPT_BGM_RULES: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     (("旅行", "vlog", "Vlog", "出游", "风景", "夏日", "海边"), ("轻快", "舒缓")),
 ]
 
-# 情绪 → 曲目标题里常见的英文风格词（371 首 categories=unknown 时靠标题匹配）
 EN_MOOD_TERMS: dict[str, tuple[str, ...]] = {
     "轻快": ("ukulele", "happy", "upbeat", "funky", "funk", "cheerful", "bright",
              "sunny", "tropical", "whistle", "quirky", "playful", "pop", "groovy"),
@@ -195,7 +167,6 @@ EN_MOOD_TERMS: dict[str, tuple[str, ...]] = {
 
 
 def detect_bgm_moods(script: str) -> list[str]:
-    """从脚本/剧情识别 BGM 情绪，按命中强度排序；无命中回退通用轻快。"""
     hits: dict[str, int] = {}
     for kws, moods in SCRIPT_BGM_RULES:
         n = sum(1 for k in kws if k in script)
@@ -207,7 +178,6 @@ def detect_bgm_moods(script: str) -> list[str]:
 
 
 def _mood_terms(mood: str) -> list[str]:
-    """把用户输入（可含多个词/标点）拆词并扩展为曲库匹配词，去重保序。"""
     words = [w for w in re.split(r"[\s,，、/\\|]+", mood) if w] or [mood]
     terms: list[str] = []
     for w in words:
@@ -243,7 +213,6 @@ def _music_csv_path() -> Optional[Path]:
 
 
 def load_library() -> list[MusicTrack]:
-    """Load shipped lookup metadata; missing resources are not an empty pool."""
     return [MusicTrack(row["music_id"], row["title"], float(row["duration_s"] or 0),
                        row["categories"], "")
             for row in library_resources.read_catalog("cloud_music_library.csv")]
@@ -251,13 +220,12 @@ def load_library() -> list[MusicTrack]:
 
 def _score_track(t: MusicTrack, moods: list[str], explicit: list[str],
                  min_duration: float) -> tuple[int, list[str]]:
-    """对单首按情绪相关性打分，返回 (分数, 命中标签)。"""
     cat = t.categories.lower()
     title = t.title.lower()
     score = 0
     matched: list[str] = []
     for rank, mood in enumerate(moods):
-        weight = max(4 - rank, 1)          # 越靠前的剧情情绪权重越高
+        weight = max(4 - rank, 1)
         pool = set(w.lower() for w in MOOD_ALIASES.get(mood, (mood,)))
         pool.update(w.lower() for w in EN_MOOD_TERMS.get(mood, ()))
         pool.add(mood.lower())
@@ -274,22 +242,20 @@ def _score_track(t: MusicTrack, moods: list[str], explicit: list[str],
                 score += 2 * weight
                 if w not in matched:
                     matched.append(w)
-    # 用户显式点名的情绪额外加权
     for w in explicit:
         wl = w.lower()
         if wl in cat:
             score += 4
         elif wl in title:
             score += 2
-    # 可用性/适配度
     if t.url:
-        score += 1                        # 有直链可直接下载
+        score += 1
     if min_duration and t.duration_s >= min_duration:
         score += 1
     if 20.0 <= t.duration_s <= 360.0:
-        score += 1                        # 短视频常用时长区间
+        score += 1
     if t.duration_s and t.duration_s < 15.0:
-        score -= 5                        # 十几秒的原声片段不适合铺底
+        score -= 5
     if "douyin_collect" in t.categories:
         score -= 3
     return score, matched[:6]
@@ -297,15 +263,10 @@ def _score_track(t: MusicTrack, moods: list[str], explicit: list[str],
 
 def recommend_bgm(script: str = "", *, mood: str = "", topn: int = 5,
                   min_duration: float = 0.0, prefer_url: bool = True) -> list[dict]:
-    """基于脚本/AI剧情对全曲库(616)做情绪相关性排序，返回 Top N（默认5）。
-
-    script：脚本文案/剧情，自动识别情绪；mood：用户显式指定的情绪（更高权重）。
-    """
     lib = load_library()
     moods = detect_bgm_moods(script)
     if mood:
         explicit = _mood_terms(mood)
-        # 显式情绪插到最前
         head = [w for w in re.split(r"[\s,，、/\\|]+", mood) if w]
         moods = head + [m for m in moods if m not in head]
     else:
@@ -324,7 +285,6 @@ def recommend_bgm(script: str = "", *, mood: str = "", topn: int = 5,
         d["moods"] = moods
         d["has_url"] = bool(t.url)
         scored.append((s, t.duration_s, d))
-    # 相关分降序；同分：有直链优先、时长合适优先
     scored.sort(key=lambda x: (-x[0], 0 if x[2]["has_url"] else 1, -x[1]))
     if prefer_url:
         with_url = [x for x in scored if x[2]["has_url"]]
@@ -337,15 +297,11 @@ def recommend_bgm(script: str = "", *, mood: str = "", topn: int = 5,
 
 def select_bgm(mood: str = "", *, music_id: str = "", topk: int = 5,
                min_duration: float = 0.0, script: str = "") -> list[dict]:
-    """Select a track; explicit IDs/titles fail closed and never fall back to auto."""
     lib = load_library()
     if music_id:
         hit = [t for t in lib if t.music_id == music_id]
         if hit:
             return [t.to_dict() for t in hit[:topk]]
-        # JyPoll's existing "BGM名称" entry is a displayed official title in
-        # some task sources, while other callers provide music_id. Resolve only
-        # an exact normalized title and require it to identify one unique track.
         requested_title = re.sub(r"\s+", " ", str(music_id).strip()).casefold()
         title_hits = [t for t in lib if re.sub(r"\s+", " ", t.title.strip()).casefold()
                       == requested_title]
@@ -353,16 +309,12 @@ def select_bgm(mood: str = "", *, music_id: str = "", topk: int = 5,
     rec = recommend_bgm(script, mood=mood, topn=topk, min_duration=min_duration)
     if rec:
         return rec
-    # 无命中：给一批时长足够的通用曲目兜底
     cand = [t for t in lib if t.duration_s >= max(min_duration, 30.0)]
     return [t.to_dict() for t in cand[:topk]]
 
 
 def _cloud_download(music_id: str) -> Optional[Path]:
-    """用底层 CloudManager 按音乐 id 实时换链下载（csv 里的静态签名直链会过期导致 403）。"""
     try:
-        # Use the same package as the index, isolated from an installed skill or
-        # an already imported cloud_manager/utils module from another checkout.
         script = PACKAGE_ROOT / "jianying-editor" / "scripts" / "cloud_manager.py"
         run = subprocess.run([sys.executable, "-X", "utf8", str(script), str(music_id)],
                              capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -379,7 +331,6 @@ def _cloud_download(music_id: str) -> Optional[Path]:
 
 
 def download_track(track: dict, out_dir: Path, *, timeout: int = 40) -> Optional[Path]:
-    """下载选中的曲目：优先按 id 实时换链（带全局缓存），失败再回退静态直链。"""
     music_id = track.get("music_id", "")
     if music_id:
         cached = _cloud_download(music_id)
@@ -407,7 +358,6 @@ def download_track(track: dict, out_dir: Path, *, timeout: int = 40) -> Optional
 
 def prepare_preview_tracks(tracks: list[dict], out_dir: Path, *, ffmpeg: str = "ffmpeg",
                            seconds: float = 8.0, workers: int = 4) -> list[dict]:
-    """并行缓存候选试听片段，避免用户逐首等待完整处理。"""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -439,25 +389,22 @@ def prepare_preview_tracks(tracks: list[dict], out_dir: Path, *, ffmpeg: str = "
 
 
 class BgmSourceDecodeError(ValueError):
-    """The current input is malformed or cannot be decoded."""
+    pass
 
 
 class BgmToolError(RuntimeError):
-    """FFmpeg/ffprobe failed for an unclassified or environmental reason."""
+    pass
 
 
 def _diagnostic_text(stderr) -> str:
-    """Exclude quoted input/output names before matching FFmpeg diagnostics."""
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", errors="replace")
     lines = []
     for line in str(stderr or "").splitlines():
         if re.match(r"^\s*(?:Input|Output) #\d+", line, re.IGNORECASE):
             continue
-        # FFmpeg prints user-controlled metadata as indented key/value rows.
         if re.match(r"^\s{4,}(?:title|artist|album|comment|description|encoder|copyright|genre|date|track)\s*:", line, re.IGNORECASE):
             continue
-        # FFprobe may prefix an error with an unquoted absolute input path.
         line = re.sub(r"^\s*(?:(?:[A-Za-z]:[\\/]|/|\\\\).*?|pipe:\d+):\s+", "", line)
         lines.append(re.sub(r"'[^']*'|\"[^\"]*\"", "<quoted>", line))
     return "\n".join(lines).lower()
@@ -503,13 +450,6 @@ def _mean_volume(ffmpeg: str, src: Path, *, start: float = 0.0,
 
 def _integrated_lufs(ffmpeg: str, src: Path, *, start: float = 0.0,
                      duration: float | None = None) -> Optional[float]:
-    """所选窗口的 EBU R128 整体响度（LUFS）。
-
-    `volumedetect` 的 mean_volume 是逐采样均方，与人耳感知的响度不是一回事；
-    旁白侧已按 LUFS 归一（见 `audio_loudness`），BGM 必须同口径才能谈「比人声
-    低多少 dB」，否则两边各说各话。R3 实测：源 mean_volume=-24.0dB 而
-    Integrated=-21.75 LUFS，差 2.25 —— 按 mean 定目标必然偏响。
-    """
     cmd = [ffmpeg]
     if duration:
         cmd += ["-ss", str(start), "-t", str(duration)]
@@ -523,7 +463,6 @@ def _integrated_lufs(ffmpeg: str, src: Path, *, start: float = 0.0,
         value = float(json.loads(m.group(0))["input_i"])
     except (KeyError, TypeError, ValueError):
         return None
-    # loudnorm 对静音/极短素材报 -inf，视为不可用
     return value if value > -70 else None
 
 
@@ -532,42 +471,21 @@ def prepare_bgm_track(src: Path, out_path: Path, total_duration: float, *,
                       fade_in: float = 0.4, fade_out: float = 0.2,
                       start: float = 0.0, tolerance_lu: float = 1.5,
                       source_duration: float | None = None) -> Path:
-    """裁剪/增益/淡变，产出与成片等长的铺底成品，并闭环校正响度。
-
-    target_lufs：铺底整体响度（EBU R128），默认 -28 LUFS。旁白统一归一到
-    -16 LUFS（见 `audio_loudness`），这里低 12 LU —— 即模块文档所说的「比人声
-    低约 12dB、不抢旁白」，只是换成了与旁白同口径的度量。
-
-    为什么不用 mean_volume：R3 实测源 mean_volume=-24.0dB 而 Integrated=
-    -21.75 LUFS，两者差 2.25dB。旁白按 LUFS 归一而 BGM 按 mean 定档，等于拿两把
-    尺子量同一件事 —— 实测结果就是 BGM 做到 -21.7 LUFS，比 8 条旁白还响。
-
-    先测「所选窗口」的真实响度再定增益，成品复测，偏差超阈值再做一次纯增益校正，
-    避免按全曲均值估算导致的响度漂移。
-    """
     if total_duration <= 0:
         raise ValueError("total_duration must be positive")
     src = Path(src)
-    # Detect and skip only leading silence in the source, so the prepared BGM
-    # begins at timeline zero with audible content. A wholly silent or unreadable
-    # source is an error; it must never produce a success-shaped silent track.
     detect = subprocess.run([ffmpeg, "-i", str(src), "-vn", "-af",
         "silencedetect=noise=-45dB:d=0.08", "-f", "null", "-"],
         capture_output=True, text=True)
     _check_ffmpeg_result(detect)
     leading_silence_end = _leading_silence_end(detect.stderr or "")
     if leading_silence_end is not None and "silence_start: invalid param" in (detect.stderr or ""):
-        # Some bundled FFmpeg builds print this instead of a near-zero start
-        # value. Only trust it when the opening window independently measures
-        # as silent; a later pause must not be cut as an intro.
         opening_mean = _mean_volume(ffmpeg, src, start=0.0, duration=0.08)
         if opening_mean is not None and opening_mean > -45.0:
             leading_silence_end = None
     source_start = max(0.0, float(start))
     if leading_silence_end is not None:
         source_start = max(source_start, leading_silence_end)
-    # New task preparation supplies a measured duration. APAD must not disguise
-    # missing music after a short source or a trimmed silent introduction.
     if source_duration is not None and source_start + total_duration > source_duration + 1 / 48000:
         raise ValueError("BGM_SOURCE_WINDOW_TOO_SHORT")
     source_mean = _mean_volume(ffmpeg, src, start=source_start, duration=total_duration)
@@ -577,10 +495,8 @@ def prepare_bgm_track(src: Path, out_path: Path, total_duration: float, *,
     fade_out_start = max(0.0, total_duration - fade_out)
     limit = 10 ** (audio_loudness.TP_LIMIT_DB / 20.0)
 
-    # 1) 测所选窗口真实响度（不含淡变），据此定初始增益
     window_lufs = _integrated_lufs(ffmpeg, src, start=source_start, duration=total_duration)
     if window_lufs is None:
-        # 测不出就退回 mean_volume 估算，至少不把增益留成 1.0 静默放行
         window_mean = source_mean
         gain_db = (target_lufs - window_mean) if window_mean is not None else 0.0
     else:
@@ -607,7 +523,6 @@ def prepare_bgm_track(src: Path, out_path: Path, total_duration: float, *,
     rendered_mean = _mean_volume(ffmpeg, out_path)
     if rendered_mean is None or rendered_mean <= -65.0:
         raise ValueError("prepared BGM contains no audible music")
-    # 2) 成品复测，偏差过大则二次纯增益校正
     final_lufs = _integrated_lufs(ffmpeg, out_path)
     if final_lufs is not None and abs(final_lufs - target_lufs) > tolerance_lu:
         tmp = out_path.with_name(out_path.stem + "_fix.m4a")

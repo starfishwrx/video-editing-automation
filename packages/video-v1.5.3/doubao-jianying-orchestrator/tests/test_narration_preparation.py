@@ -1,4 +1,3 @@
-"""Real PCM/media and entrypoint checks for the unchanged five-frame paper gate."""
 import concurrent.futures
 import json
 import math

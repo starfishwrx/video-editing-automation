@@ -1,4 +1,3 @@
-"""Apply one visually verified experiment across fixed adjacent sentences."""
 from pathlib import Path
 
 from .. import ai_editor_contract as identity
@@ -12,7 +11,6 @@ from ..media.temporal_samples import validate as validate_samples
 
 
 def _prior_origins(timeline, prior_origins, allowed, lo, hi):
-    """Keep explicit unresolved preview placeholders separate from real footage."""
     assets = timeline.asset_map()
     unresolved = {u.get('sentence_id') for u in timeline.unresolved if u.get('reason') ==
         'NO_CONFIRMED_FIT_WITHIN_SEARCH_BUDGET; black is diagnostic only'}
@@ -38,7 +36,6 @@ def _prior_origins(timeline, prior_origins, allowed, lo, hi):
         if p['original']['path'] in allowed:
             origins[asset.asset_id] = p['original']['path']
         elif asset.asset_id in diagnostic:
-            # This is an existing diagnostic file, never a matched task source.
             origins[asset.asset_id] = p['proxy']['path']
         else:
             raise ValueError('EXPERIMENT_PRIOR_ORIGIN_BINDING_INVALID')
@@ -94,8 +91,6 @@ def apply(manifest, timeline, sentence_ids, roles, evidence, *, group_id, prior_
     if any(p["kind"]=="result" and p["end"]-p["start"]<minimum_result_us for p in intervals):
         raise ValueError("EXPERIMENT_RESULT_WINDOW_TOO_SHORT")
     start, end = min(p["start"] for p in intervals), max(p["end"] for p in intervals)
-    # Native-video milestones are sampled, not exact boundaries. Keep 100ms
-    # real context on each side and do not speed unobserved or required actions.
     start, end = max(0,start-100_000), min(samples["source_end_us"],end+100_000)
     if end-start > duration:
         raise ValueError("EXPERIMENT_DURATION_CONFLICT_WITH_COMPATIBLE_SENTENCES")
@@ -108,8 +103,6 @@ def apply(manifest, timeline, sentence_ids, roles, evidence, *, group_id, prior_
     facts = probe_media(samples["source"]["path"], ffprobe=ffprobe)
     asset = Asset(group_id+"-source", samples["source"]["path"], "video", facts["duration_us"],
                   facts["width"], facts["height"], facts["fps_num"], facts["fps_den"])
-    # Protect the entire source span at 1x; retain individual result constraints
-    # as well, so merging action protection never loses readability checking.
     protected = [{"start":start,"end":end,"kind":"action","min_output_frames":1}] + intervals
     clip = {"asset_id":asset.asset_id,"source_start_us":start,"source_end_us":end,
             "target_duration_us":duration,"protected_intervals":protected,

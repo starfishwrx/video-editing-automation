@@ -16,7 +16,6 @@ class PriorDraftRecheckTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        # Point drafts root to a temp directory
         os.environ["JY_DRAFT_ROOT"] = str(self.root / "drafts")
         (self.root / "drafts").mkdir(parents=True, exist_ok=True)
         self.task_dir = self.root / "work" / "record-a"
@@ -34,14 +33,12 @@ class PriorDraftRecheckTests(unittest.TestCase):
     def test_indexed_draft_name_is_checked_for_second_and_later_outputs(self):
         base = "deliver"
         index = 2
-        # Minimal persisted QC json
         qc_path = self.task_dir / "report" / "report_2" / "draft_visual_qc.json"
         qc_path.write_text(json.dumps({"status": "PASS", "draft": str(self.root / 'drafts' / f'{base}-{index}')}, ensure_ascii=False), encoding="utf-8")
         matched_path_seen = []
 
         def report_matches_draft(report, draft_path):
             matched_path_seen.append(str(draft_path))
-            # Return True only when the draft path matches the indexed name
             return os.path.normcase(str(draft_path)) == os.path.normcase(str(self.root / "drafts" / f"{base}-{index}"))
 
         with mock.patch.object(batch_worker, "DRAFTS", self.root / "drafts"), \

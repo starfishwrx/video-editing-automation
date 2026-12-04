@@ -1,4 +1,3 @@
-"""Portrait review pixels stay readable without invalidating legacy media caches."""
 from contextlib import nullcontext
 from pathlib import Path
 import shutil
@@ -59,7 +58,6 @@ class PaperReviewMediaTests(unittest.TestCase):
         return self.frames[:count]
 
     def legacy_sheet(self, dense):
-        """Preseed the on-disk identity used before fit was a review argument."""
         count = 16 if dense else 8
         tiles = [{**frame, "label": f"t={frame['timestamp']:.3f}s"} for frame in self.frames[:count]]
         identity = {
@@ -74,7 +72,6 @@ class PaperReviewMediaTests(unittest.TestCase):
 
     def marker_ratio(self, path):
         with Image.open(path) as image:
-            # Read only the first tile's frame area, excluding timestamp text.
             crop = image.convert("RGB").crop((0, 0, 270, 480))
             points = [(x, y) for y in range(crop.height) for x in range(crop.width)
                       if (lambda p: p[0] > 180 and p[1] < 70 and p[2] < 70)(crop.getpixel((x, y)))]
@@ -85,7 +82,7 @@ class PaperReviewMediaTests(unittest.TestCase):
 
     def assert_portrait_pixels(self, sheet):
         with Image.open(sheet) as image:
-            self.assertEqual(image.size, (1080, 2056))  # 4 x 4 portrait tiles, including labels.
+            self.assertEqual(image.size, (1080, 2056))
             pixels = image.convert("RGB")
             green = pixels.getpixel((10, 10))
             blue = pixels.getpixel((260, 470))

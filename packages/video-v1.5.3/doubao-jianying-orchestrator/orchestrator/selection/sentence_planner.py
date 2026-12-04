@@ -1,4 +1,3 @@
-"""Plan narration once before TTS; reject model changes to the supplied script."""
 from __future__ import annotations
 
 import re
@@ -38,9 +37,6 @@ def validate(text: str, response: dict) -> list[dict]:
         raise ValueError('SENTENCE_PLAN_SPLIT_TOKEN')
     if any(not re.search(r'[\w\u3400-\u9fff]', p) or subtitle_units.text_units(p) > 30 for p in clean):
         raise ValueError('SENTENCE_PLAN_UNREADABLE')
-    # Reconstruct from the input, never from model spelling or whitespace.
-    # Whitespace at a newly introduced boundary is trimmed; whitespace inside
-    # each phrase is retained (e.g. English product names).
     positions = [i for i, ch in enumerate(text) if not ch.isspace()]
     segments = []
     start = 0
@@ -66,9 +62,6 @@ def plan(manifest: dict, directory: Path, call: Callable | None = None) -> dict:
     segments = validate(text, response)
     from . import shot_notes
     if manifest.get('shot_notes_index_basis') == 'original_sentence' and shot_notes.has_numbered_notes(manifest):
-        # A semantic segment must not merge two separately numbered natural
-        # sentences. Split only on source punctuation, then run the same token
-        # and exact-text validation again.
         pieces = [part for segment in segments
                   for part in re.split(r'(?<=[。！？!?；;\n\r])(?![。！？!?；;\n\r])', segment['text']) if part.strip()]
         segments = validate(text, {'segments': pieces})

@@ -1,8 +1,3 @@
-"""Joint pixel observations for a continuous demonstration across sentence boundaries.
-
-This initial contract permits one source at real time. It grants neither a
-cross-file pairing nor permission to compress a critical action or its result.
-"""
 from __future__ import annotations
 
 import math
@@ -24,12 +19,9 @@ else:
 SCHEMA = "reviewed-sentence-continuity-v1"
 EXPERIMENT_SCHEMA = "reviewed-experiment-sentence-group-v1"
 MAX_MEMBERS = 3
-# 反渗、干爽、不黏的按压验证只认纸巾。手掌或手指接触不是验证。
 _REWET_CLAIM = re.compile(r"反渗|回流|不黏|不粘|干爽|黏腻|粘腻")
 
 
-# These are observed actions, not a mention of a prop or a proposed test.
-# Keep the affirmative sequence in one observation; never assemble it from reasons.
 _TISSUE_SEQUENCE = re.compile(
     r"纸巾(?:由手拿着)?[^，,。！？;；手\n]{0,40}?(?:按压|压住|压在|接触|擦拭)"
     r"[^。！？;；手\n]{0,60}?(?:提起|举起|抬起|拿起|揭起|移开)")
@@ -39,7 +31,6 @@ _TISSUE_UNCERTAIN = re.compile(
     r"(?:不|无)(?:见|含|存在|使用|用|接触|按压|提起|举起|抬起)|"
     r"\b(?:no|not|never|without|uncertain|unclear|possibly|maybe|might|could|"
     r"would|should|if|need|planned)\b", re.I)
-# Negative wetness findings are positive results, not missing action evidence.
 _DRY_RESULT = re.compile(r"未被染湿|没有变湿|(?:未见|没有|没见到|未发现)(?:明显(?:的)?)?(?:湿痕|水渍|湿印|蓝色液体|液体回渗|反渗)")
 _HAND_LIFT = re.compile(r"(?:提起|举起|抬起|拿起|移开)(?:了)?(?:手掌|手指|手)(?!中)"
                         r"|(?:手掌|手指)(?:随后|然后|再)?(?:提起|举起|抬起|移开)(?!(?:了|这张|一张|白色的?)*(?:纸巾|纸面))")
@@ -62,11 +53,6 @@ _EN_UNCERTAIN = re.compile(r"\b(?:cannot|(?:can|could|did|does|is|was|were)n['�
 
 
 def tissue_press_missing(texts, observations, *, required=False) -> bool:
-    """Require affirmative observed tissue contact followed by lifting, fail closed.
-
-    Callers supply only visual observation fields. Explanations and claims cannot
-    substitute for observed evidence; result/completeness gates still apply.
-    """
     if not required and not any(_REWET_CLAIM.search(str(text or "")) for text in texts):
         return False
     return not any(isinstance(item, str) and _TISSUE_SEQUENCE.search(item)
@@ -94,14 +80,12 @@ def tissue_event_observed(fact, event):
 
 
 def adjacent(indices):
-    """One ordering rule shared by source phases, sentence groups and previews."""
     return (bool(indices) and len(set(indices)) == len(indices)
             and all(type(i) is int for i in indices)
             and list(indices) == list(range(indices[0], indices[0] + len(indices))))
 
 
 def source_chain(cuts, matched_pairs=()):
-    """A source change/gap needs a reviewed directed pair; overlaps never do."""
     previous = None
     used = {}
     for source, start, end in cuts:
@@ -134,7 +118,6 @@ def _intervals(intervals, start, end):
 
 
 def validate(group):
-    """Validate review completeness and exact allocation; raises on uncertainty."""
     if is_experiment(group):
         return _validate_experiment(group)
     _require(isinstance(group, dict) and group.get("schema") == SCHEMA, "SCHEMA_INVALID")
@@ -207,7 +190,6 @@ def validate(group):
 
 
 def member_errors(item, index):
-    """Every slice keeps its own observed evidence and the full joint observation."""
     receipt = item.get("ai_selection") or {}
     group = item.get("continuity_group")
     if is_experiment(group) or is_experiment(receipt.get("continuity_group")):
@@ -229,8 +211,6 @@ def member_errors(item, index):
         _require(receipt.get("window_us") == {"start": member["start_us"], "end": member["end_us"]}
                  and item.get("audio_duration_us") == member["audio_duration_us"]
                  and item.get("video_speed") == 1, "ALLOCATION_CHANGED")
-        # Point IDs express coverage, not sequence; assembly canonicalizes their order.
-        # Compare only this field as a set, without rewriting the original observation.
         supported = receipt.get("supported_point_ids")
         _require(isinstance(supported, list)
                  and set(supported) == set(observed["supported_point_ids"]), "MEMBER_OBSERVATION_CHANGED")

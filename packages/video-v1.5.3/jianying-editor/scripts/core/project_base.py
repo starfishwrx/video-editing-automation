@@ -8,13 +8,6 @@ from utils.formatters import get_default_drafts_root
 
 
 class JyProjectBase:
-    """
-    Core project lifecycle wrapper:
-    - draft creation/loading
-    - safe path handling
-    - timeline audit helpers
-    """
-
     def __init__(
         self,
         project_name: str,
@@ -108,10 +101,6 @@ class JyProjectBase:
                         raise
 
     def _try_release_project_lock(self) -> bool:
-        """
-        Best-effort lock release:
-        activate JianYing and switch from edit page to home page.
-        """
         try:
             from pyJianYingDraft.jianying_controller import JianyingController
         except Exception as e:

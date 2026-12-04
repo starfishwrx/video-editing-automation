@@ -1,4 +1,3 @@
-"""Resume a transient selection failure from frozen audio and observations."""
 from __future__ import annotations
 
 import hashlib
@@ -28,15 +27,13 @@ def pending(report_dir: Path) -> bool:
             if record.get("source_run_id") in (None, generation) and record.get("status") != "SUCCESS":
                 return True
         except (OSError, ValueError):
-            return True  # A damaged/interrupted recovery must never become a new build.
+            return True
     try:
         result = _read(Path(report_dir) / "last_result.json")
     except (OSError, ValueError):
         return (Path(report_dir) / "selection_resume.json").is_file()
     if not result.get("status") and not result.get("resume_stage"):
         return (Path(report_dir) / "selection_resume.json").is_file()
-    # An old matched TTS track can exceed the gap gate during draft recovery.
-    # Its receipt survives a crash before recover_draft starts the rematch.
     needs_audio_replan = (result.get("recovery_stage") == "draft_write"
                           and result.get("status") in REPLAN_STATUSES)
     return result.get("resume_stage") == "semantic_match" and (result.get("retryable") is True or needs_audio_replan)
@@ -49,7 +46,6 @@ def _logical(manifest: dict) -> dict:
 
 
 def freeze_refill_input(manifest: dict, report_dir: Path) -> dict:
-    """Reuse the exact planned sentences and verified audio of the current cut."""
     frozen = _read(Path(report_dir) / "selection_resume.json")
     if _logical(frozen["input_manifest"]) != _logical(manifest):
         raise ValueError("REFILL_ORIGINAL_INPUT_CHANGED")
@@ -90,7 +86,6 @@ def freeze_refill_input(manifest: dict, report_dir: Path) -> dict:
 
 
 def _invalidate_match_report(report_dir: Path, matching_input: dict, failure: dict) -> None:
-    """Archive prior matching evidence before recording this failed attempt."""
     from orchestrator.runtime.file_safety import atomic_write_text
     path = report_dir / "shot_match_report.json"
     try:
@@ -128,7 +123,6 @@ def _selection_files(directory):
 
 
 def selection_timeout(report_dir: Path, *, previous_run_id: str | None = None) -> dict | None:
-    """A killed CLI cannot finalize its own log; retain only a failed stage marker."""
     report_dir = Path(report_dir)
     try:
         frozen = _read(report_dir / "selection_resume.json")
@@ -147,8 +141,6 @@ def selection_timeout(report_dir: Path, *, previous_run_id: str | None = None) -
                "message": "选镜阶段超过时间预算，已保留原配音、句长和素材观察。",
                "retryable": True, "resume_stage": "semantic_match", "failed_stage": plan["phase"]}
     (report_dir / "last_result.json").write_text(json.dumps(failure, ensure_ascii=False), encoding="utf-8")
-    # Use the existing report-history mechanism before replacing a prior
-    # successful match needed to audit an earlier draft.
     _invalidate_match_report(report_dir, frozen["input_manifest"], failure)
     return {"rc": 1, "stdout": json.dumps(failure, ensure_ascii=False), "stderr": "",
             "combined": json.dumps(failure, ensure_ascii=False)}
@@ -177,7 +169,6 @@ def draft_pending(report_dir: Path) -> bool:
 
 def recover_draft(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: dict,
                   cwd: str, deadline: float, drafts_root: Path) -> dict:
-    """Use the already matched input; the CLI independently checks audio and identity."""
     report_dir = Path(report_dir)
     try:
         matched = _read(report_dir / "shot_match_report.json")
@@ -185,9 +176,6 @@ def recover_draft(manifest: dict, report_dir: Path, *, prefix: list[str], run, e
         if matched.get("ok") is not True or not isinstance(original, dict):
             raise ValueError("DRAFT_RECOVERY_MATCH_INPUT_MISMATCH")
         if _logical(original) != _logical(manifest):
-            # A local refill matched the fully enriched frozen input, while
-            # the next worker starts from the original request. Rebuild and
-            # verify every sentence and audio identity before comparing it.
             if not original.get("ai_refill_indices"):
                 raise ValueError("DRAFT_RECOVERY_MATCH_INPUT_MISMATCH")
             derived = freeze_refill_input(manifest, report_dir)
@@ -236,7 +224,6 @@ def archive_state(report_dir: Path) -> None:
 
 def recover(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: dict,
             cwd: str, deadline: float, drafts_root: Path) -> dict:
-    """One persisted stage retry; never substitute a new build on missing input."""
     report_dir = Path(report_dir)
     state_path = report_dir / "selection_recovery_state.json"
     outputs, errors = [], []
@@ -307,9 +294,7 @@ def recover(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: di
         recovery_input["parent_run_id"] = frozen["run_id"]
         recovery_input["draft_name"] = manifest["draft_name"]
         recovery_input["narration_timing_file"] = str(report_dir / "narration_timing.json")
-        # The timing snapshot must still be the exact one used for selection.
         saved_timing = _read(report_dir / "narration_timing.json")
-        # A refill that reused the original audio updates only the synthesis counter.
         if {k: v for k, v in saved_timing.items() if k != "tts_attempted"} != {
                 k: v for k, v in timing.items() if k != "tts_attempted"}:
             return result(1, "SELECTION_RECOVERY_TIMING_CHANGED")
@@ -326,7 +311,6 @@ def recover(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: di
             if remaining <= 0:
                 return result(1, "SELECTION_STAGE_DEADLINE_EXCEEDED", preflight_only=stage == "preflight")
             if stage == "semantic_match":
-                # Persist consumption immediately before starting paid selection.
                 state["attempts"] = 1
                 state_path.write_text(json.dumps(state), encoding="utf-8")
             command = [*prefix, "recover", "--input", str(input_path), "--report-dir", str(report_dir), "--stage", stage]
@@ -335,8 +319,6 @@ def recover(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: di
                           encoding="utf-8", errors="replace", timeout=remaining + 30)
             outputs.append(process.stdout or "")
             errors.append(process.stderr or "")
-            # Identity changes take precedence over a retryable preflight
-            # error, including when the child itself exited unsuccessfully.
             check_audio()
             if process.returncode:
                 if stage == "preflight":

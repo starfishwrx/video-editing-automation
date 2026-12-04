@@ -1,4 +1,3 @@
-"""Batch multi-timestamp frame extraction tests."""
 from __future__ import annotations
 
 import os
@@ -16,8 +15,6 @@ from orchestrator import frame_quality, shot_analyzer, vision_analyzer  # noqa: 
 from orchestrator.media import frames
 
 
-# Several integration fixtures put Jianying's bundled tools on PATH. Keep
-# the test clips on the standard FFmpeg install selected at test discovery.
 _TEST_FFMPEG = shutil.which(os.environ.get("FFMPEG_BIN") or "ffmpeg")
 
 
@@ -51,7 +48,6 @@ class ExtractFramesBatchTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             calls.append(cmd)
-            # Emulate success by touching the output path (last arg).
             Path(cmd[-1]).write_bytes(b"jpg")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -59,7 +55,6 @@ class ExtractFramesBatchTests(unittest.TestCase):
         with mock.patch.object(shot_analyzer, "run_ffmpeg_decode", side_effect=fake_run):
             flags = shot_analyzer.extract_frames_batch(self.video, reqs)
         self.assertEqual(flags, [True, True])
-        # One ffmpeg invocation per timestamp when batch is off.
         self.assertEqual(len(calls), 2)
 
 
@@ -100,8 +95,6 @@ class AccurateSeekFrameTests(unittest.TestCase):
 
 
 class BatchVsyncRetryTests(unittest.TestCase):
-    """Older ffmpeg rejects ``-fps_mode``. An empty work dir must still retry ``-vsync``."""
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="frame_vsync_")
         self.root = Path(self.tmp.name)
@@ -126,8 +119,6 @@ class BatchVsyncRetryTests(unittest.TestCase):
         def fake_run(cmd, **kwargs):
             calls.append(list(cmd))
             if "-fps_mode" in cmd:
-                # No frames and a non-zero exit. The retry must not depend on
-                # a particular stderr phrase: bool(Path.glob) used to skip it.
                 return subprocess.CompletedProcess(
                     cmd, 1, stdout="", stderr="Conversion failed\n")
             if "-vsync" in cmd:
@@ -195,8 +186,6 @@ class SelectFramesBatchWiringTests(unittest.TestCase):
             flags = []
             for ts, out in requests:
                 Path(out).parent.mkdir(parents=True, exist_ok=True)
-                # First wave (centers): paint black so quality gate asks for alts.
-                # Second wave (alts): paint textured so swap succeeds.
                 from PIL import Image, ImageDraw
                 if len(batches) == 1:
                     Image.new("RGB", (80, 45), (0, 0, 0)).save(out)
@@ -220,7 +209,7 @@ class SelectFramesBatchWiringTests(unittest.TestCase):
         ]
         picked = frame_quality.select_frames(
             Path("video.mp4"), jobs, extract=extract, extract_batch=extract_batch)
-        self.assertEqual(len(batches), 2)  # centers, then alts
+        self.assertEqual(len(batches), 2)
         self.assertEqual(len(batches[0]), 2)
         self.assertTrue(all(row.get("ok") and row.get("replaced") for row in picked))
 

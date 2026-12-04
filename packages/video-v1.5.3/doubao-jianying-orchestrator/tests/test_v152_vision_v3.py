@@ -14,7 +14,7 @@ from orchestrator import vision_analyzer  # noqa: E402
 
 try:
     from PIL import Image  # type: ignore
-except Exception:  # pragma: no cover - Pillow ships with the Windows runtime
+except Exception:  # pragma: no cover
     Image = None
 
 
@@ -116,7 +116,6 @@ class SheetTest(unittest.TestCase):
             self.assertTrue(ok)
             image = Image.open(sheet).convert("RGB")
             self.assertEqual(image.size, (360, 394))
-            # 108x192 scaled into 360x360 is 202 wide, so the left edge is padding.
             self.assertLess(sum(image.getpixel((10, 180))), 200)
             self.assertGreater(sum(image.getpixel((180, 180))), 600)
 
@@ -344,8 +343,6 @@ class EnrichV3Test(unittest.TestCase):
             return [{'path': path, 'timestamp': 1.0, 'suffix': 'mid'}]
         def review(sheet, prompt, *_a, **_kw):
             calls.append(prompt)
-            # Cached normal row is absent; each mapped tile is tied to the
-            # corresponding actual colored/black pixel, not an empty pad.
             self.assertIn('#1: shot_id=ambiguous', prompt)
             self.assertIn('#2: shot_id=black', prompt)
             self.assertNotIn('shot_id=normal', prompt)

@@ -1,4 +1,3 @@
-"""Offline integration checks for selected-draft admission; never real QC."""
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -513,7 +512,6 @@ class CatalogIntakeTests(unittest.TestCase):
             done_path, task_path = task_dir / "done.json", task_dir / "task.json"
             self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
 
-            # No same-name substitute may stand in for the literal video source.
             original_video = self.video.with_suffix(".saved")
             fallback = self.draft / "media" / self.video.name
             self.video.rename(original_video)
@@ -529,7 +527,6 @@ class CatalogIntakeTests(unittest.TestCase):
                 fallback.parent.rmdir()
                 original_video.rename(self.video)
 
-            # Source bytes, collected bytes, and live literal NAS references all matter.
             source_bytes = self.video.read_bytes()
             try:
                 self.video.write_bytes(b"modified source")

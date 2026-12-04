@@ -1,7 +1,5 @@
-"""口播长度。词表里的整词只算 1 个字，不把词内字符再加进去。"""
 from __future__ import annotations
 
-# Shared by the pre-TTS sentence planner and the engine's final length gate.
 MAX_SUBTITLE_CHARS = 15
 SUBTITLE_HARD_CHARS = 30
 
@@ -17,7 +15,6 @@ _SORTED = tuple(sorted(set(KEEP_WORDS), key=len, reverse=True))
 
 
 def text_units(text: str) -> int:
-    """整词替换成一个占位后再数长度。占位算 1，其余字符照旧。"""
     value = text or ""
     for word in _SORTED:
         if word:

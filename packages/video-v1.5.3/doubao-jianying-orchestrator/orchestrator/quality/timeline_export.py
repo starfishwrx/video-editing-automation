@@ -1,4 +1,3 @@
-"""Exact readback of new headless documents; never certifies viewing quality."""
 import json
 import math
 from pathlib import Path

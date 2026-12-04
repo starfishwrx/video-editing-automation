@@ -1,4 +1,3 @@
-"""Reproduce a reviewed experiment edit through the normal preview command."""
 from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
@@ -16,7 +15,6 @@ from .experiment_production import apply
 
 
 def phase_spec_template(manifest, pair, motion=None):
-    """Create editable review data tied to the exact source-frame cache."""
     if motion is not None:
         validate_motion(manifest, pair, motion)
     members = []
@@ -31,7 +29,6 @@ def phase_spec_template(manifest, pair, motion=None):
 
 
 def bind_phase_spec(manifest, pair, spec, *, fps=30):
-    """Bind explicitly reviewed source/phase data, without inventing an AI verdict."""
     if (not isinstance(spec, dict) or spec.get('schema') != 'experiment-phase-spec-v1'
             or not isinstance(spec.get('review_note'), str) or not spec['review_note'].strip()):
         raise ValueError('EXPERIMENT_PHASE_SPEC_REVIEW_REQUIRED')
@@ -75,7 +72,6 @@ def _change_rows(before, after, sentence_ids):
 
 
 def _phase_lags(timeline, roles, pair, motion, group_id):
-    # This is a timing diagnostic, not another model's semantic acceptance.
     press = next(s for s in motion['observations'][1]['segments'] if s['kind'] == 'press')
     source_us = pair['members'][1]['samples']['frames'][press['first_frame']]['pts_us']
     event = next(v for v in timeline.videos if v.asset_id == group_id + '-1'
@@ -114,7 +110,6 @@ def _frame_execution(timeline, receipt, group_id):
 
 def optimize(manifest, timeline, roles, pair, prior_origins, directory, *, phase_spec=None,
              motion=None, sentence_ids=None, render=True, ffmpeg='ffmpeg', ffprobe='ffprobe', width=540,align_phases=False):
-    """Use fixed audio and cached evidence; never analyze a library or publish a draft."""
     if (phase_spec is None) == (motion is None):
         raise ValueError('EXPERIMENT_REQUIRES_ONE_MOTION_OR_PHASE_SPEC')
     root = Path(directory).resolve()

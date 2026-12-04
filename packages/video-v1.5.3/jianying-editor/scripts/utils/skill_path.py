@@ -3,9 +3,6 @@ from typing import List, Optional, Tuple
 
 
 def _build_candidates(start_dir: str) -> List[str]:
-    """
-    Build candidate skill roots for different editors/layouts.
-    """
     cwd = os.getcwd()
     parents = [start_dir, os.path.join(start_dir, ".."), os.path.join(start_dir, "..", "..")]
     editor_paths = [
@@ -22,10 +19,6 @@ def _build_candidates(start_dir: str) -> List[str]:
 
 
 def resolve_skill_root(start_dir: str) -> Tuple[Optional[str], List[str]]:
-    """
-    Resolve skill root by environment variable first, then candidate probing.
-    Returns (resolved_root, attempted_paths).
-    """
     attempted: List[str] = []
 
     env_root = os.getenv("JY_SKILL_ROOT", "").strip()
@@ -45,10 +38,6 @@ def resolve_skill_root(start_dir: str) -> Tuple[Optional[str], List[str]]:
 
 
 def ensure_skill_scripts_on_path(start_dir: str) -> str:
-    """
-    Resolve skill root and prepend its scripts path to sys.path.
-    Raises ImportError with tried paths when not found.
-    """
     import sys
 
     root, attempted = resolve_skill_root(start_dir)

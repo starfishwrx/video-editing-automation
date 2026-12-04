@@ -1,4 +1,3 @@
-"""Bounded resource profiles that reduce contention with an interactive editor."""
 from __future__ import annotations
 
 import os
@@ -23,12 +22,10 @@ PROFILES = {
     "gpu_balanced": ResourceProfile("gpu_balanced", 2, 2, 1, "below_normal"),
 }
 
-# 剪映打开时选用的档位：阶段间让出调度、内存偏低时降为最低并发。
 FRIENDLY_PROFILES = frozenset({"background_friendly", "gpu_balanced"})
 
 
 def gpu_decode_available() -> bool:
-    """CUDA 解码可用时，分析阶段的解码压力转到 GPU，可以放宽并发。"""
     if os.environ.get("JY_GPU_DISABLE", "").strip() == "1":
         return False
     try:
@@ -51,12 +48,6 @@ def _env_int(name: str, default: int) -> int:
 
 
 def choose_profile(manifest: dict) -> ResourceProfile:
-    """JY_EXECUTION_PROFILE > manifest.execution_profile > 按剪映/GPU 状态自动选择。
-
-    在线配音只占网络，不随 CPU 档位收紧，统一由 ``JY_TTS_CONCURRENCY``（默认 3）决定；
-    跨进程总量另由 voice_tts 的 tts 槽位限制。CUDA 可用时分析阶段的解码在 GPU 上，
-    非后台档的分析线程放宽到 ``JY_ANALYSIS_WORKERS``（默认 4），GPU 槽位与显存检查兜底。
-    """
     requested = os.environ.get("JY_EXECUTION_PROFILE", "").strip().lower()
     if requested not in PROFILES:
         requested = str((manifest or {}).get("execution_profile", "")).strip().lower()
@@ -78,7 +69,6 @@ def choose_profile(manifest: dict) -> ResourceProfile:
 
 
 def apply_process_priority(profile: ResourceProfile) -> bool:
-    """Best effort priority lowering; never fails a media task."""
     if profile.process_priority != "below_normal":
         return False
     try:

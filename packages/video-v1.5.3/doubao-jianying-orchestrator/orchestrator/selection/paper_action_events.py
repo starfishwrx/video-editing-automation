@@ -1,4 +1,3 @@
-"""Observe paper actions in source-frame coordinates before exposing timing goals."""
 from __future__ import annotations
 
 import json
@@ -42,7 +41,6 @@ def validate_events(row: dict, frames: list[dict]) -> dict:
 
 def review(manifest: dict, shot: dict, metadata: dict, frames: list[dict], directory: Path,
            *, scope: str) -> dict:
-    """One bounded review; no narration duration, desired speed, or prior verdict enters the prompt."""
     from . import ai_editor
     from ..vision import vision_analyzer as vision, material_cache
     from ..runtime.runtime_policy import media_slot

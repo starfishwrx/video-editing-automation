@@ -1,4 +1,3 @@
-"""Validate explicitly supplied sentence audio against its script."""
 from pathlib import Path
 from typing import Any
 
@@ -6,7 +5,6 @@ from . import sentence_planner
 
 
 def fixed_narration_segments(task: dict[str, Any]) -> list[dict[str, str]] | None:
-    """Accept explicit sentence audio without importing old selections or timing."""
     nested = task.get("manifest")
     if nested is None:
         return None

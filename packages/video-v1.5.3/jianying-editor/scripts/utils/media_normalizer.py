@@ -22,7 +22,6 @@ def _is_cache_fresh(src: str, dst: str) -> bool:
 
 
 def _encoder_api():
-    """复用编排器的 GPU/CPU 编码选择，避免这里再写一套 libx264 参数。"""
     try:
         from orchestrator.platform_env import find_ffmpeg
         from orchestrator.video_encode import run_h264_encode
@@ -45,11 +44,6 @@ def _encoder_api():
 
 
 def _gpu_decode_prefix(ffmpeg_bin: str) -> list:
-    """该 ffmpeg 声明 cuda 且显存够用时返回 ``-threads 1 -hwaccel cuda``。
-
-    不加 ``-hwaccel_output_format cuda``：帧留在系统内存，CPU 滤镜照常可用。
-    编排器导入失败、JY_GPU_DISABLE 或探测出错一律返回空列表。
-    """
     try:
         from orchestrator import gpu_runtime
         from orchestrator.video_decode import gpu_decode_args
@@ -61,14 +55,6 @@ def _gpu_decode_prefix(ffmpeg_bin: str) -> list:
 
 
 def normalize_webm_for_jianying(input_path: str) -> Optional[str]:
-    """
-    Convert WEBM to JianYing-friendly MP4 before timeline import.
-
-    Output profile:
-    - Video: H.264 yuv420p，优先 GPU（h264_nvenc / h264_amf / h264_qsv），否则 libx264
-    - Decode: 有 cuda 时 ``-threads 1 -hwaccel cuda``，整次失败再去掉硬件解码重跑
-    - Audio: AAC (optional if source has audio)
-    """
     src = os.path.abspath(input_path)
     if not os.path.exists(src):
         return None

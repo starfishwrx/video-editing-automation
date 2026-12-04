@@ -1,4 +1,3 @@
-"""Review proposed claims against placed facts without reopening any media."""
 import json
 
 from . import ai_editor
@@ -31,7 +30,6 @@ def _placed(row):
 
 
 def repeated_displays(review_rows, directory):
-    """Compare placed facts across the entire cut, including distant and multi-part shots."""
     strip = []
     for row in review_rows:
         placed = _placed(row)
@@ -68,11 +66,6 @@ def repeated_displays(review_rows, directory):
 
 
 def evaluate(review_rows, directory, *, frozen=()):
-    """Return the supported subset for each proposed selling-point row.
-
-    An unavailable review preserves the edit as an explicitly uncertified picture.
-    No decision here assigns a new source, infers an unplaced fact, or edits the copy.
-    """
     shots = {row["index"]: _placed(row) for row in review_rows}
     proposals = {}
     for row in review_rows:

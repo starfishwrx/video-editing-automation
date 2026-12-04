@@ -1,8 +1,3 @@
-"""One-way adapter from fixed selections to a writer-independent editing result.
-
-This first production slice consumes prepared audio and selected windows. It does
-not select shots, synthesize speech, write drafts or certify visual content.
-"""
 from collections import OrderedDict
 from dataclasses import replace
 from fractions import Fraction
@@ -22,7 +17,6 @@ from ..runtime.production_env import production_environment
 
 def prepare_headless_task(timeline, task, *, render_dir, report_dir, state_dir,
                            ffmpeg="ffmpeg", ffprobe="ffprobe", width=540):
-    """Complete business BGM without reselecting shots or regenerating speech."""
     from ..audio.final_bgm import prepare_task_bgm
     from ..quality.production_qc import check_production
     from ..media.timeline_render import render_timeline, timeline_identity
@@ -96,7 +90,6 @@ def _selected_rows(manifest, clips):
                 row["duration"] = part.get("segment_s", part.get("duration", 0))
                 row["duration_us"] = part.get("duration_us", _us(row["duration"]))
                 row["video_speed"] = part.get("video_speed", part.get("speed", raw.get("video_speed", 1)))
-                # Each child owns its window; a parent's full window is not a child default.
                 for unit in ("source_start_us", "source_end_us"):
                     if unit not in part:
                         row.pop(unit, None)
@@ -117,7 +110,6 @@ def _selected_rows(manifest, clips):
 
 def prepare_timeline(manifest, base_dir, report_dir, *, clips=None, revision=1,
                      ffmpeg=None, ffprobe=None):
-    """Finish audio, then adapt selected Clip/manifest data without finding a draft root."""
     environment = production_environment(ffmpeg=ffmpeg, ffprobe=ffprobe)
     if not environment["ok"]:
         raise TimelineError("PRODUCTION_ENVIRONMENT_BLOCKED:" + ",".join(environment["issues"]))

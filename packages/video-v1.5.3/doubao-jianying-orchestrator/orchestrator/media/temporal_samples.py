@@ -1,4 +1,3 @@
-"""Numbered native-video samples mapped to actual normalized-source frames."""
 from pathlib import Path
 from fractions import Fraction
 import json

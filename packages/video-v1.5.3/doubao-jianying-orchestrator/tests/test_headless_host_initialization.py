@@ -1,4 +1,3 @@
-"""Real preflight boundary: a missing native host profile must fail before production."""
 import os
 from pathlib import Path
 import sys

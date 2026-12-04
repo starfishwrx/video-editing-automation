@@ -1,4 +1,3 @@
-"""Warm caches and public CLI boundaries must expose broken shipped resources."""
 import contextlib
 import io
 import json

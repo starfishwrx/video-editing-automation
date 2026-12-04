@@ -19,7 +19,6 @@ from orchestrator.media.probe import probe_media
 from orchestrator.media.timeline_render import render_timeline, _frame_plan, subtitle_ass
 from orchestrator.quality.production_qc import check_production
 
-# Capture real tools before unrelated legacy tests temporarily rewrite PATH.
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 
 

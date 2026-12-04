@@ -1,4 +1,3 @@
-"""Fixed narration follows the normal queue without paid voice generation."""
 import contextlib
 import io
 import json

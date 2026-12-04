@@ -1,10 +1,3 @@
-"""Pure, frame-aware contiguous action windows; previews remain uncertified.
-
-Microsecond narration bounds and CFR presentation bounds are different clocks.
-The latter uses the preview renderer's absolute nearest-even frame rounding.
-Protected motion keeps a 1x source-time map; ordinary 60 -> 30 fps sampling is
-not mistaken for cutting half of the motion. No extra tail samples are invented.
-"""
 from __future__ import annotations
 
 from fractions import Fraction
@@ -42,7 +35,6 @@ def _round_frame(time_us, fps):
 
 
 def _cell(frame, fps):
-    # Integer times whose exact rational conversion rounds to this frame.
     left = Fraction(2 * frame - 1, 2) * US / fps
     right = Fraction(2 * frame + 1, 2) * US / fps
     lo, hi = _ceil(left), right.numerator // right.denominator
@@ -157,11 +149,6 @@ def _runs(context, start, end):
 
 
 def _allocate(context, runs, cap):
-    """Interval DP: <= target frame count states per phase in ordinary cases.
-
-    A state retains every integer target timestamp in one quantization cell.
-    Containment pruning preserves feasibility without a microsecond-sized grid.
-    """
     target, fps = context["target"], context["fps"]
     final_time = target["target_start_us"] + target["target_duration_us"]
     initial = {"lo": target["target_start_us"], "hi": target["target_start_us"],
@@ -179,8 +166,6 @@ def _allocate(context, runs, cap):
         for previous in states:
             for frame in range(previous["frame"] + max(1, min_frames), target["output_end_frame"] + 1):
                 n = frame - previous["frame"]
-                # Each requested output sample must lie inside the actual
-                # source; accepting tpad-generated frames would hide truncation.
                 min_us = max(minimum, _ceil(Fraction(US) / fps),
                              (Fraction((n - 1) * US) / fps).numerator
                              // (Fraction((n - 1) * US) / fps).denominator + 1)
@@ -307,8 +292,6 @@ def _plan(context, start, end, source):
             try:
                 proof = _proof(context, parts, source, cap)
             except ValueError as error:
-                # Result duration policy is a real feasibility constraint;
-                # failure cannot be converted to an accepted mathematical fit.
                 return _fail(str(error), target=target)
             return {"ok": True, "reason": "OK", "protocol": PROTOCOL, "preview_only": True,
                     "tier": tier, "cap": float(cap), "target": target,
@@ -328,14 +311,6 @@ def plan_action_window(frame_pts_us, phases, *, source_end_us, window_start_us,
                        target_start_us, target_duration_us,
                        output_fps=30, preferred_cap=2, hard_cap=3,
                        require_exact_frame_duration=False):
-    """Plan one reviewed contiguous window; no media decoding or external calls.
-
-    PTS values and phase boundaries are integer microseconds. ``source_end_us``
-    is the final decoded frame's end, not a container/audio duration. Every
-    phase is reviewed; only explicit ``can_speed=True`` portions may compress.
-    Boundary uncertainty is a nonnegative outward margin in microseconds.
-    ``min_result_frames`` is caller policy, not an invented quality threshold.
-    """
     try:
         context = _inputs(frame_pts_us, phases, source_end_us, source_fps, output_fps,
                           target_start_us, target_duration_us, min_result_frames,
@@ -353,11 +328,6 @@ def enumerate_action_windows(frame_pts_us, phases, *, source_end_us, source_fps,
                              preferred_cap=2, hard_cap=3, window_bounds_us=None,
                              max_candidates=20, max_windows=10_000,
                              require_exact_frame_duration=False):
-    """Enumerate source-frame windows inside the reviewed span; rank <=2x first.
-
-    A scan limit is reported as incomplete enumeration, never as no material.
-    The returned candidates are preview plans, not semantic/visual acceptance.
-    """
     try:
         context = _inputs(frame_pts_us, phases, source_end_us, source_fps, output_fps,
                           target_start_us, target_duration_us, min_result_frames,
@@ -401,7 +371,6 @@ def validate_action_plan(plan, frame_pts_us, phases, *, source_end_us, source_fp
                          min_result_frames, target_start_us,
                          target_duration_us, output_fps=30,
                          preferred_cap=2, hard_cap=3):
-    """Independently recheck emitted parts, not their stored success/proof flags."""
     try:
         context = _inputs(frame_pts_us, phases, source_end_us, source_fps, output_fps,
                           target_start_us, target_duration_us, min_result_frames,

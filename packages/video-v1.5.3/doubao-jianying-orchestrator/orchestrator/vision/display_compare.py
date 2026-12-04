@@ -1,4 +1,3 @@
-"""Bounded comparison of usable display windows using only their actual pixels."""
 import json
 from pathlib import Path
 

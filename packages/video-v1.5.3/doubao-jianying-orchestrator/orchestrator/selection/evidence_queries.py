@@ -1,4 +1,3 @@
-"""Use stored evidence before requesting another pixel review."""
 import json
 from pathlib import Path
 
@@ -58,8 +57,6 @@ def first_look(manifest, sentence, shot, directory, call, original, review, medi
                 if (row["start_us"], row["end_us"]) == (round(shot["source_start"]*1e6), round(shot["source_end"]*1e6)):
                     return None
                 return original(manifest,sentence,shot,directory)
-            # Check the exact prior interval first. A negative applies only to
-            # this window; a broader search remains available.
             a,b = row["start_us"]/1e6,row["end_us"]/1e6
             store.record(manifest, "window_gap", {"id":row["id"],"missing":missing or ["claim_fit"],
                                                   "start":a,"end":b})

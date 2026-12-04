@@ -1,4 +1,3 @@
-"""Real lookup metadata and early failure boundaries; no cloud or TTS calls."""
 import contextlib
 import io
 import json
@@ -72,7 +71,6 @@ class RuntimeCatalogTests(unittest.TestCase):
                     with self.subTest(bgm=bgm):
                         report = cli._production_environment_report({"ready": True}, {"bgm": bgm})
                         self.assertEqual(report["ready"], ready)
-                # Generic diagnostics deliberately do not require production metadata.
                 with patch.object(cli, "environment_report", return_value={"ready": True}), \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cli.main(["env", "--profile", "base"]), 0)

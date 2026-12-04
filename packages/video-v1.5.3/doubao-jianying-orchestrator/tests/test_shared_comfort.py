@@ -1,4 +1,3 @@
-"""Exercise actual solved cuts, colocated candidates and protected selections."""
 import sys
 import unittest
 from pathlib import Path
@@ -18,7 +17,6 @@ class SharedComfortTests(unittest.TestCase):
         self.plan = fixture.plan()
         self.analysis = fixture.analysis
         self.video = fixture.shots[0]["video"]
-        # Same physical file, another observed scene at a disjoint time.
         fixture.shots.append({**fixture.shots[0], "shot_id": "alternative", "source_start": 5})
         self.plan["sentences"][0]["candidate_ids"].append("alternative")
         self.plan["reviews"]["1"].append({**fixture.reviews["1"][0], "shot_id": "alternative",

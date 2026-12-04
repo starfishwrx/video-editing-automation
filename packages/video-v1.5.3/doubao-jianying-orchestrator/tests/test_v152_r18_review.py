@@ -1,4 +1,3 @@
-"""v1.5.2 r18：r17 审查的三处图文错配 + 跨任务镜头去重。"""
 from __future__ import annotations
 
 import json

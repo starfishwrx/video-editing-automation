@@ -1,8 +1,3 @@
-"""Pure queue input, retry and terminal-result contracts.
-
-Worker paths, process state and environment reads stay in batch_worker. Callers
-supply the active runtime version and retry markers explicitly.
-"""
 from __future__ import annotations
 
 import pathlib
@@ -19,7 +14,6 @@ TRANSIENT_BUILD_MARKERS = (
 
 
 def task_runtime_overrides(task: dict) -> dict:
-    """Apply the same explicit settings to queue preflight and generated builds."""
     nested = task.get("manifest")
     if nested is None:
         nested = {}
@@ -37,7 +31,6 @@ def task_runtime_overrides(task: dict) -> dict:
 
 
 def task_shot_note_overrides(task: dict, *, remark_field: str, new_task: bool) -> dict:
-    """New tasks freeze natural-sentence numbering; old retries retain their input."""
     if not new_task:
         return {}
     nested = task.get("manifest") or {}
@@ -60,7 +53,6 @@ def task_shot_note_overrides(task: dict, *, remark_field: str, new_task: bool) -
 
 
 def task_product_fields(task: dict) -> dict:
-    """Normalize product identity once for preparation and selection."""
     nested = task.get("manifest") or {}
     if not isinstance(nested, dict):
         raise ValueError("INVALID_TASK_MANIFEST")
@@ -76,7 +68,6 @@ def task_product_fields(task: dict) -> dict:
 
 
 def meeting_bgm_spec(value: object, *, base_dir: pathlib.Path | None = None) -> dict:
-    """Preserve an explicit worker BGM choice; strings never become random auto."""
     import importlib.util
     path = pathlib.Path(__file__).resolve().parents[2] / "doubao-jianying-orchestrator/orchestrator/audio/bgm_request.py"
     spec = importlib.util.spec_from_file_location("_queue_bgm_request", path)
@@ -90,12 +81,6 @@ def meeting_bgm_spec(value: object, *, base_dir: pathlib.Path | None = None) -> 
 
 
 def safe_manifest_stem(name: str) -> str:
-    """Make a Windows-safe manifest filename without changing the draft name.
-
-    Only the on-disk manifest file is sanitized; the Jianying draft_name inside
-    the manifest keeps its original title, so drafts and their display names are
-    never altered or renamed.
-    """
     stem = re.sub(r"[\\/:*?\"<>|\r\n\t]+", "_", str(name)).strip(" .")
     return stem or "draft"
 
@@ -120,7 +105,6 @@ def is_reusable_analysis_row(row: object) -> bool:
 
 
 def parallel_pair_safe(left: dict, right: dict) -> bool:
-    """Avoid same-title draft collisions and same-pool cache contention."""
     left_title = str(left.get("title") or left.get("record_id") or "").strip().casefold()
     right_title = str(right.get("title") or right.get("record_id") or "").strip().casefold()
     left_material = str(left.get("material_dir") or "").strip().casefold()
@@ -136,7 +120,6 @@ def batch_result_contract(status: str, *, pipeline_version: str, run_id: str, fa
                            manifest_sha256: str | None = None,
                            runtime: dict | None = None,
                            task_log: str | None = None) -> dict:
-    """Return the monitor contract used to decide whether another task is safe."""
     rows = failures or []
     text = " ".join(str(row) for row in rows) + " " + str(error)
     lower = text.lower()
@@ -183,8 +166,6 @@ def batch_result_contract(status: str, *, pipeline_version: str, run_id: str, fa
     else:
         failure_class, failure_code = None, None
 
-    # Canonical stage failures remain useful even when non-retryable. Log tails
-    # contain "draft" paths and must not relabel a timing/semantic failure.
     structured_class, structured_code = first.get("failure_class"), first.get("failure_code")
     if (structured_class in {"environment", "semantic", "timing", "draft", "vision", "provider"}
             and isinstance(structured_code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]+", structured_code)
@@ -239,12 +220,6 @@ def batch_result_contract(status: str, *, pipeline_version: str, run_id: str, fa
 
 
 def classify_build_failure(text: str, *, transient_markers=TRANSIENT_BUILD_MARKERS) -> dict:
-    """Auto-classify a build failure so the loop can pick a repair strategy.
-
-    Transient = retryable with a different strategy (fresh vision, analysis
-    reuse, or a longer timeout).  Hard = a genuine visual-analysis blocker that
-    must be recorded, never faked as OK.
-    """
     blob = text or ""
     lower_blob = blob.lower()
     hits = [m for m in transient_markers if m.lower() in lower_blob]
@@ -287,7 +262,6 @@ def select_queue_for_single_run(queue: list[dict], *,
                                 record_id: str = "",
                                 force_rebuild: bool = False,
                                 resume_partial: bool = False) -> list[dict]:
-    """Select exactly one task; a targeted run must never drain the queue."""
     target = str(record_id or "").strip()
     if force_rebuild and not target:
         raise ValueError("force_rebuild requires an exact record_id")

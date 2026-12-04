@@ -11,14 +11,6 @@ from utils.formatters import safe_tim
 from utils.subtitle_layout import layout_subtitle
 
 
-# 字幕几何口径以**剪映自己写出的草稿**为准（2026-09-17 实测）。
-# 单位见 vendor/pyJianYingDraft/segment.py 的 `ClipSettings.transform_y`：它是
-# 「半个画布高」，同文件 docstring 亦注明「剪映导入的字幕似乎取此值为 -0.8」。
-# 旧值 -1000.0 是误抄 `script_file.import_srt` 的形参默认值 —— 它把字幕推到画布
-# 外，成片里根本看不见。当前治理基线要求字幕统一画布内可见、加粗。
-# 字号按用户 2026-09-17 定案**统一 8 号**（此前曾按历史稿实测取 5.0，用户纠正）。
-# 2026-10-15 卫品反馈「字幕往上移」：-0.8 贴底太低，上移到 -0.55（仍在画布内）。
-# 运营口头说的「Y=-1000」是剪映界面像素口径，不能直接写进 transform_y。
 DEFAULT_SUBTITLE_FONT_SIZE = 8.0
 DEFAULT_SUBTITLE_BOLD = True
 DEFAULT_SUBTITLE_X = 0.0
@@ -26,7 +18,6 @@ DEFAULT_SUBTITLE_Y = -0.55
 
 
 def _clean_subtitle_text(value: str) -> str:
-    """Remove display punctuation while preserving numeric claim symbols."""
     chars = []
     for char in str(value or ""):
         if char not in "%％." and unicodedata.category(char).startswith("P"):
@@ -37,16 +28,11 @@ def _clean_subtitle_text(value: str) -> str:
 
 
 def _is_subtitle_track(track_name: str) -> bool:
-    """Recognize the common subtitle/caption track aliases used by callers."""
     key = str(track_name or "").strip().lower()
     return key in {"subtitles", "subtitle", "captions", "caption", "字幕"}
 
 
 class TextOpsMixin:
-    """
-    JyProject 的文本与字幕 Mixin。
-    """
-
     def add_text_simple(
         self,
         text: str,
@@ -65,7 +51,6 @@ class TextOpsMixin:
         start_us = safe_tim(start_time)
         dur_us = safe_tim(duration)
 
-        # 兼容高层参数：动画参数不透传给 TextSegment，避免底层 __init__ 报 unexpected kw。
         anim_in = kwargs.pop("anim_in", None)
         anim_out = kwargs.pop("anim_out", None)
         anim_loop = kwargs.pop("anim_loop", None)
@@ -73,10 +58,8 @@ class TextOpsMixin:
         anim_out_duration = kwargs.pop("anim_out_duration", None)
         anim_loop_duration = kwargs.pop("anim_loop_duration", None)
 
-        # 仅透传 TextSegment 支持的字段
         allowed_keys = {"font", "style", "clip_settings", "border", "background", "shadow", "rich_spans"}
         text_kwargs = {k: v for k, v in kwargs.items() if k in allowed_keys}
-        # 统一默认字幕样式：字号 8 + 加粗 + 黑色描边
         if "style" not in text_kwargs:
             text_kwargs["style"] = draft.TextStyle(
                 size=DEFAULT_SUBTITLE_FONT_SIZE, bold=DEFAULT_SUBTITLE_BOLD)
@@ -95,7 +78,6 @@ class TextOpsMixin:
             layout = layout_subtitle(text, self.script.width, self.script.height,
                 font_size_px=largest * 7, bold=style.bold or any(s.bold for s in spans),
                 x=clip.transform_x, y=clip.transform_y)
-            # Only inserted newlines change offsets; preserve highlighted words.
             positions, cursor = [], 0
             for offset, char in enumerate(layout['text']):
                 if cursor < len(text) and char == text[cursor]:
@@ -126,7 +108,6 @@ class TextOpsMixin:
 
         seg = draft.TextSegment(text, draft.Timerange(start_us, dur_us), **text_kwargs)
 
-        # 为动画名称做同义词+模糊解析，支持如 "Typewriter" -> "复古打字机"
         if anim_in:
             intro_enum = self._resolve_enum(draft.TextIntro, str(anim_in))
             if intro_enum:
@@ -152,10 +133,6 @@ class TextOpsMixin:
         track_name: str = "Subtitles",
         **kwargs,
     ):
-        """
-        添加富文本字幕，支持按关键词高亮。
-        highlights 格式: [{"word": "99%", "color": (1,0,0), "bold": True}, ...]
-        """
         if _is_subtitle_track(track_name):
             text = _clean_subtitle_text(text)
         spans = []
@@ -188,7 +165,6 @@ class TextOpsMixin:
     def add_caption_cues(self, cues: list, track_name: str = "Subtitles", *,
                          transform_x: float = DEFAULT_SUBTITLE_X,
                          transform_y: float = DEFAULT_SUBTITLE_Y):
-        """Write narration-timed script cues on one editable Jianying subtitle track."""
         if not _is_subtitle_track(track_name):
             raise ValueError("caption cues must use the shared Subtitles track")
         self._ensure_track(draft.TrackType.text, track_name)
@@ -211,7 +187,6 @@ class TextOpsMixin:
         return results
 
     def set_subtitle_keywords(self, keywords_config: dict):
-        """设置字幕关键词高亮配置，注入 draft_info.json 的 config 节点"""
         self.script.subtitle_keywords_config = keywords_config
 
     def add_narrated_subtitles(

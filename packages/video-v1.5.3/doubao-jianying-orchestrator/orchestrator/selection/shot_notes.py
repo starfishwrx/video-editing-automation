@@ -1,8 +1,3 @@
-"""画面备注：把业务表里「文案片段：画面要求」形式的备注挂到对应句子上（v1.5.2）。
-
-备注只是给选镜的提示，存在段落的 ``shot_note`` 字段里，不写进 ``visual_requirements`` ——
-后者会进语义硬闸，自由文本放进去会把整句拦成缺素材。
-"""
 from __future__ import annotations
 
 import os
@@ -42,7 +37,6 @@ def _lines(notes: Any) -> list[str]:
 
 
 def _sentences_for(key: str, normalized: list[str]) -> list[int]:
-    """备注引用的文案落在哪几句（句号从 1 开始）。长句被拆成几段时，备注挂到它覆盖的每一段。"""
     if not key:
         return []
     single = next((i for i, s in enumerate(normalized, 1) if key in s), None)
@@ -61,7 +55,6 @@ def _sentences_for(key: str, normalized: list[str]) -> list[int]:
 
 
 def parse(notes: Any, sentences: list[str], *, index_groups: list[list[int]] | None = None) -> dict[str, Any]:
-    """返回 ``{"by_index": {1: "..."}, "general": [...], "unmatched": [...]}``（句号从 1 开始）。"""
     normalized = [_norm(s) for s in sentences]
     by_index: dict[int, list[str]] = {}
     general: list[str] = []
@@ -125,7 +118,6 @@ def has_numbered_notes(manifest: dict[str, Any]) -> bool:
 
 
 def _original_sentence_groups(manifest: dict[str, Any], sentences: list[str]) -> list[list[int]]:
-    """Map original-sentence character spans onto verified semantic segments."""
     text = str(manifest.get("full_script") or manifest.get("script") or "")
     original = [_norm(p) for p in timing_contract._SENTENCE_SPLIT_RE.split(text) if _norm(p)]
     pieces = [_norm(s) for s in sentences]
@@ -155,8 +147,6 @@ def apply(manifest: dict[str, Any]) -> dict[str, Any]:
         return manifest
     out = dict(manifest)
     segments = out.get("segments")
-    # An existing mapping is a frozen decision (including resumed work); do
-    # not silently reinterpret it after changing the numbering convention.
     if has_frozen_binding(out):
         return out
     if isinstance(segments, list) and segments:
@@ -167,8 +157,6 @@ def apply(manifest: dict[str, Any]) -> dict[str, Any]:
     else:
         split, groups = timing_contract.sentence_groups(out)
         sentences = [timing_contract.sentence_text(s) for s in split]
-        # Unversioned raw manifests historically numbered the split segments.
-        # Only new inputs explicitly marked by their adapter use original sentences.
         if out.get("shot_notes_index_basis") != "original_sentence":
             groups = [[i] for i in range(1, len(sentences) + 1)]
     parsed = parse(notes, sentences, index_groups=groups)

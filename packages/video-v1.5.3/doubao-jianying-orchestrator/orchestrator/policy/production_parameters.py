@@ -1,4 +1,3 @@
-"""Physical subtitle coordinates and measured narration gaps for paper tasks."""
 from __future__ import annotations
 
 import math
@@ -22,7 +21,6 @@ def subtitle_transform(manifest: dict, width: int, height: int) -> dict:
 
 
 def silence_edges(path: str, *, start_s: float, duration_s: float, ffmpeg: str) -> dict:
-    """Measure the audio slice actually scheduled, without editing its source."""
     if (not Path(path).is_file() or not math.isfinite(start_s) or start_s < 0
             or not math.isfinite(duration_s) or duration_s <= 0):
         raise ValueError("NARRATION_GAP_AUDIO_MISSING")
@@ -36,8 +34,6 @@ def silence_edges(path: str, *, start_s: float, duration_s: float, ffmpeg: str) 
         raise ValueError("NARRATION_GAP_DURATION_UNVERIFIED")
     decoded = min(duration_s, max(0.0, max(map(int, progress)) / 1e6))
     missing = max(0.0, duration_s - decoded)
-    # Some FFmpeg builds render a zero silence_start as "invalid param".
-    # Recover only from the explicit end+duration evidence; never assume zero.
     events = [(m.group(1), float(m.group(2)),
                float(m.group(3)) if m.group(3) is not None else None) for m in re.finditer(
         r"silence_(start|end):\s*(-?[\d.]+)(?:\s*\|\s*silence_duration:\s*([\d.]+))?", result.stderr)]
@@ -56,7 +52,6 @@ def silence_edges(path: str, *, start_s: float, duration_s: float, ffmpeg: str) 
                 start = max(0., value - interval)
             if start <= .000001:
                 leading = value
-            # Timestamp rounding only: never absorb speech after an internal pause.
             if value >= decoded - .00003:
                 trailing = max(0.0, decoded - start)
             start = None
@@ -73,7 +68,6 @@ def silence_edges(path: str, *, start_s: float, duration_s: float, ffmpeg: str) 
 
 
 def sentence_edges(rows: list[dict]) -> list[dict]:
-    """Aggregate contiguous sentence slices, including silent slices and timeline holes."""
     groups = []
     for row in rows:
         if not groups or groups[-1][0]["sentence"] != row["sentence"]:

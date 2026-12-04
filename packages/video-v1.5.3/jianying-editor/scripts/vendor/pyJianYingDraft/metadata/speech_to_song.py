@@ -2,8 +2,6 @@ from .effect_meta import EffectEnum
 from .effect_meta import EffectMeta
 
 class SpeechToSongType(EffectEnum):
-    """剪映自带的音频“声音成曲”效果类型, 此类效果目前不能自动被剪映所识别"""
-
     Lofi        = EffectMeta("Lofi", False, "7252917861948068410", "17345060", "8dd8889045e6c065177df791ddb3dfb8", [])
     民谣        = EffectMeta("民谣", False, "7251868698170888759", "17046923", "8dd8889045e6c065177df791ddb3dfb8", [])
     嘻哈        = EffectMeta("嘻哈", True, "7252918249036190245", "17344948", "8dd8889045e6c065177df791ddb3dfb8", [])

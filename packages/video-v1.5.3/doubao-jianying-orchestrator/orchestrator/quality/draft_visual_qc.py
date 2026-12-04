@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Post-build visual/structure gate for JianYing drafts.
-
-This is intentionally independent from shot matching: it opens the generated
-draft, extracts fresh frames from the placed source ranges, checks the draft
-timeline/media graph, and asks the configured vision model to judge the
-selected frames against the script claims.  A successful build alone is never
-treated as acceptance.
-"""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +24,6 @@ try:
     from ..runtime.runtime_policy import load_policy, media_slot
     from ..visual_qc_contract import MATCH_LEVELS, REPORT_VERSION, RESPONSE_VERSION, draft_metadata_fingerprint, normalize_match_level, response_errors, _source_identity, carton_landing_required, clear_carton_landing, member_stage_observed, member_repair, presentation_selection_errors
 except ImportError:
-    # 这个文件会被 python draft_visual_qc.py 直接启动，没有包上下文。
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     from orchestrator.runtime.json_extract import EmptyResponseError, is_blank, iter_json_values
     from orchestrator.media.video_decode import run_ffmpeg_decode
@@ -95,14 +86,9 @@ def _ffmpeg() -> str | None:
 
 
 def _is_file(path: pathlib.Path) -> bool:
-    """Treat an unavailable network share as a miss and try draft-local media."""
     try:
         return path.is_file()
     except OSError:
-        # Windows raises WinError 1326/53 here when a UNC session is stale or
-        # unavailable.  Drafts produced by the pipeline carry a local media
-        # copy, so an SMB authentication failure must not abort QC before the
-        # fallback is attempted.
         return False
 
 
@@ -143,7 +129,6 @@ def _extract(ffmpeg: str, source: pathlib.Path, seconds: float, output: pathlib.
 
 
 def _black_hint(ffmpeg: str, source: pathlib.Path, seconds: float) -> bool:
-    """Return true only when the sampled frame is strongly indicated black."""
     proc = run_ffmpeg_decode(
         [ffmpeg, "-hide_banner", "-loglevel", "info", "-ss", f"{max(0.0, seconds):.3f}",
          "-i", str(source), "-frames:v", "1", "-vf", "blackdetect=d=0.05:pix_th=0.08",
@@ -208,7 +193,6 @@ def _timeline_items(info: dict[str, Any], draft: pathlib.Path) -> tuple[list[dic
 
 
 def _match_delivery_mode(data: dict[str, Any]) -> str:
-    """Unknown historical provenance cannot become a formal build by default."""
     manifest = data.get("manifest")
     if manifest is not None and not isinstance(manifest, dict):
         return "unknown"
@@ -245,7 +229,6 @@ def _expected_claims(report_dir: pathlib.Path) -> list[dict[str, Any]]:
         if approval != row.get("approved_visual"):
             raise ValueError(f"SENTENCE_VISUAL_APPROVAL_CHANGED:{idx}")
         result.append({
-            # 一句口播在时间线上占几个物理片段（场景分段变速、多镜段会拆成多段）。
             "slots": len(parts) if isinstance(parts, list) and len(parts) >= 2 else 1,
             "scene_rule": row.get("scene_rule") if isinstance(row.get("scene_rule"), dict) else {},
             "index": idx,
@@ -302,8 +285,6 @@ def _parse_model(text: str) -> dict[str, Any]:
     payloads: list[Any] = list(iter_json_values(text))
 
     if payloads:
-        # Preserve negative judgments even in legacy/malformed envelopes.
-        # Formatting recovery is useful for diagnosis, never certification.
         rows_by_index: dict[int, dict[str, Any]] = {}
         overall_values: list[str] = []
         versions: list[Any] = []
@@ -371,7 +352,6 @@ def _call_qc_model(vision_analyzer: Any, sheet: pathlib.Path, prompt: str,
                    response: pathlib.Path, *, timeout: int,
                    expected_count: int | None = None,
                    expected_version: str = RESPONSE_VERSION, experiment_indices=()) -> tuple[bool, str]:
-    """The transport owns the complete two-attempt logical request budget."""
     def validate(data):
         model = data if isinstance(data, dict) else _parse_model(data)
         if expected_count is not None:
@@ -402,14 +382,11 @@ def _output_frame_times(cut, fps, output_tick):
 
 
 def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
-    """Sample the source at the last timeline frame within this physical cut."""
     clock = _output_frame_times(cut, fps, output_tick)
     if clock is None:
         return None
     last_tick, instant = clock
     source_start = cut["source_start"]
-    # Keep input presentation timestamps relative to media start, including
-    # after seeking. showinfo reports the PTS of the exact JPEG we retain.
     seek = max(0., instant - 1.)
     filters = (f"trim=end={instant + 1:.9f},"
                f"select='between(t,{source_start - 1e-7:.9f},{instant + 1e-7:.9f})',showinfo")
@@ -421,7 +398,6 @@ def _terminal_frame(ffmpeg, cut, fps, path, *, output_tick=None):
     proc = run_ffmpeg_decode(command, capture_output=True, timeout=60)
     if proc.returncode or not path.is_file() or not path.stat().st_size:
         return None
-    # Integer PTS and time base avoid the rounded pts_time in ffmpeg's log.
     log = proc.stderr.decode("utf-8", errors="replace")
     timestamps = showinfo_timestamps(log)
     if not timestamps:
@@ -452,7 +428,6 @@ def _terminal_frame_batch(ffmpeg, cut, fps, requests):
 
 
 def _locate_output_sample(ffmpeg, row, fps, frame_dir, suffix):
-    """A cut may start between input PTS. Only its first sample can move one timeline tick."""
     part, requested = suffix.rsplit("_output", 1)
     requested = int(requested)
     first = math.ceil(row["target_start"] * fps - 1e-8)
@@ -468,7 +443,6 @@ def _locate_output_sample(ffmpeg, row, fps, frame_dir, suffix):
 
 
 def _inspect_carton_landing(vision, frame, output, timeout):
-    """Inspect only the last sampled in-cut image, without narration or selector verdict."""
     prompt = ('只查看这一张真实静帧。先辨认纸箱四个翻盖/顶板与箱内物品的位置。'
         '箱外印刷图案、白色箱盖、胶带和外箱文字不算里面的商品。若开口仍被盖住或只见窄缝、'
         '局部一角，填 partially_covered。只见运输外箱搬运或箱子关闭填 outer_carton。'
@@ -494,7 +468,6 @@ def _inspect_carton_landing(vision, frame, output, timeout):
 
 
 def _inspect_experiment_outcomes(vision, claims, claim_frames, directory, batch_no, ffmpeg):
-    """Inspect each physical phase before semantic review, using its own output frames."""
     from orchestrator import visual_qc_contract as qc
     from orchestrator.quality.ai_editor_qc import experiment_output_frames
     targets, images = {}, {}
@@ -567,7 +540,6 @@ def _inspect_experiment_outcomes(vision, claims, claim_frames, directory, batch_
 
 
 def _ordered_cut_frames(frames):
-    # track.segments can be stored out of playback order. claim_rows supplies the order of physical cuts.
     order = {slot: n for n, slot in enumerate(dict.fromkeys(f["draft_segment"] for f in frames))}
     return sorted(frames, key=lambda f: (f.get("timeline_part", order[f["draft_segment"]]), f["timestamp"]))
 
@@ -604,7 +576,6 @@ def _inspect_approved_show(vision, frames, directory, index, approval, ffmpeg):
 
 
 def _inspect_paper_facts(vision, frames, directory, index, ffmpeg, *, read_labels=False, inspect_water=False):
-    """Observe only this sentence's final pixels without revealing expected quantities or copy."""
     unique = {(f["draft_segment"], round(f["timestamp"] * 1e6)): f for f in _ordered_cut_frames(frames)}
     ordered = list(unique)
     items = [dict(unique[key], label=f"F{n:02d} cut {key[0]}") for n, key in enumerate(ordered, 1)]
@@ -670,7 +641,6 @@ def _inspect_paper_facts(vision, frames, directory, index, ffmpeg, *, read_label
                 capture["water_state"] = answer["water_state"]
             number = answer.get("best_label_frame")
             if read_labels and type(number) is int and 1 <= number <= len(items):
-                # Read the original full-size frame. The observer sees neither the claim nor the expected value.
                 def validate_label(raw):
                     data = raw if isinstance(raw, dict) else next((v for v in iter_json_values(raw) if isinstance(v, dict)), {})
                     if type(data.get("main_product")) is not bool or not isinstance(data.get("label_text"), str):
@@ -698,7 +668,6 @@ def _inspect_paper_facts(vision, frames, directory, index, ffmpeg, *, read_label
 
 
 def _inspect_member_stage(vision, frames, directory, index, ffmpeg):
-    """Use just this member's chronological frames, without adjacent action or narration."""
     items = [dict(frame, label=f"F{i:02d}") for i, frame in enumerate(
         sorted(frames, key=lambda f: (f["draft_segment"], f["timestamp"])), 1)]
     sheet = directory / f"member_stage_{index:03d}.jpg"
@@ -725,7 +694,6 @@ def _inspect_member_stage(vision, frames, directory, index, ffmpeg):
 
 def _checkpoint_binding(draft_identity: str, prompt: str, claims: list,
                         items: list, rows: list) -> dict:
-    """Cache identity for the current final windows and the model's exact input."""
     sources = []
     for row in rows:
         source = pathlib.Path(row["source"])
@@ -837,12 +805,6 @@ def _resume_frame_batch(ffmpeg: str, source: pathlib.Path,
 
 def _resume_sample_frame(ffmpeg: str, source: pathlib.Path, seconds: float, frame: pathlib.Path,
                          *, source_start: float, suffix: str):
-    """Retry ordinary sampling just before EOF; never move an evidence frame.
-
-    Some containers report an end time after the last decodable frame. Any
-    retry remains inside the placed source window and returns its actual seek
-    timestamp so the review prompt and checkpoint retain the true location.
-    """
     ok, error = _resume_frame(ffmpeg, source, seconds, frame)
     if ok or not re.fullmatch(r"p[0-9]+_t[0-9]+", suffix):
         return ok, error, seconds
@@ -858,7 +820,6 @@ def _resume_sample_frame(ffmpeg: str, source: pathlib.Path, seconds: float, fram
 
 
 def _completed_review_batches(vision, requests, workers):
-    """Overlap independent model requests, then release each complete QC batch."""
     counts = Counter(batch for batch, _, _ in requests)
     pending = {}
 
@@ -952,8 +913,6 @@ def main() -> int:
             "distinct_materials": len({r["material_id"] for r in active_rows}),
             "intentional_visual_gaps": intentional_gaps,
         }
-        # A duration ratio is an average for variable-speed cuts, not a peak.
-        # This is a viewing advisory and does not change the quality verdict.
         fast_segments = []
         for row in active_rows:
             source, target = row["source_duration"], row["target_duration"]
@@ -972,7 +931,6 @@ def main() -> int:
             issues.append(f"SEGMENT_COUNT_MISMATCH:draft_active={len(active_rows)},expected_active={expected_rows},active_match={len(active_claims)},intentional_gaps={len(intentional_gaps)}")
         if not ai_mode and len(active_claims) > 1 and len({r["material_id"] for r in active_rows}) < 2:
             issues.append("SINGLE_SOURCE_FOR_MULTI_SEGMENT_DRAFT")
-        # 物理片段 → 原句：按时间线顺序，每句吃掉自己的 slots 个片段。数量对不上时不配对，免得错配。
         claim_rows: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
         if claims and len(active_rows) == expected_rows:
             cursor = 0
@@ -1071,7 +1029,6 @@ def main() -> int:
                 output_evidence = {}
                 if "_output" in suffix:
                     if (row["index"], suffix) in sampled_outputs:
-                        # A bounded first-tick recovery already supplied this exact display frame.
                         expected -= 1
                         continue
                     located = prepared_outputs.get(frame)
@@ -1102,8 +1059,6 @@ def main() -> int:
                 frames.append(item)
             return position, (claim["index"], frames, errors, expected)
 
-        # Claim rows partition the timeline, so jobs have distinct frame paths.
-        # Sampling within each claim stays ordered for first-tick recovery.
         sampled = vision_analyzer._call_indexed(list(enumerate(claim_rows)), sample_claim,
                                                 load_policy().prep_workers)
         for position in range(len(claim_rows)):
@@ -1123,8 +1078,6 @@ def main() -> int:
                 result["issues"].append("CONTACT_SHEET_FAILED")
                 result["uncertified"] = True
             else:
-                # Keep the overall sheet as evidence, but send bounded
-                # semantic batches so one large prompt cannot block all QC.
                 batch_size = max(1, int(os.environ.get("JY_POST_QC_BATCH_CLAIMS", "2" if ai_mode else "4")))
                 visual_rows = []
                 batches = (ai_editor_qc.claim_batches(active_claims, batch_size) if ai_mode else
@@ -1141,12 +1094,6 @@ def main() -> int:
                              for local, claim in enumerate(claims, 1)
                              for frame_no,item in enumerate(claim_frames.get(claim["index"], []),1)]
                     chunk_sheet = report_dir / f"draft_visual_qc_contact_sheet_{batch_no:02d}.jpg"
-                    # Each claim contributes two frames (mid/end), or one
-                    # per action part plus the final end frame.
-                    # With a one-claim batch, four columns would leave two
-                    # black padding tiles; the vision reviewer can mistake
-                    # those empty cells for a black end frame.  Keep the
-                    # sheet dense so every visible tile is evidence.
                     chunk_columns = min(4, max(2, len(items)))
                     paper_detail = result["category"] == "zhipin" and any(
                         ai_editor_contract.paper_claims.requirements(c["claim"]) for c in claims)
@@ -1393,8 +1340,6 @@ def main() -> int:
                                     if covered or not capture.get("facts"):
                                         row["action_repair"] = "review"
                                 elif not covered:
-                                    # Disagreement or missing observations require rereading this cut.
-                                    # A jointly rejected, observable cut keeps its existing local refill path.
                                     if row["match_level"] in {"DIRECT", "ACCEPTABLE_DEGRADED"} or not capture.get("facts"):
                                         row["action_repair"] = "review"
                                     row.update(match_level="INSUFFICIENT_EVIDENCE",
@@ -1417,7 +1362,6 @@ def main() -> int:
                         result["response_contract"]["errors"].append(f"B{batch_no:02d}:JSON_INVALID")
                         result["warnings"].append("POST_DRAFT_VISION_JSON_INVALID:" + str(exc))
                         result["uncertified"] = True
-                # Requests finish out of order; retain timeline order in the evidence report.
                 if ai_mode:
                     action_errors=presentation_selection_errors(match_data.get('segments',[]),visual_rows)
                     for row in visual_rows:

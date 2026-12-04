@@ -1,35 +1,3 @@
-"""时序契约（Timing Contract）：全流水线唯一的「够不够长」求解器。
-
-## 为什么要有这个模块
-
-v1.3.26 及以前，同一件事被**三个互相不认识的时钟**各算了一遍：
-
-1. **选镜**（`shot_analyzer.narration_fits`）：拿**字符数估算**的配音时长，和
-   「素材时长 − 0.5s」比大小，只用来排优先级；
-2. **引擎第一次切窗**（`engine.stabilize` → `stable_window_duration`）：配音还没合成，
-   先用 **2 秒占位探针**找一个「稳定窗」；
-3. **引擎最终裁决**（`engine.align_audio_video`）：真实配音 ffprobe 时长 vs
-   「素材时长 − 0.2 − 入点」。
-
-只有 ③ 是真的。①②算出来的数一旦和 ③ 不一致，就会出现「选镜时认为装得下、
-切窗时按 2 秒摆位、最终裁决时发现装不下」——实测 2026-09-16 的
-某次历史任务：段 2 选中全库最短的展示素材（
-3.945s），`sound_dur = 4.16s`，`avail = 3.945 − 0.2 − 0.0 = 3.745s`，差 0.415s，
-整支被 `AUDIO_VIDEO_MISMATCH` 拦死，一个草稿都出不来。
-
-用户定案（2026-09-16）：「批准做结构性修复」，并要求
-**不要只抽 usable_seconds() 减常数，改成统一的可行窗口求解** —— 输入源素材区间、
-证据动作区间、真实音频时长、转场把手、允许变速；输出可行入出点**或结构化失败原因**。
-
-## 本模块的口径
-
-- **唯一真值**：`audio_duration_us` 来自最终音频文件的 ffprobe，不是估算。
-- **全部整数微秒**：秒只在模块边界进出，内部一律 `int` µs，避免浮点累积误差。
-- **容差 1 帧**：`check_invariants` 的默认容差，帧率取草稿 fps（`create_draft` 默认 30）。
-- **不替规划层做决定**：求解器只回答「这个镜头在允许范围内有没有解」，没有解就返回
-  结构化原因码。换不换镜头、要不要多镜拼、报不报 MATERIAL_GAP，由规划层定
-  （用户定案：「引擎不得静默选择语义更弱镜头。降级由规划层决定，引擎只执行和验证」）。
-"""
 from __future__ import annotations
 
 import dataclasses
@@ -46,27 +14,15 @@ from ..policy import playback, presentation
 
 US = 1_000_000
 
-# 原始 TTS 生成/剪静音链的版本，进入云端 TTS 缓存键。
-# 写稿前的响度/48kHz PCM 资产另由 audio_loudness.NORMALIZATION_VERSION 管理；
-# 仅改变最终正规化时不要失效已付费生成的原始配音。
 AUDIO_PIPELINE_VERSION = "1"
 
-# 字符数估算语速（字/秒）。**只在 TTS 挂掉时**用作显式降级值（见
-# `narration_duration_us`），正常关键路径一律以最终音频 ffprobe 真值为准。
-# 取实测偏慢的一档（实测 5.726 字/秒），估长一点比估短安全。
 FALLBACK_CHARS_PER_SECOND = 5.0
 
-DEFAULT_FPS = 30.0          # 与 pyJianYingDraft DraftFolder.create_draft 默认值一致
-DEFAULT_TAIL_PAD_US = 120_000    # 每句口播尾部留白，避免贴边（原 engine.TAIL_PAD=0.12）
-DEFAULT_HEAD_GUARD_US = 300_000  # 素材头废料保护区（手入画、曝光未稳）
-DEFAULT_TAIL_GUARD_US = 200_000  # 素材尾废料保护区（手撤出、镜头甩走）
+DEFAULT_FPS = 30.0
+DEFAULT_TAIL_PAD_US = 120_000
+DEFAULT_HEAD_GUARD_US = 300_000
+DEFAULT_TAIL_GUARD_US = 200_000
 
-# 变速范围按画面角色分级（用户 2026-09-16 定案第 6 条：speed 范围由 visual_role 决定）。
-#
-# 关键约束：**时间相关的直接证据原则上不得通过变速伪造证据**。一段「湿水不破」的
-# 洗手镜头被拉慢 0.8 倍，画面看起来仍在「过水」，但动作节奏已经不是拍摄时的真实
-# 节奏了 —— 用变速把装不下的证据镜头塞进配音长度，等于用剪辑手法伪造证明。
-# 所以 `direct_evidence` 锁死 1.0：装不下就如实报缺素材，交运营补拍。
 SPEED_RANGE_BY_ROLE: dict[str, tuple[float, float]] = {
     "direct_evidence": (1.0, 1.0),
     "usage_demo": (0.92, 1.15),
@@ -75,15 +31,12 @@ SPEED_RANGE_BY_ROLE: dict[str, tuple[float, float]] = {
     "CTA": (0.85, 1.20),
     "visual_metaphor": (0.92, 1.15),
 }
-# 角色缺失/不认识时锁 1.0：宁可不生成，也不在没有依据的情况下改时间轴。
 DEFAULT_SPEED_RANGE: tuple[float, float] = (1.0, 1.0)
 
-# 求解器搜索用的速度栅格步长（在 [speed_min, speed_max] 上遍历）。
 SPEED_GRID_STEP = 0.01
 
 
 def frame_us(fps: float = DEFAULT_FPS) -> int:
-    """一帧对应的微秒数（整数）。fps 非法时退回 30。"""
     try:
         value = float(fps)
     except (TypeError, ValueError):
@@ -93,66 +46,22 @@ def frame_us(fps: float = DEFAULT_FPS) -> int:
     return int(round(US / value))
 
 
-# 探测置信度分级（1.3.27.1 用户修正第 2 条）：调用方**必须**把这个分级带到
-# 报告里，并且只有 HIGH 才允许参与「已认证」候选窗口的生成。
 PROBE_CONFIDENCE_HIGH = "HIGH"
 PROBE_CONFIDENCE_LOW = "LOW"
 
 
-# libmediainfo resets process-wide options after each parse. Concurrent opens
-# can return invalid XML and silently lose the legacy writer's tighter bound.
 _MEDIAINFO_LOCK = threading.Lock()
 
 
 def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
                                ffmpeg: str | None = None,
                                on_confirmed: Callable[[dict], None] | None = None) -> dict:
-    """素材**总时长**的唯一探测口：返回 ``{"duration_us", "source",
-    "confidence"}``（整数 µs + 探测来源 + 置信度）。
-
-    为什么必须有这个函数（1.3.27.1 修复的根因）：iPhone 实拍的 MOV 音轨通常比
-    视频轨长，容器时长（ffprobe ``format=duration``）于是**大于**视频轨时长 ——
-    实测 `波点挂抽_IMG_7942.MOV`：容器 4.990000s，视频轨 4.983333s（写入层
-    `draft.VideoMaterial` = pymediainfo 视频轨 = 4.984s）。规划层拿容器时长把
-    出点摆到 4.99，写入层零容差必然 raise「变速切片越出素材范围」。
-
-    策略：同时有 pymediainfo 视频轨和 ffprobe 视频轨时，取两者较小值。
-    旧版写入器采用前者，新版 headless 写入器采用后者；毫秒四舍五入可能使
-    两者相差不足一毫秒，但较大值仍会被新版写入器拒绝。只有容器时长时进入
-    保守降级。分级表：
-
-    ========  ====================  ==========
-    置信度    source                说明
-    ========  ====================  ==========
-    HIGH      pymediainfo_video_track  旧写入层口径，且不大于已测 headless 视频轨
-    HIGH      ffprobe_video_stream     ``-select_streams v:0`` 视频轨时长
-    LOW       last_video_pts           未知起始时钟时，末 packet PTS 不能认证总长
-    LOW       container_duration       容器时长 − 一帧安全边界，保守降级
-    LOW       ffmpeg_container         ffmpeg stderr Duration − 一帧，保守降级
-    ========  ====================  ==========
-
-    容器降级路径（只有容器时长时）：末 packet PTS 可能含非零起始偏移，不能
-    独自认证写入器边界；解析不了则再尝试容器并标记 LOW。**LOW 的值不得
-    用于生成「已认证」的候选窗口** —— 调用方（engine/shot_analyzer）必须把
-    confidence 带进产物，让认证闸门看见它。
-
-    注意：不要写「所有回退绝不会报告更长」这种话 —— 单纯向下取整不构成这个
-    保证；保证来自「探测口径与写入层一致」＋「降级路径减帧」，所以每个返回值
-    都必须带 source/confidence，由调用方决定能不能当真值用。
-
-    返回 ``duration_us=0``（source="probe_failed"）表示连保守降级都做不了，
-    调用方按既有逻辑报 source_probe_failed —— 这是「仍不能确认时保守失败」。
-
-    ``on_confirmed`` 仅在两个读取器都测得视频轨时长时收到最终边界。
-    """
     target = str(path)
 
     def result(duration_us: int, source: str, confidence: str) -> dict:
         return {"duration_us": int(duration_us), "source": source,
                 "confidence": confidence}
 
-    # 1) Save the legacy writer's duration, but compare the native writer's
-    # stream duration before declaring a shared safe bound.
     mediainfo_us = 0
     try:
         import pymediainfo
@@ -167,7 +76,6 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
         pass
 
     if ffprobe:
-        # 2) The lower of the two stream rulers is accepted by either writer.
         try:
             out = subprocess.run(
                 [str(ffprobe), "-v", "error", "-select_streams", "v:0",
@@ -187,8 +95,6 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
                 return bound
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-        # 3) A packet PTS may include a nonzero stream start time; without
-        # matching the writer's clock, even the last packet is only LOW.
         try:
             out = subprocess.run(
                 [str(ffprobe), "-v", "error", "-select_streams", "v:0",
@@ -208,7 +114,6 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
                                   PROBE_CONFIDENCE_LOW)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
-        # 4) ffprobe 容器（LOW，保守降级：至少减去一帧安全边界）
         try:
             out = subprocess.run(
                 [str(ffprobe), "-v", "error", "-show_entries", "format=duration",
@@ -217,21 +122,16 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
                 timeout=30, check=True)
             seconds = float(out.stdout.strip() or 0.0)
             if math.isfinite(seconds) and seconds > 0:
-                # 一帧安全边界按默认帧率取（此处拿不到真实 fps；真实漂移 5~19ms
-                # < 30fps 一帧 33.3ms，减一帧必然落到视频轨之下）。
                 return result(max(0, int(seconds * US) - frame_us()),
                               "container_duration", PROBE_CONFIDENCE_LOW)
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
 
     if mediainfo_us:
-        # With ffprobe configured but unable to establish a video bound,
-        # the headless writer's ruler is unknown; do not certify this fallback.
         return result(mediainfo_us, "pymediainfo_video_track",
                       PROBE_CONFIDENCE_LOW if ffprobe else PROBE_CONFIDENCE_HIGH)
 
     command = str(ffmpeg or "ffmpeg")
-    # 5) ffmpeg stderr 容器（LOW，同上减一帧）
     try:
         proc = subprocess.run([command, "-hide_banner", "-i", target],
                               capture_output=True, text=True, encoding="utf-8",
@@ -250,23 +150,12 @@ def probe_material_duration_us(path: Any, *, ffprobe: str | None = None,
 
 
 def speed_range_for_role(role: Any, *, time_sensitive: bool = False) -> tuple[float, float]:
-    """该画面角色允许的变速范围。
-
-    ``time_sensitive=True`` 表示这一段承载的是**与时间相关的直接证据**
-    （claim 的 ``evidence_required=True``），一律锁 1.0，不允许用变速凑长度。
-    """
     if time_sensitive:
         return (1.0, 1.0)
     return SPEED_RANGE_BY_ROLE.get(str(role or "").strip(), DEFAULT_SPEED_RANGE)
 
 
 def us_of(seconds: Any, default_us: int) -> int:
-    """秒 → 整数微秒；``None``/空/非法值一律退回 ``default_us``（整数微秒）。
-
-    存在的意义是**别让默认值再以秒的形式散落在各模块里**：保护区、尾留白这些
-    数值一旦在 engine 里写成 ``0.3``、在 shot_analyzer 里写成 ``300_000``，
-    两处口径迟早会漂。统一从这里取，单位也统一成 µs（定案第 3 条）。
-    """
     if seconds is None or seconds == "":
         return int(default_us)
     try:
@@ -280,29 +169,13 @@ def us_of(seconds: Any, default_us: int) -> int:
 
 def frame_speed(speed: Any, lo: Any = None, hi: Any = None, *,
                 fps: float = DEFAULT_FPS) -> float:
-    """把求解出的速度吸附到 1 帧的**整数微秒**档位上（容差 ≤1 帧，定案第 3 条）。
-
-    为什么必须吸附：剪映的 ``VideoSegment`` 自己会用
-    ``round(source_timerange.duration / speed)`` **回算**输出时长。写进草稿后真正
-    参与渲染的是那个回算值，和求解器给的 ``segment_us`` 差一点点，音画就对不上。
-
-    吸附精度取「1 帧 = 33333µs 的倒数」，而不是简单四舍五入到两位小数：后者
-    在 ``round(material / speed)`` 里会放大成几毫秒的误差（实测 1.4 倍速下差 12ms，
-    约 0.4 帧）。整数微秒档位把回程误差压到 **≤ 1µs**（对 0.85/0.92/1.0/1.15/1.2
-    以及 0.5~2.0 全栅格实测：最大 1µs，即 1/33333 帧），远在 1 帧容差之内。
-
-    ``lo``/``hi`` 是该画面角色允许的变速区间（``speed_range_for_role``）。**必须传**
-    才能保证吸附后的值仍在范围内：栅格点一般落在区间端点内侧一丁点（``frame_speed(0.85)
-    = 0.8499985``，比下界小 1.5e-6），而不变量校验是按区间卡的，不夹紧就会在写入前
-    误报 ``SPEED_OUT_OF_RANGE``。夹紧方向朝**区间内**取最近的栅格点。
-    """
     try:
         value = float(speed)
     except (TypeError, ValueError):
         value = 1.0
     if not math.isfinite(value) or value <= 0:
         value = 1.0
-    step = 1.0 / frame_us(fps)        # 1µs 是 1 帧的 frame_us 分之一
+    step = 1.0 / frame_us(fps)
     snapped = round(max(1, int(round(value / step))) * step, 9)
 
     if lo is None or hi is None:
@@ -316,32 +189,19 @@ def frame_speed(speed: Any, lo: Any = None, hi: Any = None, *,
     if high < low:
         low, high = high, low
     if snapped < low:
-        n = math.ceil(low / step)          # 区间内最小的栅格点
+        n = math.ceil(low / step)
         return round(n * step, 9) if n * step <= high + 1e-12 else snapped
     if snapped > high:
-        n = math.floor(high / step)        # 区间内最大的栅格点
+        n = math.floor(high / step)
         return round(n * step, 9) if n * step >= low - 1e-12 else snapped
     return snapped
 
 
 @dataclass(frozen=True)
 class WindowRequest:
-    """一次可行窗口求解的全部输入。
-
-    素材侧与输出侧刻意分开，避免重复扣减（用户定案第 5 条）：
-
-    - **素材侧**：``source_in_us``/``source_out_us`` 圈定可用区间，
-      ``head_guard_us``/``tail_guard_us`` 是区间内的首尾废料保护，
-      ``transition_in_handle_us``/``transition_out_handle_us`` 是前后转场把手。
-      这五者共同决定「实际能消耗多少素材」。
-    - **输出侧**：``tail_pad_us`` 只加在输出时间轴上（旁白播完再留白），
-      **不从素材侧扣**。旧实现把 tail_pad 混进素材边界判断，是「同一个数被扣两次」
-      的来源之一。
-    """
-
     source_in_us: int
     source_out_us: int
-    audio_duration_us: int               # ★ 最终音频 ffprobe 真值
+    audio_duration_us: int
     tail_pad_us: int = DEFAULT_TAIL_PAD_US
     head_guard_us: int = DEFAULT_HEAD_GUARD_US
     tail_guard_us: int = DEFAULT_TAIL_GUARD_US
@@ -360,18 +220,15 @@ class WindowRequest:
 
     @property
     def timeline_us(self) -> int:
-        """输出时间线占位长度 = 音频时长 + 尾部留白。与音频的差恒为 tail_pad。"""
         return max(0, int(self.audio_duration_us)) + max(0, int(self.tail_pad_us))
 
     @property
     def lo_bound_us(self) -> int:
-        """素材侧最早可入点。"""
         return (int(self.source_in_us) + max(0, int(self.head_guard_us))
                 + max(0, int(self.transition_in_handle_us)))
 
     @property
     def hi_bound_us(self) -> int:
-        """素材侧最晚可出点。"""
         source_out = int(self.source_out_us)
         if self.video_duration_us is not None and int(self.video_duration_us) > 0:
             source_out = min(source_out, int(self.video_duration_us))
@@ -380,7 +237,6 @@ class WindowRequest:
 
     @property
     def usable_us(self) -> int:
-        """素材侧实际可消耗量（已扣 guards 与 handles）。"""
         return self.hi_bound_us - self.lo_bound_us
 
     @property
@@ -394,16 +250,14 @@ class WindowRequest:
 
 @dataclass(frozen=True)
 class WindowSolution:
-    """可行解，或结构化失败原因。"""
-
     ok: bool
     speed: float = 1.0
     source_start_us: int = 0
     source_end_us: int = 0
-    segment_us: int = 0          # 时间线占位（含 tail_pad），恒等于 request.timeline_us
-    material_us: int = 0         # 实际消耗素材长度 == source_end_us - source_start_us
-    handle_room_us: int = 0      # 未被吃掉、仍可让转场重叠的素材余量
-    reason: str = ""             # ok=False 时的结构化原因码
+    segment_us: int = 0
+    material_us: int = 0
+    handle_room_us: int = 0
+    reason: str = ""
     detail: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
@@ -418,13 +272,12 @@ class WindowSolution:
         }
 
 
-# ---- 结构化失败原因码（规划层据此决定换镜 / 多镜 / MATERIAL_GAP）----
-REASON_SOURCE_TOO_SHORT = "SOURCE_TOO_SHORT"              # 允许的最慢速度也装不下
-REASON_EVIDENCE_OUT_OF_RANGE = "EVIDENCE_OUT_OF_RANGE"    # 证据区间落在保护区/素材外
-REASON_EVIDENCE_SPAN_TOO_LONG = "EVIDENCE_SPAN_TOO_LONG"  # 证据跨度超过最大可用切片
-REASON_EVIDENCE_SPEED_CONFLICT = "EVIDENCE_SPEED_CONFLICT"  # 证据在范围内但放不下
-REASON_SPEED_OUT_OF_RANGE = "SPEED_OUT_OF_RANGE"          # 其余无解（防御性）
-REASON_NO_AUDIO = "NO_AUDIO"                              # 音频时长为 0，无从求解
+REASON_SOURCE_TOO_SHORT = "SOURCE_TOO_SHORT"
+REASON_EVIDENCE_OUT_OF_RANGE = "EVIDENCE_OUT_OF_RANGE"
+REASON_EVIDENCE_SPAN_TOO_LONG = "EVIDENCE_SPAN_TOO_LONG"
+REASON_EVIDENCE_SPEED_CONFLICT = "EVIDENCE_SPEED_CONFLICT"
+REASON_SPEED_OUT_OF_RANGE = "SPEED_OUT_OF_RANGE"
+REASON_NO_AUDIO = "NO_AUDIO"
 
 FAIL_REASONS = (
     REASON_NO_AUDIO, REASON_SOURCE_TOO_SHORT, REASON_EVIDENCE_OUT_OF_RANGE,
@@ -439,14 +292,6 @@ def _fail(reason: str, **detail) -> WindowSolution:
 
 def _candidate_speeds(req: WindowRequest, usable_us: int, timeline_us: int,
                       evidence_span_us: Optional[int]) -> list[float]:
-    """候选速度集合。
-
-    用户定案第 4 条明确**不要**把 ``s = (A − handles) / T`` 当作唯一公式：
-    那个式子只表达了「恰好铺满可用素材」一种意图。一旦证据跨度把窗口下限抬高，
-    或 ``speed_min`` 把下界卡住，它给出的值可能根本放不下（窗口放不进边界），
-    而真正可行的速度在别处。所以这里枚举一批有意义的候选，再在**可行集**里挑
-    最接近 1.0 的那个 —— 「不必变速」因此天然优先。
-    """
     lo = float(req.speed_min)
     hi = float(req.speed_max)
     if hi < lo:
@@ -459,11 +304,10 @@ def _candidate_speeds(req: WindowRequest, usable_us: int, timeline_us: int,
     values: set[float] = {preference, lo, hi}
 
     if timeline_us > 0:
-        values.add(usable_us / timeline_us)                     # 恰好铺满可用素材
+        values.add(usable_us / timeline_us)
         if evidence_span_us:
             if req.exact_source_timing:
                 values.add(evidence_span_us / timeline_us)
-            # 恰好罩住证据跨度（两端各留一帧余量，避免四舍五入后卡边）
             values.add((evidence_span_us + 2 * frame) / timeline_us)
 
     steps = int(round((hi - lo) / SPEED_GRID_STEP))
@@ -474,20 +318,6 @@ def _candidate_speeds(req: WindowRequest, usable_us: int, timeline_us: int,
 
 
 def solve_window(req: WindowRequest) -> WindowSolution:
-    """求 ``source_start / source_end / video_speed`` 的可行组合。
-
-    约束（必须同时满足）：
-
-    1. **源边界**：窗口完全落在 ``[source_in + head_guard + in_handle,
-       source_out − tail_guard − out_handle]`` 内；
-    2. **证据覆盖**：窗口必须罩住 ``[evidence_start, evidence_end]``
-       （已审核帧邻域，剪掉它等于把 AI 实际看过并打标签的那一帧剪掉）；
-    3. **速度范围**：``speed_min ≤ v ≤ speed_max``（由画面角色决定，见
-       ``speed_range_for_role``）；
-    4. **时长严格**：时间线占位恒等于 ``音频 + tail_pad``，与音频误差恒为 tail_pad。
-
-    目标：在可行集里选距 ``preferred_speed`` 最近的倍率；并列时选窗口更小者。
-    """
     try:
         preferred_speed = float(req.preferred_speed)
     except (TypeError, ValueError):
@@ -509,8 +339,6 @@ def solve_window(req: WindowRequest) -> WindowSolution:
     span = req.evidence_span_us
     if span is not None:
         ev_start, ev_end = int(ev_start), int(ev_end)
-        # 证据区间必须落在保护区之内：落在头尾废料里说明分析阶段给出的帧
-        # 本身就不可用，这不是「窗口摆放」能解决的，交规划层换镜。
         if ev_start < lo_bound or ev_end > hi_bound:
             return _fail(REASON_EVIDENCE_OUT_OF_RANGE, lo_bound_us=lo_bound,
                          hi_bound_us=hi_bound, evidence_start_us=ev_start,
@@ -533,13 +361,6 @@ def solve_window(req: WindowRequest) -> WindowSolution:
     feasible: list[tuple[float, int, float, int]] = []
 
     def _snapped_speed_that_fits(speed: float) -> Optional[float]:
-        """Return the speed the writer will use, still inside this window.
-
-        The writer snaps speeds to a one-frame reciprocal grid.  A raw boundary
-        candidate such as ``usable / timeline`` can therefore snap *up* by a
-        few microseconds and become illegal at write time.  Choose the nearest
-        grid point that does not cross the already-proved material boundary.
-        """
         if req.exact_source_timing:
             return speed if int(round(speed * timeline_us)) <= usable_us else None
         snapped = frame_speed(speed, speed_min, speed_max, fps=req.fps)
@@ -566,14 +387,11 @@ def solve_window(req: WindowRequest) -> WindowSolution:
         place_lo = lo_bound
         place_hi = hi_bound - window_us
         if span is not None:
-            # 窗口罩住证据 ⇔ start ≤ ev_start 且 start + window ≥ ev_end
             place_lo = max(place_lo, ev_end - window_us)
             place_hi = min(place_hi, ev_start)
         if place_lo > place_hi:
             continue
         if req.preferred_start_us is not None:
-            # A soft placement preference must stay inside the feasible interval,
-            # which already includes every required evidence instant.
             start = max(place_lo, min(int(req.preferred_start_us), place_hi))
         elif span is not None:
             center = int(round((ev_start + ev_end) / 2 - window_us / 2))
@@ -593,8 +411,6 @@ def solve_window(req: WindowRequest) -> WindowSolution:
             return _fail(REASON_EVIDENCE_SPEED_CONFLICT, evidence_span_us=span,
                          usable_us=usable_us, timeline_us=timeline_us,
                          speed_min=speed_min, speed_max=speed_max)
-        # 无证据时的理论兜底：A ≥ speed_min·T 已经保证 v=speed_min 可行，
-        # 走到这里说明边界退化了，如实报出来而不是硬塞一个解。
         return _fail(REASON_SPEED_OUT_OF_RANGE, usable_us=usable_us,
                      timeline_us=timeline_us, speed_min=speed_min, speed_max=speed_max)
 
@@ -609,10 +425,6 @@ def solve_window(req: WindowRequest) -> WindowSolution:
     )
 
 
-# ---- v1.5.2：头尾废料裁切 ------------------------------------------------
-# 视觉分析给出的 head_waste / tail_waste（场景窗口头尾的无效比例）以前只用来扣分，
-# 窗口照样可能落在手入画、停录定格上。现在把它换算成保护区：先按废料求解，
-# 求不出再退回基础保护区，并在解的 detail 里记 WASTE_TRIM_RELAXED。
 WASTE_MAX_TOTAL_RATIO = 0.8
 WASTE_TRIM_APPLIED = "WASTE_TRIM_APPLIED"
 WASTE_TRIM_RELAXED = "WASTE_TRIM_RELAXED"
@@ -630,7 +442,6 @@ def _ratio(value: Any) -> float:
 
 def waste_guards_us(source_in_us: int, source_out_us: int, head_waste: Any, tail_waste: Any,
                     head_guard_us: int, tail_guard_us: int) -> tuple[int, int]:
-    """废料比例 → 头尾保护区（µs）。不小于基础保护区；两头合计最多吃掉窗口的 80%。"""
     span = max(0, int(source_out_us) - int(source_in_us))
     base_head, base_tail = max(0, int(head_guard_us)), max(0, int(tail_guard_us))
     head = max(base_head, int(round(_ratio(head_waste) * span)))
@@ -666,28 +477,15 @@ def solve_window_waste_aware(req: WindowRequest, head_waste: Any = 0.0,
 
 def effective_speed_range(role: Any, *, time_sensitive: bool = False,
                           override: Any = None, playback_observation=None) -> tuple[float, float]:
-    """All production paths use reviewed playback permissions, not role guesses."""
     return playback.speed_range(time_sensitive=time_sensitive,
                                 observation=playback_observation, override=override)
 
 
-# ---- 多镜组合（用户定案第 6 条：一句话跨多个镜头）---------------------------
-#
-# 单镜装不下时的下一步不是「换一个更弱的镜头」，也不是「变速硬塞」，而是
-# **把这句话按画面切成几段、每段用一个镜头**（拍板第 6 条的处置顺序：
-# 合格单镜 → 多镜组合 → 允许范围内变速/尾帧 → MATERIAL_GAP）。
-#
-# 与单镜求解的关系：组合求解**不引入新的时间口径**，它只是把同一份音频时长
-# 按各段的能力拆开，再对每段调用同一个 `solve_window`。因此
-# 「每段自己的窗口合法」+「各段输出时长之和恒等于音频+尾留白」两条合起来，
-# 就等价于单镜那条不变量，写入前的 `check_invariants` 不需要为多镜放宽任何阈值。
-MIN_SPAN_PART_US = 300_000   # 单个镜头在组合里至少要贡献 0.3s，否则是闪帧不是镜头
+MIN_SPAN_PART_US = 300_000
 
 
 @dataclass(frozen=True)
 class SpanSegment:
-    """组合里的一个镜头（一段画面）。字段口径与 `WindowRequest` 完全一致。"""
-
     source_in_us: int
     source_out_us: int
     head_guard_us: int = DEFAULT_HEAD_GUARD_US
@@ -726,7 +524,6 @@ class SpanSegment:
 
     def request(self, *, audio_duration_us: int, tail_pad_us: int,
                 fps: float = DEFAULT_FPS) -> WindowRequest:
-        """把这个镜头摊成一次单镜求解请求（组合求解内部就调它）。"""
         return WindowRequest(
             source_in_us=int(self.source_in_us), source_out_us=int(self.source_out_us),
             audio_duration_us=int(audio_duration_us), tail_pad_us=int(tail_pad_us),
@@ -740,21 +537,18 @@ class SpanSegment:
 
 @dataclass(frozen=True)
 class SpanRequest:
-    segments: tuple = ()                  # 顺序即成片顺序
+    segments: tuple = ()
     audio_duration_us: int = 0
     tail_pad_us: int = DEFAULT_TAIL_PAD_US
     fps: float = DEFAULT_FPS
 
     @property
     def timeline_us(self) -> int:
-        """整句在输出时间线上的总长度 = 音频 + 尾留白（与单镜同一口径）。"""
         return max(0, int(self.audio_duration_us)) + max(0, int(self.tail_pad_us))
 
 
 @dataclass(frozen=True)
 class SpanSolution:
-    """组合解：`parts` 与 `segments` 一一对应，或结构化失败原因。"""
-
     ok: bool
     parts: tuple = ()
     reason: str = ""
@@ -773,23 +567,6 @@ class SpanSolution:
 
 
 def solve_span(req: SpanRequest) -> SpanSolution:
-    """把一句话的输出时间线分摊给多个镜头，逐段求可行窗口。
-
-    分摊规则必须**可审计且不偏袒**，否则「多镜」会变成「随便把剩下的时间塞给
-    最后一个镜头」：
-
-    1. 每段先拿一个下限 —— ``MIN_SPAN_PART_US``，带证据的段还要多拿够罩住证据
-       的最小时长（``证据跨度 / speed_max + 1帧``）；下限还得被该段自身能力夹住，
-       否则一条很短的镜头会被分到它吃不下的份额；
-    2. 剩余时间按各段**余量**（``usable/speed_min − 下限``）等比分配。等比意味着
-       「谁更能吃谁多担」，且天然保证每段分到的时长不超过它自己的上限；
-    3. 整数微秒取整丢掉的那几 µs 补给余量最大的一段，保证**各段之和恰好等于**
-       ``音频 + 尾留白`` —— 差一 µs 都会让写入前的不变量校验判 DURATION_MISMATCH。
-
-    分配完成后每段单独跑 ``solve_window``。因为分配时已保证
-    ``分到时长 × speed_min ≤ usable``，所以 ``speed_min`` 一定可行；
-    但真实求解仍要走一遍，因为**证据覆盖**与**落点夹紧**只有求解器知道。
-    """
     timeline_us = req.timeline_us
     if timeline_us <= 0:
         return SpanSolution(ok=False, reason=REASON_NO_AUDIO,
@@ -832,8 +609,6 @@ def solve_span(req: SpanRequest) -> SpanSolution:
         if not (math.isfinite(speed_min) and math.isfinite(speed_max) and 0 < speed_min <= speed_max):
             return SpanSolution(ok=False, reason=REASON_SPEED_OUT_OF_RANGE,
                                 detail={"segment_index": index, "policy_version": playback.VERSION})
-        # 该段在**输出时间线**上最多能盖多长：素材消耗 = 输出时长 × 速度，
-        # 所以最慢速度给出最大覆盖（慢放把同样的素材摊得更长）。
         caps.append(int(math.floor(seg.usable_us / speed_min)) if speed_min > 0 else 0)
         need = int(MIN_SPAN_PART_US)
         if span is not None:
@@ -862,7 +637,6 @@ def solve_span(req: SpanRequest) -> SpanSolution:
     if remaining > 0 and total_room > 0:
         for i, room in enumerate(rooms):
             alloc[i] += int(remaining * room / total_room)
-    # 取整残差补给余量最大的一段：各段之和必须**恰好**等于 timeline_us。
     residual = timeline_us - sum(alloc)
     order = sorted(range(len(alloc)), key=lambda i: -rooms[i])
     guard = 0
@@ -901,8 +675,6 @@ def solve_span(req: SpanRequest) -> SpanSolution:
                 **part.detail, "scope": "segment", "segment_index": index,
                 "shot_id": seg.shot_id, "assigned_us": int(span_us)})
         if int(part.segment_us) != int(span_us):
-            # 求解器给的段长与分配不符 —— 这是求解器自身的问题，不能就此放过：
-            # 放过的话各段之和就不等于音频+尾留白，写入前必然 DURATION_MISMATCH。
             return SpanSolution(ok=False, reason=REASON_SPEED_OUT_OF_RANGE, detail={
                 "scope": "segment", "segment_index": index, "shot_id": seg.shot_id,
                 "assigned_us": int(span_us), "solved_us": int(part.segment_us)})
@@ -913,7 +685,6 @@ def solve_span(req: SpanRequest) -> SpanSolution:
         "capacity_us": [int(c) for c in caps]})
 
 
-# ---- 显式不变量检查（用户定案第 8 条：不用 Python assert 代替防线）----
 INV_WINDOW_OUT_OF_BOUNDS = "WINDOW_OUT_OF_BOUNDS"
 INV_DURATION_MISMATCH = "DURATION_MISMATCH"
 INV_EVIDENCE_NOT_COVERED = "EVIDENCE_NOT_COVERED"
@@ -925,31 +696,15 @@ INVARIANT_CODES = (INV_WINDOW_OUT_OF_BOUNDS, INV_DURATION_MISMATCH,
                    INV_APERTURE_MISMATCH)
 
 
-# ---- 逐句配音时长真值表（规划层与引擎共用同一份）----------------------------
-#
-# 用户定案第 3 条：timing_contract 统一真实音频时长与视频窗口求解口径。
-# 所以「一句口播到底多长」只在这里算一次：规划层选镜之前先跑 TTS（成本已被
-# `voice_tts._cache_name` 的增量缓存吸收，引擎后续 synthesize 命中同一缓存、
-# 不额外花钱），ffprobe 出真实时长落盘；规划层读这份真值选镜，引擎再读同一份
-# 对齐音画。两边读的是同一串字节，不再各估各的。
-#
-# 合成失败时**显式降级**：`timing_certainty="estimated"`，时长按字符数估，
-# 并把它一路带进成片报告。绝不在正常路径上悄悄用估算值冒充真值。
 
-TIMING_CERTAINTY_AUDIO = "audio"          # 真值：最终音频 ffprobe
-TIMING_CERTAINTY_ESTIMATED = "estimated"  # 显式降级：TTS 失败，按字符数估
-TIMING_CERTAINTY_SEGMENT = "segment"      # 段内已有音频参数，先于本次合成
+TIMING_CERTAINTY_AUDIO = "audio"
+TIMING_CERTAINTY_ESTIMATED = "estimated"
+TIMING_CERTAINTY_SEGMENT = "segment"
 
 _SENTENCE_SPLIT_RE = re.compile(r"[。！？!?；;\n\r]+")
 
 
 def _spoken_clauses(text: str) -> list[str]:
-    """Split at explicit natural pauses, preserving text and numeric punctuation.
-
-    A comma is only a candidate boundary, not proof of semantic independence.
-    Short lead-ins and dangling modifiers stay with the following clause. Long
-    unpunctuated text is deliberately left intact for the existing length gate.
-    """
     parts: list[str] = []
     start = 0
     stack: list[str] = []
@@ -975,7 +730,6 @@ def _spoken_clauses(text: str) -> list[str]:
     for part in parts:
         pending += part
         body = re.sub(r"[\s，,：:]+$", "", pending)
-        # Keep incomplete prefixes attached; do not make punctuation-only cues.
         if len(re.sub(r"\s+", "", body)) <= 3 or body.endswith(("的", "着", "在", "如果", "因为", "虽然")):
             continue
         out.append(pending)
@@ -989,11 +743,6 @@ def _spoken_clauses(text: str) -> list[str]:
 
 
 def _split_oversized_sentence(text: str) -> list[str]:
-    """Split a long raw script at existing punctuation, never inside words.
-
-    Clauses without safe punctuation are left intact for the engine's length
-    gate; character-count timing is never inferred from the split.
-    """
     from ..audio.subtitle_units import MAX_SUBTITLE_CHARS, text_units
 
     def units(value: str) -> int:
@@ -1004,7 +753,6 @@ def _split_oversized_sentence(text: str) -> list[str]:
     parts, start = [], 0
     for match in re.finditer(r"[，,：:]\s*", text):
         i = match.start()
-        # Do not split numeric grouping or clock/ratio expressions.
         if (text[i] in ",:" and i > 0 and i + 1 < len(text)
                 and text[i - 1].isdigit() and text[i + 1].isdigit()):
             continue
@@ -1031,7 +779,6 @@ def _split_oversized_sentence(text: str) -> list[str]:
 
 
 def sentence_groups(manifest: Any) -> tuple[list[dict[str, Any]], list[list[int]]]:
-    """Split once and retain each original sentence's one-based output indices."""
     m = manifest if isinstance(manifest, dict) else {}
     if m.get("segments"):
         segments = [dict(s) for s in m.get("segments", [])
@@ -1053,12 +800,10 @@ def sentence_groups(manifest: Any) -> tuple[list[dict[str, Any]], list[list[int]
 
 
 def split_sentences(manifest: Any) -> list[dict[str, Any]]:
-    """全流水线唯一的切句口径，规划和 pre-TTS 使用同一个实现。"""
     return sentence_groups(manifest)[0]
 
 
 def sentence_key(item: Any, index: int) -> str:
-    """一句口播在真值表里的键：段内已有 key 优先，否则用 `s<序号>`。"""
     if isinstance(item, dict):
         declared = str(item.get("key") or "").strip()
         if declared:
@@ -1074,7 +819,6 @@ def sentence_text(item: Any) -> str:
 
 def estimated_duration_us(text: str,
                           chars_per_second: float = FALLBACK_CHARS_PER_SECOND) -> int:
-    """字符数估算时长（**降级专用**）。"""
     chars = len(re.sub(r"\s+", "", str(text or "")))
     if not chars:
         return 0
@@ -1084,12 +828,6 @@ def estimated_duration_us(text: str,
 
 def narration_timing(items: Any, *, ffprobe: Optional[Callable[[str], Any]] = None,
                      manifest: Any = None) -> dict[str, Any]:
-    """把「句子 / 音频路径」列表解析成逐句时长真值表。
-
-    ``items`` 每项：``{"key"?, "text", "tts_path"?}``。有 ``tts_path`` 且
-    ``ffprobe`` 可读出正时长 → ``timing_certainty="audio"``；否则按字符数估算
-    并标 ``"estimated"``。**估算只在读不到真值时才出现**，不会伪装成真值。
-    """
     rows: list[dict[str, Any]] = []
     for i, it in enumerate(items or [], 1):
         key = sentence_key(it, i)
@@ -1109,7 +847,7 @@ def narration_timing(items: Any, *, ffprobe: Optional[Callable[[str], Any]] = No
                     certainty = TIMING_CERTAINTY_AUDIO
                 else:
                     error = "ffprobe 未返回正时长"
-            except Exception as exc:  # noqa: BLE001 —— 探测失败只降级，不阻断
+            except Exception as exc:  # noqa: BLE001
                 error = f"{type(exc).__name__}: {exc}"
         elif not path:
             error = "该句没有音频路径"
@@ -1143,7 +881,6 @@ def narration_timing(items: Any, *, ffprobe: Optional[Callable[[str], Any]] = No
 
 
 def load_narration_timing(path: Any) -> dict[str, Any]:
-    """读回真值表；缺失/损坏返回空表（引擎按段落自带字段降级，不炸）。"""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except Exception:  # noqa: BLE001
@@ -1159,11 +896,6 @@ def load_narration_timing(path: Any) -> dict[str, Any]:
 
 def duration_for(timing: Any, index: int, key: str = "",
                  segment: Any = None) -> tuple[int, str]:
-    """取第 ``index`` 句（1 起）的 ``(时长µs, certainty)``。
-
-    优先级：真值表 → 段落自带 ``audio_duration_us`` → 字符数估算。
-    返回的是**显式**来源，调用方必须把它带到报告里，不允许吞掉。
-    """
     tbl = timing if isinstance(timing, dict) else {}
     row = (tbl.get("by_key") or {}).get(str(key)) if key else None
     if row is None:
@@ -1183,18 +915,6 @@ def duration_for(timing: Any, index: int, key: str = "",
 
 def check_invariants(items: Iterable[dict], *, fps: float = DEFAULT_FPS,
                      tol_frames: int = 1) -> list[dict]:
-    """逐段校验时序不变量，返回违规清单（空 = 全部通过）。
-
-    ``items`` 每项支持的键：``index`` / ``video`` / ``audio_mode`` /
-    ``source_start_us`` / ``source_end_us`` / ``segment_us`` / ``audio_duration_us`` /
-    ``tail_pad_us`` / ``video_duration_us`` / ``material_duration_us``（1.3.27.1：
-    素材总长硬边界，零容差）/ ``video_speed`` / ``speed_range`` /
-    ``evidence_start_us`` / ``evidence_end_us`` /
-    ``actual_video_us``（草稿写入后回读才有）。
-
-    这是**防线不是断言**：``native`` 段由现场原声精确锚定，时长不参与
-    「音频+tail_pad」的等式校验，故整体豁免 ``DURATION_MISMATCH``。
-    """
     tol_us = max(0, int(tol_frames)) * frame_us(fps)
     issues: list[dict] = []
 
@@ -1219,11 +939,6 @@ def check_invariants(items: Iterable[dict], *, fps: float = DEFAULT_FPS,
         segment = int(item.get("segment_us") or 0)
         speed = float(item.get("video_speed") or 1.0)
 
-        # ── 源窗口几何链（1.3.27.1 用户修正第 3 条）─────────────────────
-        # 必须成立：0 <= source_start_us < source_end_us <= material_duration_us。
-        # material 边界**零容差**：写入层 `_add_video_safe` 对
-        # source_start + 素材时长 > 物理时长是零容差 raise，这里若容 1 帧就会把
-        # 6ms 级的越界放进草稿，最后一步照样炸（1 帧容差只属于下面的换算等式）。
         if start < 0:
             add(INV_WINDOW_OUT_OF_BOUNDS, item,
                 f"{video}：入点 {start/US:.3f}s 为负（须 0 <= source_start_us）",
@@ -1243,18 +958,12 @@ def check_invariants(items: Iterable[dict], *, fps: float = DEFAULT_FPS,
                     f"零容差）",
                     expected=material_us, actual=end)
         else:
-            # 旧形态条目（只带 video_duration_us）保持原容差语义兜底；
-            # 新产物一律带 material_duration_us，走上面的零容差硬边界。
             video_duration = item.get("video_duration_us")
             if video_duration is not None and end > int(video_duration) + tol_us:
                 add(INV_WINDOW_OUT_OF_BOUNDS, item,
                     f"{video}：出点 {end/US:.3f}s 超出素材时长 "
                     f"{int(video_duration)/US:.3f}s",
                     expected=int(video_duration), actual=end)
-        # ── 源窗口 ⇄ 时间线段长的速度换算（用户修正第 3 条）──────────────
-        # 按当前速度语义：segment_us ≈ (source_end_us - source_start_us) / video_speed，
-        # 容差 1 帧。剪映写入层用 round(source/speed) 回算段长，这条不闭合 =
-        # 音画错位；极短素材（窗口不足一帧）连一个可用切片都成不了，直接拦。
         window_us = end - start
         if window_us > 0:
             if window_us < frame_us(fps):
@@ -1294,7 +1003,6 @@ def check_invariants(items: Iterable[dict], *, fps: float = DEFAULT_FPS,
             lo, hi = float(allowed[0]), float(allowed[1])
             if not item.get("allow_experiment_phase_speedup"):
                 hi = min(hi, playback.PROCESS_MAX)
-            # 变速吸附在 1µs 栅格上（frame_speed），区间收成一个点时吸附值最多偏半格。
             grid = 1.0 / frame_us(fps)
             if speed < lo - grid or speed > hi + grid:
                 issues.append({
@@ -1316,7 +1024,6 @@ def check_invariants(items: Iterable[dict], *, fps: float = DEFAULT_FPS,
 
 
 def selection_review_input(logical: dict, timing: dict, directory: Path) -> dict:
-    """Match original review identity when recovery rewrapped identical frozen narration."""
     from ..runtime.file_safety import content_identity
 
     try:

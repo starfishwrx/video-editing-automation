@@ -1,4 +1,3 @@
-"""Retired agent runners refuse work without touching task state or dispatching."""
 from __future__ import annotations
 
 import json
@@ -22,8 +21,6 @@ def _quote(path: Path) -> str:
 @unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
 class RetiredRunnerTests(unittest.TestCase):
     def test_only_console_diagnostic_and_exit_are_executable(self):
-        # Check syntax and all invocation nodes before any runtime experiment.
-        # A resumed scheduler, credential reader or file helper must fail this gate.
         for path in RUNNERS:
             with self.subTest(runner=path.name):
                 script = r"""

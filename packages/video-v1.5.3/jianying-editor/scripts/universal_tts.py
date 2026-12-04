@@ -15,7 +15,6 @@ def get_jy_local_config() -> Tuple[str, str]:
     defaults = ("1053764930506284", "2314914062247833")
 
     if _sys.platform == "darwin":
-        # ---- macOS ----
         home = os.path.expanduser("~")
         candidates = [
             os.path.join(
@@ -28,7 +27,6 @@ def get_jy_local_config() -> Tuple[str, str]:
         if not jy_user_data:
             return defaults
     else:
-        # ---- Windows ----
         local_app_data = os.getenv("LOCALAPPDATA")
         if not local_app_data:
             return defaults
@@ -173,11 +171,6 @@ async def generate_voice_with_meta(
     allow_fallback: bool = True,
     sami_retries: int = 2,
 ) -> Tuple[Optional[str], Optional[str]]:
-    """
-    backend: None | "sami" | "edge"
-    allow_fallback: when True, SAMI failure may fallback to edge.
-    returns: (audio_path, backend_used)
-    """
     dev_id, iid = get_jy_local_config()
     print(f"[*] Intelligent TTS Trace: speaker={speaker}, dev={dev_id}, iid={iid}", flush=True)
 

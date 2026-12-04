@@ -1,5 +1,3 @@
-"""Offline checks for cross-file camera variety on placed source windows."""
-
 import json
 import sys
 import unittest

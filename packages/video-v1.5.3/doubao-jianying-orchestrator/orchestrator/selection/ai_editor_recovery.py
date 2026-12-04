@@ -1,4 +1,3 @@
-"""Bounded selection repair inputs and structured failure routing."""
 from __future__ import annotations
 
 import re
@@ -11,7 +10,6 @@ class WindowFailure(ValueError):
 
 
 def repairable_index(error: Exception) -> int | None:
-    """Only window conflicts and explicit empty selections can defer another row."""
     if isinstance(error, WindowFailure):
         return error.index
     missing = re.fullmatch(r"AI_EDITOR_NO_SELECTION:(\d+)", str(error))
@@ -19,11 +17,6 @@ def repairable_index(error: Exception) -> int | None:
 
 
 def only_outside_sequence_conflicts(segments: list[dict], manifest: dict, members: set[int]) -> bool:
-    """Defer only sequence conflicts that can be caused by an outside row.
-
-    The public assembly error reports only the first conflict. Inspect every
-    sequence error before deferring it, so a group conflict cannot be hidden.
-    """
     from .. import ai_editor_contract as contract
     errors = contract.sequence_errors_all(segments, manifest=manifest, ai_only=True)
     reuse_details = contract.source_reuse_conflict_details(segments, contract.source_reuse_limit(manifest))
@@ -43,7 +36,6 @@ def only_outside_sequence_conflicts(segments: list[dict], manifest: dict, member
 
 
 def failure_fields(message: str, *, stage: str = "semantic_match") -> dict:
-    """A request outage is not evidence of a material/semantic gap."""
     text = message.upper()
     if "EXPERIMENT_GROUP_PENDING" in text:
         return {"status": "SHOT_MATCH_BLOCKED", "failure_class": "semantic",
@@ -86,7 +78,6 @@ def failed_index(error: Exception) -> int | None:
 
 
 def proposed_window(shot: dict, part: dict, *, max_speed: float = 2.0) -> tuple[int, int] | None:
-    """Propose a cut to inspect, never manufacture or clip evidence for it."""
     start = part.get("source_start_us")
     duration = part.get("audio_duration_us")
     if type(start) is not int or type(duration) is not int or duration <= 0:

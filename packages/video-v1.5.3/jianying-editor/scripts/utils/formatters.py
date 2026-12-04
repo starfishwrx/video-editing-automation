@@ -9,7 +9,6 @@ DRAFT_CONTENT_FILENAMES = ("draft_info.json", "draft_content.json")
 
 
 def find_draft_content_path(draft_path: str) -> Optional[str]:
-    """Return the current draft content JSON path, supporting v5.9+ and legacy drafts."""
     for filename in DRAFT_CONTENT_FILENAMES:
         content_path = os.path.join(draft_path, filename)
         if os.path.exists(content_path):
@@ -17,14 +16,9 @@ def find_draft_content_path(draft_path: str) -> Optional[str]:
     return None
 
 
-# ----------------- 路径自动探测 -----------------
 def get_default_drafts_root() -> str:
-    """自动探测剪映草稿目录 (Windows / macOS 跨平台)"""
     import sys as _sys
 
-    # Explicit orchestration overrides must win over all platform defaults.
-    # ``JY_PROJECTS_ROOT`` is kept for backwards compatibility with the editor
-    # wrapper; ``JY_DRAFTS_ROOT`` is the orchestrator-facing name.
     for key in ("JY_DRAFTS_ROOT", "JY_PROJECTS_ROOT"):
         configured = os.getenv(key, "").strip()
         if configured:
@@ -33,7 +27,6 @@ def get_default_drafts_root() -> str:
     candidates = []
 
     if _sys.platform == "darwin":
-        # ---- macOS ----
         home = os.path.expanduser("~")
         candidates.extend(
             [
@@ -67,10 +60,6 @@ def get_default_drafts_root() -> str:
         )
         fallback = os.path.join(home, "Movies", "JianyingPro Drafts")
     else:
-        # ---- Windows ----
-        # A user can move the JianYing library to another drive.  The desktop
-        # client records that choice here; ignoring it makes generated drafts
-        # invisible even though their JSON is valid.
         try:
             query = subprocess.run(
                 ["reg", "query", r"HKCU\Software\Bytedance\JianyingPro\GlobalSettings\History",
@@ -132,7 +121,6 @@ def get_default_drafts_root() -> str:
 
 
 def get_all_drafts(root_path: str = None) -> List[Dict]:
-    """获取所有草稿并按修改时间排序"""
     root = root_path or get_default_drafts_root()
     drafts = []
     if not os.path.exists(root):
@@ -158,17 +146,7 @@ except ImportError:
         return 0
 
 
-# ----------------- 时间与格式转换 -----------------
 def safe_tim(inp: Union[str, int, float]) -> int:
-    """
-    增强版时间解析器，支持:
-    1. 1h2m3s (底层库自带)
-    2. 00:00:10 (冒号分隔格式)
-    3. 10 (纯数字秒)
-    """
-    # 约定：
-    # - int 统一视为“微秒”，避免 200000us 被误判为 200000s
-    # - float 视为“秒”
     if isinstance(inp, int):
         return int(inp)
     if isinstance(inp, float):
@@ -177,17 +155,16 @@ def safe_tim(inp: Union[str, int, float]) -> int:
     if isinstance(inp, str) and ":" in inp:
         try:
             parts = inp.split(":")
-            if len(parts) == 3:  # HH:MM:SS
+            if len(parts) == 3:
                 h, m, s = map(float, parts)
                 return int((h * 3600 + m * 60 + s) * 1000000)
-            elif len(parts) == 2:  # MM:SS
+            elif len(parts) == 2:
                 m, s = map(float, parts)
                 return int((m * 60 + s) * 1000000)
         except Exception:
             pass
     if isinstance(inp, str):
         s = inp.strip()
-        # 支持显式单位组合: 1h2m3s500ms / 500ms / 200000us / 1m2.5s
         unit_pattern = re.compile(r"\s*(\d+(?:\.\d+)?)(ms|us|h|m|s)\s*", re.IGNORECASE)
         pos = 0
         total_us = 0.0
@@ -209,14 +186,12 @@ def safe_tim(inp: Union[str, int, float]) -> int:
                 pos = match.end()
             if pos == len(s):
                 return int(total_us)
-        # 纯数字字符串按秒处理
         if s.replace(".", "", 1).isdigit():
             return int(float(s) * 1000000)
     return tim(inp)
 
 
 def format_srt_time(us: int) -> str:
-    """将微秒转换为 SRT 时间戳格式 (HH:MM:SS,mmm)"""
     ms = (us // 1000) % 1000
     s = (us // 1000000) % 60
     m = (us // 60000000) % 60
@@ -224,14 +199,10 @@ def format_srt_time(us: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
-# ----------------- FFprobe 工具 -----------------
 
 
 @functools.lru_cache(maxsize=128)
 def get_duration_ffprobe_cached(file_path: str) -> float:
-    """
-    带缓存的 ffprobe 时长检测，防止重复开销。
-    """
     file_path = os.path.abspath(file_path)
     if not os.path.exists(file_path):
         return 0.0
@@ -258,11 +229,7 @@ def get_duration_ffprobe_cached(file_path: str) -> float:
         return 0.0
 
 
-# ----------------- Enum 模糊匹配 -----------------
 def resolve_enum_with_synonyms(enum_cls, name: str, synonyms_dict: dict):
-    """
-    尝试从 Enum 类中找到匹配的属性。
-    """
     if not name:
         return None
 

@@ -34,8 +34,6 @@ def answer(content='{"ok": true}', *, reason="stop", reasoning="", refusal=None)
 
 
 class LocalHTTP:
-    """真实本机 socket；慢滴流即使一直有字节，也必须被客户端总期限取消。"""
-
     def __init__(self, *actions):
         self.actions = deque(actions)
         self.calls = []
@@ -438,7 +436,6 @@ class VisionClientTests(unittest.TestCase):
         self.assertEqual(len(server.calls), 1)
 
     def test_same_output_concurrent_calls_share_one_http_request(self):
-        # 使用真实跨线程文件锁，第二个调用必须在第一个成功后复用最终输出。
         results = []
         with LocalHTTP({"payload": answer()}) as server:
             threads = [threading.Thread(target=lambda: results.append(self.call(server))) for _ in range(2)]

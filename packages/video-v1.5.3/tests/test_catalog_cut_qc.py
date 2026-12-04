@@ -1,4 +1,3 @@
-"""Offline synthetic tests; these fixtures are never production QC evidence."""
 import json
 import os
 import subprocess
@@ -114,8 +113,6 @@ class CatalogCutQcTests(unittest.TestCase):
                 self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task,
                                                   report_dir=self.report_dir), "UNCERTIFIED")
             self.assertEqual(len(self.calls), 3)
-            # role inference is replayed by the shared client; simulate its cache
-            # through _semantic_plan so this test observes sentence calls only.
             plan = {"roles": first["group_roles"], "groups": first["group_coverage"]}
             with mock.patch.object(qc, "_semantic_plan", return_value=plan):
                 second = qc.check(self.draft, self.task, self.report_dir)
@@ -125,7 +122,7 @@ class CatalogCutQcTests(unittest.TestCase):
             self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
             with mock.patch.object(qc, "_semantic_plan", return_value=plan):
                 changed = qc.check(self.draft, self.task, self.report_dir)
-            self.assertEqual(len(self.calls), 4)  # untouched second sentence's FAIL remains frozen
+            self.assertEqual(len(self.calls), 4)
             self.assertEqual(changed["status"], "FAIL")
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")

@@ -30,7 +30,6 @@ class ExperimentRetimingTests(unittest.TestCase):
         self.base=self.pair.base;self.evidence=self.pair.evidence
         for m in self.evidence['members']:
             m.update(window_frame_ids=[0,40],visible_frame_ids=[0,6,11,17,23,29,34,40])
-        # Bind a valid pair observation to this larger physical window.
         for p in self.evidence['observation']['phases']:
             p['first_frame']=min([0,6,11,17,23,29,34,40],key=lambda n:abs(n-p['first_frame']))
             p['last_frame']=min([0,6,11,17,23,29,34,40],key=lambda n:abs(n-p['last_frame']))

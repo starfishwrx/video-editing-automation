@@ -6,8 +6,6 @@ from typing import Optional, Literal
 from typing import Dict, Any
 
 class CropSettings:
-    """素材的裁剪设置, 各属性均在0-1之间, 注意素材的坐标原点在左上角"""
-
     upper_left_x: float
     upper_left_y: float
     upper_right_x: float
@@ -21,7 +19,6 @@ class CropSettings:
                  upper_right_x: float = 1.0, upper_right_y: float = 0.0,
                  lower_left_x: float = 0.0, lower_left_y: float = 1.0,
                  lower_right_x: float = 1.0, lower_right_y: float = 1.0):
-        """初始化裁剪设置, 默认参数表示不裁剪"""
         self.upper_left_x = upper_left_x
         self.upper_left_y = upper_left_y
         self.upper_right_x = upper_right_x
@@ -44,32 +41,17 @@ class CropSettings:
         }
 
 class VideoMaterial:
-    """本地视频素材（视频或图片）, 一份素材可以在多个片段中使用"""
-
     material_id: str
-    """素材全局id, 自动生成"""
     local_material_id: str
-    """素材本地id, 意义暂不明确"""
     material_name: str
-    """素材名称"""
     path: str
-    """素材文件路径"""
     duration: int
-    """素材时长, 单位为微秒"""
     height: int
-    """素材高度"""
     width: int
-    """素材宽度"""
     crop_settings: CropSettings
-    """素材裁剪设置"""
     material_type: Literal["video", "photo"]
-    """素材类型: 视频或图片"""
 
     def __init__(self, path: str, material_name: Optional[str] = None, crop_settings: CropSettings = CropSettings(), duration: Optional[int] = None):
-        """从指定位置加载视频（或图片）素材
-        Args:
-            duration (`int`, optional): 某些格式(如webm)解析可能会失败, 此时可手动传入时长(us)
-        """
         path = os.path.abspath(path)
         postfix = os.path.splitext(path)[1]
         if not os.path.exists(path):
@@ -88,7 +70,6 @@ class VideoMaterial:
             info: pymediainfo.MediaInfo = \
                 pymediainfo.MediaInfo.parse(path, mediainfo_options={"File_TestContinuousFileNames": "0"})  # type: ignore
 
-            # 有视频轨道的视为视频素材
             if len(info.video_tracks):
                 self.material_type = "video"
                 parsed_duration = info.video_tracks[0].duration
@@ -96,36 +77,29 @@ class VideoMaterial:
                 if parsed_duration:
                     self.duration = int(parsed_duration * 1e3)
                 else:
-                    # 如果解析出来是 None (WebM 常见情况)
                     if duration is not None:
                         self.duration = duration
                     else:
-                        # 既无法解析又没传参数，只能给个默认值防止崩
-                        self.duration = 10 * 1000 * 1000 # 10s default
+                        self.duration = 10 * 1000 * 1000
 
                 self.width, self.height = info.video_tracks[0].width, info.video_tracks[0].height
 
-            # gif文件使用imageio库获取长度
             elif postfix.lower() == ".gif":
                 import imageio
                 gif = imageio.get_reader(path)
 
                 self.material_type = "video"
                 self.duration = int(round(gif.get_meta_data()['duration'] * gif.get_length() * 1e3))
-                # Fix potential variable name error in original code (info.image_tracks usage in gif block)
-                # Assuming gif assumes image track presence or width/height availability
-                # Keeping original logic structure but ensuring safety
-                self.width, self.height = 1920, 1080 # Default fallback if imageio fails
+                self.width, self.height = 1920, 1080
                 if len(info.image_tracks):
                      self.width, self.height = info.image_tracks[0].width, info.image_tracks[0].height
                 gif.close()
 
             elif len(info.image_tracks):
                 self.material_type = "photo"
-                self.duration = 10800000000  # 相当于3h
+                self.duration = 10800000000
                 self.width, self.height = info.image_tracks[0].width, info.image_tracks[0].height
             else:
-                 # Fallback for WebM or other formats if pymediainfo detect no tracks but file exists
                 if duration is not None:
                     self.material_type = "video"
                     self.duration = duration
@@ -134,7 +108,6 @@ class VideoMaterial:
                     raise ValueError(f"输入的素材文件 {path} 没有视频轨道或图片轨道")
 
         except Exception as e:
-            # Global Fallback
             if duration is not None:
                  self.material_type = "video"
                  self.duration = duration
@@ -178,29 +151,13 @@ class VideoMaterial:
         return video_material_json
 
 class AudioMaterial:
-    """本地音频素材"""
-
     material_id: str
-    """素材全局id, 自动生成"""
     material_name: str
-    """素材名称"""
     path: str
-    """素材文件路径"""
 
     duration: int
-    """素材时长, 单位为微秒"""
 
     def __init__(self, path: str, material_name: Optional[str] = None):
-        """从指定位置加载音频素材, 注意视频文件不应该作为音频素材使用
-
-        Args:
-            path (`str`): 素材文件路径, 支持mp3, wav等常见音频文件.
-            material_name (`str`, optional): 素材名称, 如果不指定, 默认使用文件名作为素材名称.
-
-        Raises:
-            `FileNotFoundError`: 素材文件不存在.
-            `ValueError`: 不支持的素材文件类型.
-        """
         path = os.path.abspath(path)
         if not os.path.exists(path):
             raise FileNotFoundError(f"找不到 {path}")

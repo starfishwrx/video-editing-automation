@@ -1,4 +1,3 @@
-"""frame_quality unit tests: reject rules, lazy swap, cache protocol, disable switch."""
 from __future__ import annotations
 
 import json
@@ -19,7 +18,6 @@ from orchestrator import frame_quality, phase_timing, vision_analyzer  # noqa: E
 def _save(path: Path, color, size=(160, 90), blur: bool = False) -> Path:
     image = Image.new("RGB", size, color)
     if blur:
-        # Heavy blur so FIND_EDGES variance falls under BLUR_SHARPNESS.
         image = image.filter(ImageFilter.GaussianBlur(radius=12))
     image.save(path, quality=95)
     return path
@@ -69,7 +67,6 @@ class UnicodeContactSheetTests(unittest.TestCase):
                     [{"path": str(frame), "label": "S01"}], output,
                     columns=1, tile_width=160, tile_height=124, fit=fit))
                 with Image.open(output) as result:
-                    # A black/red unreadable placeholder would not retain blue.
                     red, green, blue = result.convert("RGB").getpixel((80, 45))
                     self.assertGreater(blue, red + 70)
                     self.assertGreater(blue, green + 50)
@@ -87,8 +84,6 @@ class ScoreTests(unittest.TestCase):
         black = frame_quality.score(_save(self.root / "black.jpg", (0, 0, 0)))
         white = frame_quality.score(_save(self.root / "white.jpg", (255, 255, 255)))
         flat = frame_quality.score(_save(self.root / "flat.jpg", (128, 128, 128)))
-        # High-contrast checkerboard + strong blur: keeps std above flat, drops
-        # Laplacian variance under BLUR_SHARPNESS.
         blur_path = self.root / "blur.jpg"
         image = Image.new("RGB", (160, 90), (0, 0, 0))
         draw = ImageDraw.Draw(image)
@@ -103,7 +98,6 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(black["reject_reason"], "black")
         self.assertEqual(white["reject_reason"], "overexposed")
         self.assertEqual(flat["reject_reason"], "flat")
-        # Soft focus is annotated, not hard-rejected (avoids ffmpeg thrash on product clips).
         self.assertEqual(soft["reject_reason"], "")
         self.assertTrue(soft.get("soft_blur"))
         self.assertEqual(sharp["reject_reason"], "")
@@ -176,7 +170,6 @@ class SelectFrameTests(unittest.TestCase):
         self.assertEqual(calls, [2.0])
         self.assertFalse(picked["replaced"])
         self.assertAlmostEqual(picked["timestamp"], 2.0)
-        # Escape hatch: quality off still reports extract success, even for black.
         self.assertTrue(picked["ok"])
 
     def test_all_hard_reject_is_not_ok(self):
@@ -205,7 +198,6 @@ class SelectFrameTests(unittest.TestCase):
             [row["quality"].get("reject_reason") for row in picked],
             ["black", "overexposed", "flat"])
         self.assertTrue(all(not row["ok"] for row in picked))
-        # Callers that only check outer ok must not treat these as success frames.
         self.assertEqual([row for row in picked if row.get("ok")], [])
 
 
@@ -369,9 +361,7 @@ class PhaseWiringTests(unittest.TestCase):
         _save(black, (0, 0, 0))
 
         def extract(path, timestamp, output, ffmpeg=None):
-            # Force every nominal sample to black so the gate must swap.
             src = black if abs(timestamp - round(timestamp, 3)) < 1e-9 else sharp
-            # Always start black; alternate offsets get sharp via select_frame alts.
             if "_alt" in output.name:
                 Image.open(sharp).save(output)
             else:
@@ -408,8 +398,6 @@ class PhaseWiringTests(unittest.TestCase):
         self.assertEqual(times, sorted(times))
         self.assertTrue(all(1.0 <= t <= 4.0 for t in times))
         self.assertTrue(result.get("frame_quality"))
-        # Half-step swaps must not jump more than MIN_STEP_S / 2 from a nominal grid
-        # point; here we only assert no timestamp left the shot window.
         self.assertTrue(any(row.get("replaced") for row in result["frame_quality"]))
 
 

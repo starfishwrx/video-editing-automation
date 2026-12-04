@@ -1,4 +1,3 @@
-"""Stage boundaries and durable completion under synthetic, offline concurrency."""
 import contextlib
 import json
 import os
@@ -69,7 +68,6 @@ class VisionStageConcurrencyTests(unittest.TestCase):
 
         def persist(report, analysis):
             original_persist(report, analysis)
-            # A fast response must become durable while batch 1 is still in flight.
             if not checkpointed.is_set() and analysis["shots"][1].get("status") == "ready_for_matching":
                 disk = json.loads((report / "shot_candidates.json").read_text(encoding="utf-8"))
                 self.assertFalse(disk["ok"])

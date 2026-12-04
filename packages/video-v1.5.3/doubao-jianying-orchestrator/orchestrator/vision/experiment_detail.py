@@ -1,4 +1,3 @@
-"""Image re-observation for ambiguous local actions; never a full-video pass."""
 from pathlib import Path
 
 from ..media import action_frames

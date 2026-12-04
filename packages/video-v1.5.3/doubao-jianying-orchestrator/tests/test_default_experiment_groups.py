@@ -1,4 +1,3 @@
-"""Default-route group fits with frozen visual responses and owned sample fixtures."""
 import copy
 import json
 import os
@@ -576,7 +575,6 @@ class DefaultExperimentGroupTests(unittest.TestCase):
             self.assertFalse(segment.get("visual_missing"))
             self.assertFalse(segment.get("preview_unresolved"))
         self.assertEqual(matched["segments"][2]["scene_rule"], {"id": "other", "status": "unmet"})
-        # Historical matches may already have a valid receipt and an obsolete placeholder.
         cached = matched["segments"][0]
         cached.update(visual_missing=True, visual_missing_reason_code="SCENE_ACTION_INCOMPLETE",
                       preview_unresolved=True)
@@ -733,7 +731,6 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         validate.assert_called_once()
         self.assertEqual(resumed, result)
 
-        # A later row is still checked against the same immutable allocation.
         altered = copy.deepcopy(self.plan)
         altered["rows"][1]["parts"][0]["source_start_us"] += 1
         with self.assertRaisesRegex(ValueError, "CONTINUITY_INPUT_CHANGED"):
@@ -910,8 +907,6 @@ class DefaultExperimentGroupTests(unittest.TestCase):
         with patch.object(groups, "observe_pair", side_effect=ValueError("EXPERIMENT_PAIR_NOT_CONFIRMED")) as observe:
             with self.assertRaisesRegex(ValueError, "EXPERIMENT_GROUP_PENDING"):
                 groups.repair(self.manifest, self.analysis, self.plan, self.root, None)
-        # PAIR_LIMIT 3 -> 6 (fix_rerun_20261109): all 3x2 hypotheses fit the budget; the
-        # first three reviews still cover every distinct pour source.
         self.assertEqual(observe.call_count, min(groups.PAIR_LIMIT, 6))
         self.assertEqual({call.args[2]["shot_id"] for call in observe.call_args_list[:3]}, {"shot1", "shot4", "shot5"})
 

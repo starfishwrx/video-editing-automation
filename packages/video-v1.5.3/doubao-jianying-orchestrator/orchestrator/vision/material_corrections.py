@@ -1,14 +1,3 @@
-"""素材纠错层：核对过的镜头特征覆盖临时分析缓存里的错误描述。
-
-临时分析（``shot_candidates.json``）是模型看抽帧写的，会认错动作、漏读包装字样；它被多轮复用，
-错的描述也会一直被复用。纠错文件按素材原片记录核对结果，选镜前叠到分析结果上：
-
-- 用原片签名（文件大小 + 首尾各 1 MiB 的 SHA-256）认素材，签名对不上的条目不用并记下来；
-- 只改条目里写明的字段，原值留在 ``correction.original`` 里，旧的分析文件不改；
-- AI 复核和人工抽检分开记（``review.ai_check`` / ``review.human_check``），没有人工抽检就是 ``null``。
-
-纠错文件由任务的 ``material_corrections_file``（一个或多个路径）指定。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +11,6 @@ _CHUNK = 1 << 20
 
 
 def signature(path: str | os.PathLike[str]) -> dict[str, Any]:
-    """素材身份：文件大小 + 首尾各 1 MiB 的 SHA-256（NAS 上整片算哈希太慢）。"""
     p = Path(path)
     size = p.stat().st_size
     digest = hashlib.sha256()
@@ -49,7 +37,6 @@ def load(path: Path) -> dict[str, Any]:
 
 def apply(manifest: dict[str, Any], analysis: dict[str, Any],
           report_dir: Path | None = None) -> dict[str, Any]:
-    """把纠错叠到分析结果的镜头上，返回新的分析结果（不改入参）。"""
     files = _paths(manifest)
     if not files or not isinstance(analysis.get("shots"), list):
         return analysis

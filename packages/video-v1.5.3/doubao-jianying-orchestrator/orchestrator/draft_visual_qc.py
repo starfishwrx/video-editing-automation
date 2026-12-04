@@ -1,7 +1,3 @@
-"""Compatibility import for :mod:`orchestrator.quality.draft_visual_qc`.
-
-New implementation belongs to the feature package.
-"""
 if __package__ in (None, ""):
     import sys
     from pathlib import Path

@@ -17,8 +17,6 @@ import wave
 from pathlib import Path
 from typing import Any
 
-# Load the bundled pure contract without importing an installed runtime or
-# changing sys.path: QC and receipt verification must use the same definition.
 _qc_contract_path = Path(__file__).resolve().parents[2] / "doubao-jianying-orchestrator" / "orchestrator" / "visual_qc_contract.py"
 _qc_contract_spec = importlib.util.spec_from_file_location("_production_visual_qc_contract", _qc_contract_path)
 visual_qc_contract = importlib.util.module_from_spec(_qc_contract_spec)
@@ -55,7 +53,6 @@ def read(path: Path) -> dict:
 
 
 def write_once(path: Path, value: dict) -> None:
-    """Immutable receipts: an identical retry is a no-op, drift is rejected."""
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with path.open('x', encoding='utf-8') as stream:
@@ -126,7 +123,6 @@ def runtime_identity(root: Path) -> dict:
         backend = contract().native_backend()
         backend_root = Path(backend.__file__).resolve().parent.parent
         entry = backend_root / 'skills/yichen-jianying-edit/scripts/headless_draft.py'
-        # Bind external backend code and plan/runtime provenance to this run.
         content.append({'path': '@headless/entrypoint', 'sha256': file_hash(entry)})
     return {'tool_version': manifest['version'], 'package_sha256': digest(content),
             'release_id': manifest.get('release_id') or 'video-v' + manifest['version'],
@@ -148,7 +144,6 @@ def output_draft_ids(outputs: list[Path]) -> list[str]:
 
 def freeze(task: dict, run_id: str, inputs: list[Path], runtime: dict,
            gold: dict | None = None, mode: str = 'enforce') -> dict:
-    """Freeze current Windows inputs; the retired gold argument is ignored."""
     if mode not in {'observe', 'enforce'}:
         raise ValueError('EVAL_MODE_INVALID')
     task_id = str(task.get('task_id') or task.get('record_id') or '').strip()
@@ -254,8 +249,6 @@ def evaluate(contract: dict, task: dict, runtime: dict, outputs: list[Path],
                 if qc_status == 'FAIL':
                     verdict = 'FAIL'
                 elif 'catalog_draft' in task:
-                    # Re-read the actual selected draft and its independent
-                    # catalog QC contract; wrapper status alone is not proof.
                     from tools.acceptance import catalog_draft as catalog_intake
                     reports = row.get('reports') or []
                     if (qc_status != 'PASS' or row.get('contract_status') != 'VALIDATED'

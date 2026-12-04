@@ -1,4 +1,3 @@
-"""Regression coverage for duration-fitted catalog selection and preview status."""
 import copy
 import json
 import sys
@@ -166,8 +165,6 @@ class CatalogReviewTest(unittest.TestCase):
         alias = segment(2, "D:/copy/b.mov", 1500000, 2300000)
         self.assertIn("AI_EDITOR_REPEATED_SOURCE_WINDOW:1:2",
                       contract.sequence_errors_all([first, alias]))
-        # Distinct, forward parts of one experiment remain usable even when
-        # they are addressed through different copies of the source file.
         next_phase = segment(2, "D:/copy/b.mov", 2000000, 2800000)
         self.assertEqual(contract.sequence_errors_all([first, next_phase]), [])
         unrelated = segment(2, "D:/copy/b.mov", 1500000, 2300000, "b" * 64)
@@ -488,8 +485,6 @@ class CatalogReviewTest(unittest.TestCase):
 
 
 class CatalogWholeFilmReviewTest(unittest.TestCase):
-    """Exercise the review contract with placed facts, not fabricated source filenames alone."""
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

@@ -1,4 +1,3 @@
-"""Validate the two material response shapes and identify the field to repair."""
 from functools import partial
 
 from .vision_client import ResponseShapeError

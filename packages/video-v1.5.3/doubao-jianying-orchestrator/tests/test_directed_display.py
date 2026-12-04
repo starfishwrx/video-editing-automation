@@ -1,4 +1,3 @@
-"""Exercise the opt-in single-sentence adapter without network or source decoding."""
 from copy import deepcopy
 from pathlib import Path
 import sys

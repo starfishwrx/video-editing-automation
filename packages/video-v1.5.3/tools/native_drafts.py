@@ -1,4 +1,3 @@
-"""Lazy access to the bundled draft contract from package-level tools."""
 import importlib.util
 import hashlib
 import json

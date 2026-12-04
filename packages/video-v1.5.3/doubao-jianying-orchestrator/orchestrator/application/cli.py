@@ -1,4 +1,3 @@
-"""命令行入口：环境自检 / 音色与 BGM 推荐 / 扫描 / 生成草稿。"""
 from __future__ import annotations
 
 import argparse
@@ -33,8 +32,6 @@ from ..runtime.task_log import TaskAlreadyRunningError, TaskLogger
 
 
 def _read(path: Path) -> dict:
-    # Accept UTF-8 with or without BOM, as Windows PowerShell 5's
-    # `Set-Content -Encoding UTF8` emits a BOM by default.
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
@@ -62,12 +59,8 @@ def _vision_configuration_gate(runtime: dict) -> dict | None:
 
 
 def _compact_build_result(result: dict) -> dict:
-    """Keep chat output minimal; full evidence remains in task logs."""
     status = result.get("status")
     if status == "AUDIO_SELECTION_REQUIRED":
-        # The chat host renders preview_file entries as playable attachments.
-        # Keep stdout deliberately minimal so no implementation details leak
-        # into the operator's selection conversation.
         return {
             "voice_auditions": result.get("voice_auditions", []),
             "bgm_auditions": result.get("bgm_auditions", []),
@@ -92,9 +85,6 @@ def _compact_build_result(result: dict) -> dict:
             media_count = sum(1 for child in (p / "media").iterdir() if child.is_file()) if (p / "media").is_dir() else 0
             if media_count:
                 artifacts.append(f"media/ ({media_count} files)")
-    # This exact surface is the operator-facing success contract. Durations,
-    # chosen settings, warnings and all diagnostic structure remain in
-    # result.json/events.jsonl and must not be rendered into the conversation.
     payload = {
         "草稿名称": result.get("draft_name", ""),
         "草稿路径": str(draft_path or ""),
@@ -110,10 +100,6 @@ def _compact_build_result(result: dict) -> dict:
             payload["运行信息"][key] = result[key]
     if result.get("delivery_mode") == "preview":
         payload["交付模式"] = "preview（预览稿，不得用于正式交付）"
-    # 唯一允许进成功合约的例外：**这份草稿不是正式交付**（定案第 9 条）。
-    # 预览稿和有未认证理由的稿子，打开来跟正式稿一模一样，运营无从分辨 ——
-    # 只看草稿文件是看不出来的，所以必须写在结果里。形状与已有合约一致：
-    # 正式且已认证时这几个键**完全不出现**，老运营侧读法不受影响。
     coverage = result.get("coverage")
     if isinstance(coverage, dict) and coverage:
         if result.get("delivery_mode") == "preview":
@@ -124,14 +110,12 @@ def _compact_build_result(result: dict) -> dict:
             payload["认证状态"] = cert or "UNCERTIFIED"
         if reasons:
             payload["未认证原因"] = reasons
-    # 画面备注没对上任何一句时不生效，运营要看得见；全部对上时这个键不出现。
     if result.get("shot_notes_unmatched"):
         payload["未绑定画面备注"] = result["shot_notes_unmatched"]
     return payload
 
 
 def _compact_control_result(result: dict) -> dict:
-    """Keep recovery/preflight stdout actionable; retain detail in receipts."""
     keys = (
         "status", "terminal_state", "failure_class", "failure_code", "retryable",
         "safe_to_continue", "next_action", "task_id", "run_id", "pipeline_version",
@@ -144,7 +128,6 @@ def _compact_control_result(result: dict) -> dict:
 
 
 def _production_environment_report(base_report: dict, manifest: dict | None = None, *, require_vision: bool = False) -> dict:
-    """Compose writer and audio-resource readiness at the application boundary."""
     from ..runtime.headless import production_environment_report
     from ..audio.bgm_request import normalize
     from ..audio.library_resources import catalog_report
@@ -197,12 +180,9 @@ def cmd_env(args) -> int:
 
 
 def cmd_setup_ffmpeg(args) -> int:
-    """公司禁装 ffmpeg 时，自动下载绿色静态构建到 bin/ 并复验（不安装、不写注册表）。"""
     from ..media.ffmpeg_bootstrap import bootstrap_ffmpeg
     with contextlib.redirect_stdout(sys.stderr):
         result = bootstrap_ffmpeg(force=bool(getattr(args, "force", False)))
-    # A successful bootstrap changes the paths discovered by the cached report.
-    # Invalidate even after a failed attempt so a manually supplied binary is visible.
     clear_environment_cache()
     code = 0 if result.get("status") in ("READY", "ALREADY_READY") else 1
     return _emit(result, code)
@@ -220,7 +200,6 @@ def cmd_recommend_voice(args) -> int:
 
 
 def cmd_audition(args) -> int:
-    """按脚本/剧情动态推荐 Top N（默认5）并用固定样词生成试听，先听再选。"""
     keys = [k.strip() for k in args.keys.split(",") if k.strip()] if args.keys else None
     out_dir = Path(args.out_dir).expanduser().resolve()
     samples = voice_tts.generate_audition(
@@ -232,7 +211,6 @@ def cmd_audition(args) -> int:
 
 
 def cmd_review_script(args) -> int:
-    """口播确认单：逐句字数/预估时长/能否塞进画面 + 衔接覆盖问题。"""
     input_path = Path(args.input).expanduser().resolve()
     manifest = _read(input_path)
     eng = OrchestrationEngine(manifest, input_path.parent, Path(args.report_dir).resolve())
@@ -262,14 +240,11 @@ def cmd_review_script(args) -> int:
         require_explicit=bool(manifest.get("visual_evidence_required", True)),
     )
     if segs:
-        # review-script performs the same source-frame/evidence-interval gate
-        # as build, before any media upload or TTS.  Final-window coverage is
-        # added by build after stability and audio-driven trimming.
         try:
             eng._raw_segments = segs
             eng.visual_evidence_gate(eng.build_clips())
             visual = getattr(eng, "_visual_evidence_report", visual)
-        except Exception as exc:  # review must remain machine-readable
+        except Exception as exc:
             visual = {**visual,
                       "ok": False,
                       "issues": list(visual.get("issues", [])) + [{
@@ -287,7 +262,6 @@ def cmd_review_script(args) -> int:
 
 
 def cmd_list_library(args) -> int:
-    """浏览随包交付的全量音色库，支持性别/关键词筛选。"""
     from ..audio import voice_library as vl
     voices = vl.load_library()
     gender = {"男": "male", "女": "female", "童": "child"}.get(args.gender or "", args.gender or None)
@@ -315,7 +289,7 @@ def cmd_scan(args) -> int:
     manifest = _read(input_path)
     eng = OrchestrationEngine(manifest, input_path.parent,
                               Path(args.report_dir).resolve())
-    with contextlib.redirect_stdout(sys.stderr):  # 引擎/底层 print 导到 stderr，stdout 只留 JSON
+    with contextlib.redirect_stdout(sys.stderr):
         err = eng.self_check()
         if err:
             return _emit(err, 1)
@@ -360,7 +334,6 @@ def _analyze_material_sources(inputs, base, report_dir, *, vision, refresh=False
 
 
 def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> dict:
-    """Create or consume task-local shot candidates; never writes a library."""
     report_dir.mkdir(parents=True, exist_ok=True)
     from ..vision import window_catalog
     analysis_file = manifest.get("material_catalog_file") or manifest.get("shot_analysis_file")
@@ -381,8 +354,6 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
     if (manifest.get("recovery_stage") == "semantic_match" and ai_editor_contract.selection_mode(manifest) == "ai_editor"):
         return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED",
                 "message": "旧素材概要缺少逐窗事实；请单独运行 analyze-shots，再使用 material_catalog.json 恢复选镜。"}]}
-    # Keep the exact previous observations only if their digest is the one
-    # recorded by the task's old editor plan, before media metadata is refreshed.
     prior = analysis
     if prior is None and (report_dir / "shot_candidates.json").is_file():
         try:
@@ -407,8 +378,6 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
             analysis, input_path.parent, ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"ok": False, "pending_items": [{"type": "MATERIAL_DURATION_RECHECK_FAILED", "message": str(exc)}]}
-    # Existing candidates still go through enrich for source/text validation;
-    # duration migration itself never upgrades their visual evidence.
     if not bool(manifest.get("vision_analysis", True)):
         return analysis
     from ..vision import vision_analyzer
@@ -422,11 +391,6 @@ _PROBE_CACHE: dict = {}
 
 
 def _audio_probe():
-    """返回 ffprobe 时长探测函数；没有 ffprobe 时返回 None（调用方显式降级）。
-
-    与引擎、字幕和最终草稿共享真实音频探测，保留微秒句长。
-    视频素材的末帧保护不能用于音频，避免每句少算一帧。
-    """
     if "probe" in _PROBE_CACHE:
         return _PROBE_CACHE["probe"]
     from ..runtime.platform_env import find_ffmpeg
@@ -444,7 +408,6 @@ def _audio_probe():
 
 
 def _apply_operator_voice_input(manifest: dict) -> dict:
-    """Choose one voice input: an explicit manifest value wins over the env override."""
     out = dict(manifest)
     voice = out.get("voice")
     if voice is None or (isinstance(voice, str) and not voice.strip()):
@@ -455,12 +418,6 @@ def _apply_operator_voice_input(manifest: dict) -> dict:
 
 
 def _lock_voice_once(manifest: dict) -> tuple[object | None, dict | None]:
-    """全流程唯一的音色决议（用户 2026-09-16 定案第 1 条）。
-
-    manifest 已有 ``voice`` → 直接解析使用；为空 → 只调**一次**现有推荐器并把
-    结果回写锁定到 manifest。解析失败**不静默换音色**，返回
-    ``VOICE_SELECTION_REQUIRED`` 候选清单交运营选择。
-    """
     manifest = _apply_operator_voice_input(manifest)
     sentences = timing_contract.split_sentences(manifest)
     script = " ".join(timing_contract.sentence_text(s) for s in sentences).strip()
@@ -485,7 +442,6 @@ from ..audio.narration_preparation import NarrationError
 
 
 def _short_sentence_merges(manifest: dict) -> dict:
-    """Only replan unbound semantic text before selection; preserve source text."""
     from ..selection import sentence_planner, shot_notes
     segments = manifest.get("segments")
     if (manifest.get("sentence_plan_version") != "semantic-v1" or not isinstance(segments, list)
@@ -522,15 +478,6 @@ def _short_sentence_merges(manifest: dict) -> dict:
 
 
 def _pre_synthesize_narration(manifest: dict, report_dir: Path, preset, *, _replans: int = 0) -> dict:
-    """选镜**之前**拿到逐句真实配音时长（定案第 3 条）。
-
-    切句口径与规划层共用 `timing_contract.split_sentences`（否则真值表的键对不
-    上段落）；合成结果落 `narration_timing.json`。纸品引擎直接绑定已冻结的最终文件，
-    不再调用合成／后处理；其他品类沿用增量缓存，**不额外花钱**。
-
-    单句合成失败不阻断：该句显式降级为 ``timing_certainty="estimated"``，
-    并随段落一路带进成片报告，绝不在正常路径上冒充真值。
-    """
     sentences = timing_contract.split_sentences(manifest)
     rows: list[dict] = []
     tts_items: list[dict] = []
@@ -545,7 +492,6 @@ def _pre_synthesize_narration(manifest: dict, report_dir: Path, preset, *, _repl
             "audio_duration_us": declared_us,
             "timing_certainty": str(seg.get("timing_certainty") or ""),
         })
-        # 已带音频文件/已声明时长的段落不再合成：段内参数先于本次合成。
         if text and not declared_audio and declared_us <= 0:
             tts_items.append({"key": key, "text": text})
 
@@ -593,8 +539,6 @@ def _pre_synthesize_narration(manifest: dict, report_dir: Path, preset, *, _repl
         for row in rows:
             path = str(Path(row["tts_path"]).resolve()) if row.get("tts_path") else ""
             if path in retained and (manifest.get("narration_loudness") or {}).get("enabled") is not False:
-                # Frozen TTS may receive the existing fixed-length gain treatment,
-                # but must never be shortened after a prior selection.
                 try:
                     record = narration_preparation.frozen(path, loudness=manifest.get("narration_loudness"))
                     record = record or narration_preparation.prepare(path, report_dir / "fixed-narration",
@@ -622,7 +566,6 @@ def _pre_synthesize_narration(manifest: dict, report_dir: Path, preset, *, _repl
 
 def _validate_preserved_match(manifest: dict, analysis: dict, prior: dict,
                               refill_indices: list[int], narration_timing: dict | None) -> str:
-    """Reject stale or unbound selections before reusing an existing cut."""
     import math
     from .. import ai_editor_contract
     rows = prior.get("segments") or []
@@ -802,8 +745,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                 narration_timing=narration_timing)
     elif mode == "rule_then_ai":
         from .. import ai_editor_contract
-        # Keep prior AI-refill sentences across rebuilds. A fresh rule pass would
-        # otherwise overwrite them with degraded_fallback and trip FORMAL_EVIDENCE.
         prior_ai: dict[int, dict] = {}
         prior_match: dict = {}
         prior_path = report_dir / "shot_match_report.json"
@@ -821,10 +762,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                     key = i
                 if ai_editor_contract.is_ai_segment(seg) or str(seg.get("selection_mode") or "") == "ai_editor":
                     prior_ai[key] = seg
-        # 1) 规则/描述表初排（走 legacy matcher，不做整库 inventory）
-        # Freeze the same clause boundaries used for pre-TTS before switching
-        # the matcher to legacy mode. Otherwise its legacy splitter merges
-        # clauses, misaligns audio durations and loses sentence-level cuts.
         rule_manifest = {**manifest, "selection_mode": "legacy",
                          "segments": timing_contract.split_sentences(manifest)}
         matched = shot_analyzer.match_manifest(
@@ -835,9 +772,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
             scene_report = scene_rules.apply(manifest, matched, analysis, report_dir)
             matched["scene_rules"] = {k: scene_report.get(k) for k in
                                       ("category", "rulepacks", "versions", "applied", "partial", "unmet")}
-        # A completed prior cut is the baseline for an explicit sentence repair.
-        # Re-running the rule matcher can otherwise move unrelated windows and
-        # reserve the one candidate needed by the requested sentence.
         if refill_indices and prior_match.get("ok") is True:
             try:
                 reason = _validate_preserved_match(manifest, analysis, prior_match, refill_indices, narration_timing)
@@ -849,8 +783,7 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
             matched = dict(prior_match)
             matched["manifest"] = {**(prior_match.get("manifest") or {}), **manifest,
                                    "segments": prior_match["segments"]}
-            prior_ai = {}  # All prior rows are already preserved, including rule rows.
-        # Restore prior AI segments that are not being re-refilled this pass.
+            prior_ai = {}
         if prior_ai:
             keep = set(prior_ai) - set(refill_indices)
             segs = list(matched.get("segments") or [])
@@ -887,7 +820,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
             matched["visual_missing_count"] = len(matched.get("visual_missing_matches") or [])
             if not matched.get("pending_items") and not matched.get("material_gaps") and not matched.get("degraded_matches"):
                 matched["ok"] = True
-        # 2) QC 指定句再 AI 看图补选；规则初排若已整体失败，才对缺口句补选以图出稿。
         gap_indices = []
         for key in ("material_gaps", "degraded_matches", "visual_missing_matches",
                     "pending_items"):
@@ -898,9 +830,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                     gap_indices.append(int(row.get("index")))
                 except (TypeError, ValueError):
                     continue
-        # A legacy recommendation can be structurally successful while its
-        # per-segment claim gate is blocked. Those rows also require pixel
-        # review; never let a top-level ok hide an uncovered selling point.
         rule_segments = matched.get("segments") or (matched.get("manifest") or {}).get("segments") or []
         for position, segment in enumerate(rule_segments, 1):
             if not isinstance(segment, dict):
@@ -913,8 +842,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                     gap_indices.append(position)
         need_ai = list(refill_indices)
         if not need_ai and gap_indices:
-            # Preview can be structurally "ok" while still containing degraded
-            # or missing evidence. Give the configured small set a pixel review.
             need_ai = [i for i in gap_indices if i >= 1]
         need_ai = sorted(set(need_ai))
         if not refill_indices:
@@ -950,15 +877,12 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
         matched["selection_mode"] = "rule_then_ai"
         if isinstance(matched.get("manifest"), dict):
             matched["manifest"]["selection_mode"] = "rule_then_ai"
-        # 把规则结果写回当前 mode，供引擎消费
         manifest = {**manifest, **(matched.get("manifest") or {}), "selection_mode": "rule_then_ai"}
         if matched.get("segments"):
             manifest["segments"] = matched["segments"]
     elif not analysis.get("semantic_matches") and vision_meta.get("errors") == []:
         analysis = vision_analyzer.match_sentences(manifest, analysis, report_dir)
         if analysis.get("semantic_match_error"):
-            # Rule-only matching cannot judge whether a shot shows what the
-            # sentence says; it fills with packaging/product-display shots.
             return manifest, {"status": "SHOT_MATCH_BLOCKED",
                               "message": "VISION_CALL_FAILED: AI 逐句选镜调用失败，已停止，"
                                          "不用规则选镜兜底出稿。",
@@ -986,8 +910,6 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
         matched["input_manifest"] = matching_input
     (report_dir / "shot_match_report.json").write_text(
         json.dumps(matched, ensure_ascii=False, indent=2), encoding="utf-8")
-    # DEMO_ACTIONS V0.2 §7（用户定案）：素材缺口单独落盘，交付前必须可见 ——
-    # 不允许只躺在 shot_match_report.json 里等人翻。
     if matched.get("contract_issues"):
         (report_dir / "contract_issues.json").write_text(
             json.dumps({"count": matched.get("contract_issue_count", 0),
@@ -1025,14 +947,9 @@ def cmd_build(args) -> int:
         manifest["trigger_phrase"] = trigger_phrase
     report_dir = Path(args.report_dir).expanduser().resolve()
     report_dir.mkdir(parents=True, exist_ok=True)
-    # 交付模式（定案第 9 条）必须**在选镜之前**就写进 manifest：`_temporary_match`
-    # 里的 `match_manifest` 会读它决定「窗口无解时是报缺口还是先出占位画面」。
-    # 引擎构造之后才注入就晚了 —— 那时整句已经被判成 SHOT_TIMING_INFEASIBLE，
-    # 草稿层根本没有机会出图。这里是唯一入口，引擎侧只做归一化与读取。
     mode = str(getattr(args, "delivery_mode", None) or manifest.get("delivery_mode") or "preview").strip().lower()
     manifest = _apply_operator_voice_input(manifest)
     manifest["delivery_mode"] = mode
-    # 品类规则（转场、配音倍速、句间气口）同样要在 TTS 与选镜之前定下来。
     try:
         manifest = rulepack.apply_manifest_defaults(manifest)
     except (ValueError, TypeError) as exc:
@@ -1086,9 +1003,6 @@ def cmd_build(args) -> int:
     for warning in logger.runtime.get("configuration_warnings") or []:
         print("WARNING: " + warning, file=sys.stderr)
 
-    # Do the cheap, deterministic checks before TTS or vision work.  A missing
-    # source or unusable runtime must stop this run and never become a generic
-    # retryable model failure.
     configuration_blocker = _vision_configuration_gate(logger.runtime)
     if configuration_blocker:
         return _emit(_compact_build_result(finalize(configuration_blocker)), 1)
@@ -1159,9 +1073,6 @@ def cmd_build(args) -> int:
             "failure_class": "environment", "reason": "BGM_SOURCE_AUDIO_INVALID",
             "message": "指定背景音乐不可读取，未开始视觉分析或配音。"})), 1)
 
-    # Freeze one verified text plan before narration, matching and note binding.
-    # Previously bound notes stay frozen; new natural-sentence notes map from
-    # original character spans onto the verified semantic plan.
     from .. import ai_editor_contract
     from ..selection import sentence_planner
     if (not manifest.get("segments") and shot_notes.permits_semantic_planning(manifest)
@@ -1187,17 +1098,12 @@ def cmd_build(args) -> int:
             "failure_class": "semantic", "retryable": False, "reason": str(exc),
             "message": "画面备注无法安全绑定到原文，未开始配音或选镜。"})), 1)
 
-    # 音色先锁一次并回写 manifest：全流程只在这里决议音色，引擎后续只读锁。
-    # 必须在 TTS 之前，否则「按哪个音色合成」和「按哪个音色选镜」可能不是同一个。
     locked_voice, voice_blocker = _lock_voice_once(manifest)
     if voice_blocker:
         voice_blocker["report_dir"] = str(report_dir)
         return _emit(_compact_build_result(finalize(voice_blocker)), 1)
     try:
         if manifest.get("temporary_material_analysis") or manifest.get("auto_match_shots"):
-            # 选镜之前先跑一遍 TTS 拿逐句真实时长：规划层据此求解窗口，
-            # 装不下的镜头在**规划阶段**就被判 SHOT_TIMING_INFEASIBLE，
-            # 而不是拖到 write_draft 才 AUDIO_VIDEO_MISMATCH。
             narration_timing = _pre_synthesize_narration(manifest, report_dir, locked_voice)
             supplied = {i for i, row in enumerate(manifest.get("segments") or [], 1)
                         if isinstance(row, dict) and row.get("audio")}
@@ -1213,7 +1119,6 @@ def cmd_build(args) -> int:
                     "message": "指定配音在测时期间发生变化，未开始选镜。"})), 1)
             manifest["narration_timing_file"] = str(report_dir / "narration_timing.json")
             if manifest.get("sentence_plan_version") == "semantic-v1":
-                # A frozen input skips the planner, including its directory setup.
                 (report_dir / "sentence_planning").mkdir(parents=True, exist_ok=True)
                 (report_dir / "sentence_planning" / "planned_manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1271,8 +1176,6 @@ def cmd_build(args) -> int:
     eng = OrchestrationEngine(manifest, input_path.parent, report_dir,
                               strict_script=args.strict_script, logger=logger)
     try:
-        # Engine and dependency chatter belongs to the task log, not the chat.
-        # The only terminal payload is _compact_build_result below.
         runtime_log = logger.task_dir / "engine_output.log"
         with runtime_log.open("a", encoding="utf-8") as runtime_out, \
                 contextlib.redirect_stdout(runtime_out), \
@@ -1487,8 +1390,6 @@ def cmd_recover(args) -> int:
 
     def finalize(result: dict) -> dict:
         if stage == "semantic_match" and result.get("status") != "SHOT_MATCH_READY":
-            # An early failure may occur before the matcher writes its report.
-            # It must invalidate a prior successful attempt in this directory.
             backup = _invalidate_match_report(report_dir, recovery_input, result)
             if backup:
                 result["previous_match_report"] = backup
@@ -1555,9 +1456,6 @@ def cmd_recover(args) -> int:
                 "message": "草稿诊断已完成；剪映桌面端可见性和完整播放仍需人工确认。",
             })
         else:
-            # Preserve a failed diagnostic as a UI blocker.  It is not merely
-            # an uncertified preview: the draft/report must stay at this stage
-            # until the concrete import/package issue is fixed.
             diagnosis.update({
                 "diagnosis_status": diagnosis_status,
                 "status": (diagnosis_status if diagnosis_status in {
@@ -1661,10 +1559,6 @@ def cmd_recover(args) -> int:
         result = finalize({"status": "RECOVERY_STAGE_INVALID", "message": f"不支持的恢复阶段：{stage}"})
         return _emit(_compact_control_result(result), 1)
 
-    # draft_write 只消费已存在的匹配结果；没有缓存就明确阻断，避免恢复命令
-    # 偷偷重新扫描视觉素材，造成“恢复”实际变成整稿重建。
-    # Both matching entrypoints persist the successful result here; the
-    # separate matched_manifest.json is a bare build input, not match evidence.
     cached_path = report_dir / "shot_match_report.json"
     if not cached_path.is_file():
         result = finalize({
@@ -1678,8 +1572,6 @@ def cmd_recover(args) -> int:
         cached_result = _read(cached_path)
     except (OSError, ValueError, TypeError):
         cached_result = {}
-    # Never infer successful matching from bare input segments, nor fall back
-    # to an older result when the current match report is invalid or blocked.
     cached = cached_result.get("manifest") if isinstance(cached_result, dict) else None
     if (not isinstance(cached_result, dict) or cached_result.get("ok") is not True
             or not isinstance(cached, dict)
@@ -1699,9 +1591,6 @@ def cmd_recover(args) -> int:
             "matched_manifest": str(cached_path),
         })
         return _emit(_compact_control_result(result), 1)
-    # New context receipts depend on the physical selections in the same
-    # match. Do not replay a different nested manifest than the match report.
-    # Older reports without context retain their historical recovery behavior.
     from .. import ai_editor_contract
     if ("segments" in cached_result and "segments" in cached
             and (ai_editor_contract.has_context_evidence(cached_result["segments"])
@@ -1789,7 +1678,6 @@ def cmd_recover(args) -> int:
 
 
 def cmd_migrate_encrypted(args) -> int:
-    """Hand encrypted drafts to JianYing's official copy/migration flow."""
     from ..delivery.migration import migrate_encrypted
     result = migrate_encrypted(Path(args.source_draft), args.new_name,
                                wait_seconds=args.wait_seconds)
@@ -1839,7 +1727,6 @@ def _task_stage_times(task_dir: Path) -> dict:
 
 
 def _jianying_ui_probe() -> dict:
-    """Read only the Windows process responsiveness flag; never drive the UI."""
     if not sys.platform.startswith("win"):
         return {"checked": False, "reason": "not_windows"}
     script = ("$p=Get-Process JianyingPro,CapCut,VideoFusion -ErrorAction SilentlyContinue;"
@@ -1851,13 +1738,11 @@ def _jianying_ui_probe() -> dict:
         rows = data if isinstance(data, list) else [data]
         return {"checked": bool(rows), "processes": rows,
                 "all_responding": bool(rows) and all(r.get("Responding") is not False for r in rows)}
-    except Exception as exc:  # diagnostics only
+    except Exception as exc:
         return {"checked": False, "reason": type(exc).__name__}
 
 
 class _CapacityCalibrationEngine(OrchestrationEngine):
-    """Run the calibration's explicitly silent synthetic timeline."""
-
     def audio_selection_gate(self, clips):
         if (not self.capacity_guard and self.m.get("allow_silent") is True
                 and not self.m.get("voice")
@@ -1867,7 +1752,6 @@ class _CapacityCalibrationEngine(OrchestrationEngine):
 
 
 def cmd_calibrate_capacity(args) -> int:
-    """Run isolated incremental source-count calibration and persist the safe limit."""
     input_path = Path(args.input).expanduser().resolve()
     base_manifest = _read(input_path)
     originals = _manifest_sources(base_manifest, input_path.parent)
@@ -1883,9 +1767,6 @@ def cmd_calibrate_capacity(args) -> int:
     reports = report_root / "capacity_calibration" / test_id
     assets.mkdir(parents=True, exist_ok=False)
     reports.mkdir(parents=True, exist_ok=False)
-    # The normal draft writer requires a real audio track even for muted clips.
-    # A deterministic local test tone keeps calibration self-contained and does
-    # not select a voice or music track for any production task.
     import math
     import struct
     import wave
@@ -1974,8 +1855,6 @@ def cmd_calibrate_capacity(args) -> int:
 
     profile = None
     if last_passing:
-        # Use the actual drafts drive as fingerprint anchor, not the temporary
-        # asset directory, so normal builds use the calibrated profile.
         storage = Path(environment_report().get("drafts_root") or test_root)
         profile = capacity.create_profile(last_passing_count=last_passing, storage_path=storage,
                                           samples=trials)
@@ -2111,7 +1990,6 @@ def main(argv=None) -> int:
     cc.add_argument("--profile-path", default="", help="可选的 host_capacity.json 保存位置")
     cc.set_defaults(func=cmd_calibrate_capacity)
 
-    # 兼容旧用法：无子命令时按 build 处理，--analysis 暂接受并忽略（segments 直接内嵌）
     if argv is None:
         argv = sys.argv[1:]
     if argv in (["-h"], ["--help"]):
@@ -2133,7 +2011,6 @@ def main(argv=None) -> int:
         args = parser.parse_args(argv)
         return _run_command(args.func, args)
 
-    # 旧式：--input x [--scan-only]
     legacy = argparse.ArgumentParser(add_help=False)
     legacy.add_argument("--input")
     legacy.add_argument("--report-dir", default=".jy_run")

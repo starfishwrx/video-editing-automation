@@ -1,4 +1,3 @@
-"""Bounded re-selection of one fixed display clause using actual-window evidence."""
 from pathlib import Path
 
 from .. import ai_editor_contract as identity
@@ -30,7 +29,6 @@ def _fixed_request(manifest,timeline,sentence_id,request):
 
 
 def refine_from_index(manifest,timeline,sentence_id,request,analysis,index,prior_origins,directory,**options):
-    """Find the candidates without a hand-authored shortlist; preserve fixed audio."""
     from ..vision.purpose_inventory import recall
     sentence,request=_fixed_request(manifest,timeline,sentence_id,request)
     allowed={str(Path(p).resolve()) for p in manifest['material_sources']}

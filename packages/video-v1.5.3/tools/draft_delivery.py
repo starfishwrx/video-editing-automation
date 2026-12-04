@@ -27,11 +27,6 @@ def same_path(left, right):
 
 
 def verify_shared(root: Path, reference_root: Path) -> dict:
-    """Check literal references, including active timelines, without basename fallback.
-
-    A distribution/recipient copy intentionally still references the main NAS
-    directory. Compare its collected bytes with those literal shared files too.
-    """
     from tools import native_drafts
     if native_drafts.is_native(root):
         from tools.native_delivery import verify_shared as verify_native
@@ -79,7 +74,6 @@ def _verify_literal(literal: Path, sha: str) -> None:
 
 
 def verify_shared_tree(root: Path, reference_root: Path) -> tuple[dict, dict]:
-    """Hash the current tree and compare each referenced copy with its live literal file."""
     from tools import native_drafts
     root = Path(root)
     if native_drafts.is_native(root):
@@ -96,7 +90,6 @@ def verify_shared_tree(root: Path, reference_root: Path) -> tuple[dict, dict]:
             _verify_literal(literal, sha)
 
     identity = tree_identity(root, validate_file=validate_file)
-    # Tree bookkeeping may exclude an otherwise valid literal reference.
     for collected, literals in by_file.items():
         sha = transport.digest(collected)
         for literal in literals:
@@ -113,11 +106,6 @@ def ship_module():
 
 
 def collect_delivery_stage(source: Path, staging: Path, package: Path) -> dict:
-    """Use the same validated collection path for normal delivery and repair.
-
-    Hash-prefixed names keep distinct files with the same basename separate.
-    Only newly created staging is modified; the reviewed source stays intact.
-    """
     source, staging, package = (Path(path).resolve() for path in (source, staging, package))
     for destination in (staging, package):
         if destination.is_relative_to(source) or source.is_relative_to(destination):
@@ -134,11 +122,6 @@ def collect_delivery_stage(source: Path, staging: Path, package: Path) -> dict:
 
 def publish_tree(source: Path, target: Path, expected: dict, *, copier=None,
                  reference_root: Path | None = None) -> bool:
-    """Publish a complete verified tree via a same-directory rename.
-
-    A failed copy remains under a unique staging name for diagnosis. An
-    existing final directory is never merged or overwritten.
-    """
     source, target = Path(source).resolve(), Path(target).resolve()
     if target.is_relative_to(source) or source.is_relative_to(target):
         raise RuntimeError('SOURCE_DESTINATION_OVERLAP')
@@ -181,7 +164,6 @@ def _existing_reference_root(root: Path) -> Path:
 
 
 def verify_existing_shared(root: Path) -> dict:
-    """Recheck the literal dependency of a previously published draft."""
     return verify_shared(root, _existing_reference_root(root))
 
 
@@ -190,7 +172,6 @@ def verify_existing_shared_tree(root: Path) -> tuple[dict, dict]:
 
 
 def archive_shared_copy(source: Path, target: Path) -> dict:
-    """Create a self-contained version; no paths depend on the old NAS folder."""
     from tools import native_drafts
     if native_drafts.is_native(source):
         from tools.native_delivery import archive_shared_copy as archive_native
@@ -198,7 +179,6 @@ def archive_shared_copy(source: Path, target: Path) -> dict:
     source, target = Path(source).resolve(), Path(target).resolve()
     if target.exists():
         raise RuntimeError('DESTINATION_EXISTS')
-    # Validate before creating a public version directory.
     transport.inspect(source)
     before = tree_identity(source)
     work = target.parent / ('.nas-package-archive-' + uuid.uuid4().hex)
@@ -213,11 +193,6 @@ def archive_shared_copy(source: Path, target: Path) -> dict:
 
 
 def publish_shared(source: Path, share: Path, name: str, work: Path) -> dict:
-    """Publish NEW shared-path drafts; never alter source or overwrite a target.
-
-    ``work`` must be a new evidence directory outside source and destinations.
-    An authenticated NAS connection must already exist. No credentials are read.
-    """
     source, share, work = Path(source).resolve(), Path(share).resolve(), Path(work).resolve()
     if not str(share).startswith("\\\\"):
         raise RuntimeError("NAS_UNC_SHARE_REQUIRED")
@@ -231,7 +206,6 @@ def publish_shared(source: Path, share: Path, name: str, work: Path) -> dict:
             raise RuntimeError("SOURCE_DESTINATION_OVERLAP")
     if any(work.is_relative_to(target) or target.is_relative_to(work) for target in (final, distribution)):
         raise RuntimeError("WORK_DESTINATION_OVERLAP")
-    # Inspect before creating anything: encrypted current timelines must fail.
     transport.inspect(source)
     before = tree_identity(source)
     work.mkdir(parents=True, exist_ok=False)
@@ -261,7 +235,7 @@ def publish_shared(source: Path, share: Path, name: str, work: Path) -> dict:
     with zipfile.ZipFile(archive) as zipped:
         if zipped.testzip() is not None:
             raise RuntimeError("ZIP_CRC_FAILED")
-        zipped.extractall(work / "receiver")  # archive was made locally above
+        zipped.extractall(work / "receiver")
     verify_shared(work / "receiver" / name, final)
     if tree_identity(source)["sha256"] != before["sha256"]:
         raise RuntimeError("SOURCE_CHANGED_DURING_DELIVERY")
@@ -288,11 +262,6 @@ def compare_generated(original: dict, restored: dict):
 
 def restore_generated(source: Path, task_file: Path, result_file: Path,
                       destination: Path, *, confirmed: bool = False) -> dict:
-    """Restore the acknowledged original generated snapshot, NOT encrypted edits.
-
-    The caller confirms no later edits need preserving and that draft_info is
-    the original generated snapshot. A matching successful run is also required.
-    """
     if not confirmed:
         raise RuntimeError("GENERATED_VERSION_RESTORE_REQUIRES_EXPLICIT_CONFIRMATION")
     source, destination = Path(source).resolve(), Path(destination).resolve()
@@ -317,8 +286,6 @@ def restore_generated(source: Path, task_file: Path, result_file: Path,
                         drafts_root=str(destination.parent), overwrite=False)
     project.script.fps = template.fps
     project.script.maintrack_adsorb = template.maintrack_adsorb
-    # Full template containers preserve historical subtitle extras. Importing
-    # tracks separately can prune materials and reject old orphan references.
     project.script.imported_tracks = copy.deepcopy(template.imported_tracks)
     project.script.imported_materials = copy.deepcopy(template.imported_materials)
     project.script.duration = template.duration

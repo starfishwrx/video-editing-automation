@@ -1,4 +1,3 @@
-"""Page retrieval keeps only real candidates and does not certify their claims."""
 import json
 import sys
 import tempfile
@@ -11,8 +10,6 @@ from orchestrator.selection import ai_editor, catalog_editor
 
 
 def rows():
-    # Two real candidates per page and three pages, large enough to exercise
-    # the same paginated path as the observed production failures.
     return [{"shot": f"s{i}", "window_s": [0, 2], "unknown": [],
              "overview": "x" * 10000, "prior_uses": [],
              "facts": [{"id": f"s{i}/1", "action": "real observation"}]}
@@ -59,7 +56,6 @@ class CatalogRetrievalPageTest(unittest.TestCase):
         self.assertIsNone(receipt["fallback"])
 
     def test_second_invalid_answer_forwards_only_real_page_candidates(self):
-        # Actual 160 history returned a mixture of page and foreign IDs.
         recorded_bad_response = {"ids": ["s0001_w001/3", "s0020_w001/2", "s9999_w001/1"]}
 
         def model(prompt, path):

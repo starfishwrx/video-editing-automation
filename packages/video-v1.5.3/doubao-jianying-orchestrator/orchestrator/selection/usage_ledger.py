@@ -1,11 +1,3 @@
-"""跨草稿镜头使用台账（v1.5.2）。
-
-同一素材池的每条成稿落一次「用了哪些镜头」。选镜时：同一任务的其它版本用过的镜头
-重罚（排在没用过的同级候选之后）；其它任务用过的，展示句（开场、品牌、促销）同样往后排，
-用过的任务越多越靠后，效果演示句只轻罚（同一个演示可以复用）。
-选完镜就先占位，并行跑的任务立刻能看到；成稿后改成正式记录，失败则撤掉占位。
-台账只影响同级候选之间的先后，不会让一句话因此变成黑屏。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -20,7 +12,6 @@ from ..runtime.file_safety import locked_json_update
 LEDGER_DIR_ENV = "JY_USAGE_LEDGER_DIR"
 OTHER_TASK_PENALTY = 8
 MAX_USES_PER_SHOT = 50
-# 占位比最长构建时间再留些余量；过期的占位是崩掉没撤的任务留下的。
 RESERVATION_TTL_S = 4 * 3600
 SAME_TASK = "same_task"
 OTHER_TASK = "other_task"
@@ -31,7 +22,6 @@ def _norm_path(value: Any) -> str:
 
 
 def pool_hash(manifest: dict[str, Any]) -> str:
-    # 手机素材常同名（IMG_0001.MOV），只看文件名会让不同 SKU 的素材池串账。
     sources = manifest.get("material_sources") or []
     paths = sorted({_norm_path(s) for s in sources if str(s).strip()})
     if not paths:
@@ -52,7 +42,6 @@ def ledger_path(manifest: dict[str, Any], report_dir: Optional[Path] = None) -> 
     elif os.environ.get("JY_WORK_ROOT", "").strip():
         root = Path(os.environ["JY_WORK_ROOT"]) / ".cache"
     elif report_dir is not None:
-        # 固定落在 work/.cache：重试多套一层目录也是同一本账。
         resolved = Path(report_dir).resolve()
         work = next((p for p in resolved.parents if p.name.casefold() == "work"), None)
         root = (work or resolved.parent.parent) / ".cache"
@@ -113,7 +102,6 @@ def _other_uses(manifest: dict[str, Any]):
 
 
 def load_usage(manifest: dict[str, Any]) -> dict[str, str]:
-    """``{shot_key: "same_task" | "other_task"}``；本草稿自己的旧记录不算。"""
     out: dict[str, str] = {}
     for key, _use, same in _other_uses(manifest):
         if same:
@@ -124,12 +112,10 @@ def load_usage(manifest: dict[str, Any]) -> dict[str, str]:
 
 
 def other_task_counts(manifest: dict[str, Any]) -> dict[str, int]:
-    """``{shot_key: 用过它的其它任务数}``。"""
     return other_task_usage(manifest)[0]
 
 
 def other_task_usage(manifest: dict[str, Any]) -> tuple[dict[str, int], dict[str, int]]:
-    """Distinct other tasks that used each scene or physical source."""
     scenes, sources = {}, {}
     for key, use, same in _other_uses(manifest):
         if not same:
@@ -141,7 +127,6 @@ def other_task_usage(manifest: dict[str, Any]) -> tuple[dict[str, int], dict[str
 
 
 def segment_uses(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One placed window per physical cut, so another task can avoid that segment."""
     found: list[dict[str, Any]] = []
     for seg in segments or []:
         if not isinstance(seg, dict) or seg.get("visual_missing"):
@@ -169,13 +154,10 @@ def segment_uses(segments: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def other_task_windows(manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    """Physical windows used by other tasks with known bounds."""
     found: list[dict[str, Any]] = []
     for key, use, same in _other_uses(manifest):
         if same or not isinstance(use, dict):
             continue
-        # Legacy key-only uses still contribute to scene ranking. They cannot
-        # establish overlap between two cuts. Older single-window uses can.
         for window in use.get("windows", [use]):
             start, end = window.get("start_us"), window.get("end_us")
             if isinstance(window.get("video"), str) and type(start) is int and type(end) is int and end > start:
@@ -185,7 +167,6 @@ def other_task_windows(manifest: dict[str, Any]) -> list[dict[str, Any]]:
 
 def overlaps_recorded_window(video: Any, start_us: int, end_us: int,
                              others: Iterable[dict[str, Any]], *, frame_us: int) -> bool:
-    """True when this cut replays more than one frame of another task's segment."""
     if type(start_us) is not int or type(end_us) is not int or end_us <= start_us:
         return False
     path = _norm_path(video)
@@ -228,7 +209,6 @@ def _category_path(manifest):
 
 
 def recent_presentations(manifest):
-    """Recent observed presentations from other tasks, including other SKUs."""
     path = _category_path(manifest)
     task, _ = _identity(manifest)
     if not path or not task:
@@ -276,7 +256,6 @@ def _record_presentations(manifest, segments, task, draft):
 
 def record(manifest: dict[str, Any], segments: Iterable[dict[str, Any]], *,
            reserved: bool = False, placed_cuts: Iterable[dict] | None = None) -> dict[str, Any]:
-    """落本草稿用到的镜头；``reserved`` 是选镜后、成稿前的占位。"""
     raw = str(manifest.get("usage_ledger_path") or "").strip()
     task, draft = _identity(manifest)
     if not raw or not draft:
@@ -315,7 +294,6 @@ def record(manifest: dict[str, Any], segments: Iterable[dict[str, Any]], *,
 
 
 def release(manifest: dict[str, Any]) -> None:
-    """撤掉本草稿没成稿的占位；已正式记录的不动。"""
     raw = str(manifest.get("usage_ledger_path") or "").strip()
     _task, draft = _identity(manifest)
     if not raw or not draft:
@@ -340,7 +318,6 @@ def _drop_draft(data: Any, draft: str, *, reserved_only: bool = False) -> dict[s
 
 
 def overlap_for(data: dict[str, Any], draft: str) -> list[dict[str, Any]]:
-    """本草稿与台账里其它草稿的镜头重合率（重合数 ÷ 两者中较少的镜头数）。"""
     drafts = (data or {}).get("drafts") or {}
     mine = drafts.get(draft) or {}
     mine_keys = set(mine.get("shots") or [])

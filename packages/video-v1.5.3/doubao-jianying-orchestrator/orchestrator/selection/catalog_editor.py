@@ -1,4 +1,3 @@
-"""Choose cuts from verified source-time observations using text only."""
 import json
 from pathlib import Path
 
@@ -78,7 +77,6 @@ def _valid_claim_judgments(row, previous):
 
 
 def _bind_top_level_judgments(response, repairs):
-    """Bind real top-level model judgments only when their identities are unambiguous."""
     rows = response.get("lines") if isinstance(response, dict) else None
     if not isinstance(rows, list):
         return None
@@ -114,7 +112,6 @@ def _bind_top_level_judgments(response, repairs):
 
 
 def _brief_lines(brief, lines, calls):
-    """Keep valid decisions and ask the model once to repair only invalid rows."""
     rows = brief.get("lines") if isinstance(brief, dict) else None
     rows = rows if isinstance(rows, list) else []
     expected = {line["index"]: line for line in lines}
@@ -131,9 +128,6 @@ def _brief_lines(brief, lines, calls):
         candidates = by_index[line["index"]]
         approval = line.get("approved_visual") or {}
         if approval.get("sentence_kind") == "hook":
-            # Only the scope-validated operator approval supplied by match() can
-            # override the model's classification. Its visual direction still
-            # travels with the line and must pass independent visual QC.
             accepted[line["index"]] = {"index": line["index"], "kind": "hook", "claims": []}
             normalized.append({"index": line["index"], "previous": candidates,
                                "new_kind": "hook", "claims": [], "approval": approval,
@@ -146,16 +140,12 @@ def _brief_lines(brief, lines, calls):
             continue
         if (issue == "KIND_CLAIMS_CONFLICT" and len(candidates) == 1
                 and candidates[0]["kind"] == "product_intro" and candidates[0]["claims"]):
-            # The earlier checks already establish that every claim is unique,
-            # nonempty and verbatim. Preserve it and require stricter evidence.
             previous = candidates[0]
             accepted[line["index"]] = {**previous, "kind": "selling_point"}
             normalized.append({"index": line["index"], "original_kind": "product_intro",
                                "new_kind": "selling_point", "claims": list(previous["claims"]),
                                "reason": "商品介绍含逐字卖点，按卖点要求匹配及独立质检"})
             continue
-        # Existing literal proposals remain explicit inputs to semantic repair;
-        # the model must classify and explain each one before it can be omitted.
         keep = []
         for candidate in candidates:
             claims = candidate.get("claims") if isinstance(candidate, dict) else None
@@ -212,7 +202,6 @@ def _inventory(manifest, table):
 
 
 def _menu(rows, context, directory):
-    # Every observation is read, including later pages of large product libraries.
     if len(_json(rows)) <= 55000:
         return rows
     entries = [{k: row[k] for k in ("shot", "window_s", "unknown", "overview", "prior_uses")} | {"fact": fact}
@@ -250,8 +239,6 @@ def _menu(rows, context, directory):
                         len(values) != len(set(values))):
                     return None
                 return [page_ids[i - 1] for i in values]
-            # A previously deployed text-only wrapper returns validated native
-            # IDs after its own page mapping; retain that compatible shape.
             values = response.get("ids")
             if (not isinstance(values, list) or any(not isinstance(i, str) for i in values) or
                     len(values) != len(set(values)) or not set(values) <= set(page_ids)):
@@ -270,8 +257,6 @@ def _menu(rows, context, directory):
                 break
         fallback = ids is None
         if fallback:
-            # This broadens retrieval only. The later editor and claim/QC
-            # validators still decide whether any real fact can be used.
             ids = page_ids
         atomic_write_text(directory / f"retrieve-{n}.menu-resolution.json", _json({
             "page": n, "attempts": attempts, "fallback": "all_real_page_facts" if fallback else None,
@@ -283,10 +268,6 @@ def _menu(rows, context, directory):
 
 
 def _normalize_response(data, lines, options):
-    """Map model option IDs and claim indices to immutable native facts and words.
-
-    Older response shapes remain valid for frozen runs and existing callers.
-    """
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         raise ValueError("CATALOG_DECISION_INVALID")
     by_index = {line["index"]: line for line in lines}
@@ -339,7 +320,6 @@ def _part(choice, evidence, sentence, manifest, identity, pad, reason):
     required = [p for p in sentence["selling_points"] if p["text"] in supports]
     if len(required) != len(supports) or (sentence["kind"] == "selling_point") != bool(required):
         raise ValueError("CATALOG_UNSUPPORTED_PART")
-    # Preserve a displayed frame after the last required observation.
     frame = timing_contract.frame_us(manifest.get("fps") or 30)
     intervals = [{"start": f["start_us"], "end": max(f["end_us"], f["last_frame_us"] + frame)} for f in facts]
     spans = [{"start": v["start"]/1e6, "end": v["end"]/1e6, "claim": text, "evidence_source": "catalog_window"}
@@ -358,7 +338,6 @@ def _part(choice, evidence, sentence, manifest, identity, pad, reason):
             "evidence_intervals": spans, "window_solution": placement}
     observation = " / ".join(" ".join(f[k] for k in ("view","before","action","after","continuity","label","limits") if f[k])
                              for f in facts)
-    # A catalog judgment refers to ingest pixels, never to an editor-side visual review.
     review = {"basis": "catalog_window", "observation": observation, "reason": reason, "confidence": min(f["confidence"] for f in facts),
               "time_sensitive": True, "evidence_intervals_us": intervals, "supported_point_ids": [p["id"] for p in required]}
     receipt = contract.make_receipt(part, index=index, sentence={**sentence, "selling_points": required},
@@ -451,7 +430,6 @@ def _assemble(response, lines, original, evidence, manifest, identity, frozen):
 
 
 def _review_rows(lines, segments, gaps, decisions):
-    """Expose provisional pictures without certifying an uncovered claim."""
     selected = {int(segment.get("index") or (segment.get("ai_selection") or {}).get("index")): segment
                 for segment in segments}
     decisions = {row["index"]: row for row in decisions}
@@ -503,7 +481,6 @@ def _neighbor_context(index, selected):
 
 
 def _repair_options(index, options, selected, evidence, manifest):
-    """Exclude known conflicts with already retained physical windows."""
     occupied, counts = [], {}
     for other_index, segment in selected.items():
         if other_index == index:
@@ -538,7 +515,6 @@ def _repair_options(index, options, selected, evidence, manifest):
                           for item in occupied):
             continue
         accepted.append(option)
-    # Full sentence options are the only ones usable as one-piece illustration.
     accepted.sort(key=lambda option: option["full_window_us"] is None)
     return accepted, occupied
 
@@ -560,7 +536,6 @@ def _repair_prompt(line, options, evidence, selected, failure, previous, occupie
 
 
 def _conflict_targets(errors, selected, frozen):
-    """Keep grounded and referenced sentences when a display can be changed."""
     ordered = sorted(selected)
     cited = {ref.get("index") for segment in selected.values()
              for ref in ((segment.get("ai_selection") or {}).get("context_evidence") or [])
@@ -601,7 +576,6 @@ def _chosen_fact_ids(segment):
 
 
 def _repair_pair(indices, by_index, options, evidence, selected, manifest, identity, calls, table):
-    """Ask the model to replan two adjacent cuts while retaining their observations."""
     left, right = sorted(indices)
     if right - left != 1 or left not in selected or right not in selected:
         return None
@@ -633,8 +607,6 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
     if not any(combined.values()):
         return None
 
-    # First enumerate physically compatible pairs. The model chooses an
-    # entire pair rather than accidentally recombining two incompatible IDs.
     def source(option):
         return str(evidence[option["facts"][0]][0].get("video") or "").replace("/", "\\").casefold()
 
@@ -659,8 +631,6 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
             feasible.append((a, b))
     if not feasible:
         return None
-    # The samples remain spread across the deterministic list, preventing
-    # one long source from crowding all other feasible pairs out of the prompt.
     if len(feasible) > 128:
         chosen = {round(i * (len(feasible) - 1) / 127) for i in range(128)}
         feasible = [feasible[i] for i in sorted(chosen)]
@@ -739,7 +709,6 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
         return None
 
 def _assemble_resilient(data, lines, original, options, evidence, manifest, identity, frozen, calls, table):
-    """Preserve valid sentences while bounded repairs address invalid rows."""
     if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
         raise ValueError("CATALOG_DECISION_INVALID")
     expected = {line["index"] for line in lines if line["index"] not in frozen}
@@ -809,8 +778,6 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             build(index, _gap_row(line, error))
         return False
 
-    # Validate all initial rows before asking for any repair, so neighboring
-    # accepted windows can be included in the short per-row prompt.
     for index in sorted(expected):
         line, _ = by_index[index]
         raw = proposed.get(index)
@@ -827,8 +794,6 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
     for index in sorted(failures):
         repair(index, failures[index], proposed.get(index))
 
-    # Sequence errors use positions in the selected list; context errors carry
-    # the original owner index. Try a real adjacent-pair replan first.
     paired_attempts = set()
     for _ in range(2):
         segments = [selected[i] for i in sorted(selected)]
@@ -868,8 +833,6 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             if index in by_index:
                 repair(index, ",".join(errors), normalized.get(index), budget=1)
 
-    # A dropped conflicting row can invalidate another sentence's reference.
-    # Resolve that cascade without discarding unrelated review rows.
     for _ in range(len(lines) + 1):
         segments = [selected[i] for i in sorted(selected)]
         errors = (contract.sequence_errors_all(segments, manifest=manifest) +
@@ -902,7 +865,6 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
     return segments, [gaps[i] for i in sorted(gaps)], [normalized[i] for i in sorted(normalized)]
 
 def _apply_placed_review(feedback, rows, decisions, lines, original, options, evidence, manifest, identity, frozen, table):
-    """Keep only independently confirmed proposed claims; retain uncertified pictures."""
     selected = {row["index"]: row["segment"] for row in rows if row["segment"] is not None}
     gap_map = {row["index"]: {"type": "CATALOG_FACT_MISSING", "index": row["index"],
                "text": row["text"], "message": row["reason"], "missing": row["missing"]}
@@ -940,8 +902,6 @@ def _apply_placed_review(feedback, rows, decisions, lines, original, options, ev
         line, _ = source_by_index[index]
         parts = [{**part, "supports": [claim for claim in part["supports"] if claim in kept]}
                  for part in decision["parts"]]
-        # A physical part without any supported claim is a preview-only picture;
-        # do not expand another part's window after reviewing a different cut.
         if not kept or any(not part["supports"] for part in parts):
             kept = []
             parts = [{**part, "supports": []} for part in parts]
@@ -954,8 +914,6 @@ def _apply_placed_review(feedback, rows, decisions, lines, original, options, ev
                    "reason": decision["reason"] + "；独立文字复核：" + str(reason or "未给出理由")}
         rebuild(index, updated)
 
-    # If review downgraded a referenced neighbor, an invalid dependent claim
-    # is retained only as an illustration, never silently promoted.
     for _ in range(len(lines) + 1):
         segments = [selected[i] for i in sorted(selected)]
         checked = contract.validate_context_evidence(segments, table, manifest=manifest)
@@ -991,7 +949,6 @@ def _apply_placed_review(feedback, rows, decisions, lines, original, options, ev
     return segments, [gap_map[i] for i in sorted(gap_map)], [decisions_by_index[i] for i in sorted(decisions_by_index)]
 
 def _replace_repeated_displays(review, repeats, lines, original, options, evidence, manifest, identity, frozen, calls, table):
-    """Offer ordinary display rows one replacement without touching placed supporting evidence."""
     from . import catalog_review
     selected = {row["index"]: row["segment"] for row in review if row["segment"]}
     changed = {}
@@ -1049,7 +1006,6 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
             inventory_paths = {Path(path).resolve() for path in table["sources"]}
             if inventory_paths != allowed or any(Path(row["video"]).resolve() not in allowed for row in table["shots"]):
                 raise ValueError("CATALOG_SOURCE_SCOPE_MISMATCH")
-        # Keep the exact table alongside the match for recovery and independent QC.
         atomic_write_text(report_dir / window_catalog.FILENAME, json.dumps(table, ensure_ascii=False, indent=2))
         original = timing_contract.split_sentences(manifest)
         if not original:

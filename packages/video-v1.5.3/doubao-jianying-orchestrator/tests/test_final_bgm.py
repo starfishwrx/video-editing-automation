@@ -295,7 +295,6 @@ class FinalBgmMediaTests(unittest.TestCase):
             rms = lambda values: math.sqrt(sum(v*v for v in values) / len(values))
             self.assertLess(rms(data[:480]), rms(data[24000:30000]) * .2)
             self.assertTrue(result["fades_baked_into_asset"])
-            # The real shared selector reuses the choice instead of randomizing a retry.
             chosen = final_bgm.bgm_selector.select_bgm_for_task([candidate], task_identity={
                 "task_id": "fixture", "script_sha256": __import__('hashlib').sha256("妈妈家庭".encode()).hexdigest()},
                 batch_identity="batch", state_dir=root / "state")

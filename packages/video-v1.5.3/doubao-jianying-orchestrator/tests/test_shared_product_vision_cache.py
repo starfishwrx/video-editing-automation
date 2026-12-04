@@ -1,4 +1,3 @@
-"""Product observations and verified text are reusable across independent tasks."""
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -84,7 +83,7 @@ class SharedProductVisionCacheTests(unittest.TestCase):
                 ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(run, task) for task in ("task_a", "task_b")]
             results = [future.result(timeout=15) for future in futures]
-        self.assertEqual(api.call_count, 3)  # One vision call and two independent text reads, total.
+        self.assertEqual(api.call_count, 3)
         self.assertEqual(sum(r["vision_analysis"]["cache_hits"] for r in results), 1)
         self.assertTrue(all(r["ok"] for r in results))
 

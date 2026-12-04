@@ -1,11 +1,6 @@
-"""文字循环动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class TextLoopAnim(EffectEnum):
-    """文字循环动画"""
-
-    # 免费特效
     VHS                  = AnimationMeta("VHS", False, 2.000, "7399879467457319463", "77851352", "f82d0f25b2cc4f0696dce7d97c7b02be")
     上弧                 = AnimationMeta("上弧", False, 0.500, "7075224569421763079", "1626238", "a0362ebaa2f5016487abfab05d47605b")
     刷屏                 = AnimationMeta("刷屏", False, 0.500, "7308280358691148315", "32284703", "e92c576feca5efb75feda14004b269c5")
@@ -48,7 +43,6 @@ class TextLoopAnim(EffectEnum):
     颤抖                 = AnimationMeta("颤抖", False, 0.500, "6764189482871689742", "1644509", "9d16d8998abe172511399c3158bddddd")
     颤抖_III             = AnimationMeta("颤抖 III", False, 0.500, "7070036604429013535", "1598082", "c6f744d4c3d208abf97a3af3afe9d356")
 
-    # 付费特效
     加字符               = AnimationMeta("加字符", True, 0.800, "7441532971082846758", "93688629", "f9c72d34da0c6e7b2b4263a37892ae6c")
     喷涌                 = AnimationMeta("喷涌", True, 0.500, "7134190113780666887", "4175399", "76cc53a7bb20385d208c858a13cf06fd")
     喷绘                 = AnimationMeta("喷绘", True, 0.500, "7110160318529016350", "2999942", "fbd35399a1880d2637731d20eb619d29")

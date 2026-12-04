@@ -1,4 +1,3 @@
-"""Default worker recovery must reuse frozen audio and never restart a full build."""
 import copy
 import argparse
 import contextlib
@@ -433,8 +432,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         directory = self.root / 'binding'
         directory.mkdir()
         task = {'record_id': 'binding', '画面备注': '第1句：展示包装'}
-        # A dispatcher-created task.json and a failed preflight are not proof
-        # that an older selection ever ran.
         (directory / 'task.json').write_text('{}', encoding='utf8')
         (directory / 'done.json').write_text('{"status":"ERROR","failures":[{"phase":"queue_preflight"}]}', encoding='utf8')
         first = worker._frozen_shot_note_overrides(directory, task, '画面备注')
@@ -567,7 +564,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
                     if len(calls) == 1:
                         report_dir.mkdir(parents=True, exist_ok=True)
                         worker.save_qc_rejections(report_dir, worker.qc_rejection_identity(manifest), {}, {1}, feedback)
-                        # A was reviewed; the successful refill already replaced it by B.
                         (report_dir / 'shot_match_report.json').write_text(json.dumps({
                             'ok': True, 'input_manifest': manifest,
                             'segments': [{'index': 1, 'shot_id': 'source-B'}]}))
@@ -615,7 +611,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
                     else:
                         run.assert_called_once()
                         self.assertEqual(state['active_repair_feedback'], {})
-                # Isolate the next subtest from the previous done/checkpoint.
                 import shutil
                 shutil.rmtree(self.root / 'record')
 
@@ -973,7 +968,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(writer['segments'][1]['shot_id'], 'replacement-B')
         self.assertEqual([r['audio'] for r in writer['segments']], [r['tts_path'] for r in rows])
         self.assertEqual([r['audio_duration_us'] for r in writer['segments']], [r['audio_duration_us'] for r in rows])
-        # Frozen audio and original text are both mandatory for the same recovery.
         for mutation in ('text', 'audio'):
             request = copy.deepcopy(self.manifest)
             if mutation == 'text': request['full_script'] += '变化'

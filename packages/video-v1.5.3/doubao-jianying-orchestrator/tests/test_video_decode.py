@@ -1,4 +1,3 @@
-"""视频解码：有 cuda 时走 GPU，失败再回退原来的 CPU 命令。"""
 import io
 import os
 import sys
@@ -19,7 +18,6 @@ def _proc(code: int, stderr: str = "") -> SimpleNamespace:
 
 
 def isolate_gpu_runtime(case: unittest.TestCase) -> None:
-    """槽位放进临时目录、显存视为充足、去掉 JY_GPU_DISABLE，避免碰真实 GPU。"""
     tmp = tempfile.TemporaryDirectory()
     case.addCleanup(tmp.cleanup)
     env = mock.patch.dict(os.environ, {"JY_SLOT_DIR": tmp.name, "JY_GPU_SLOTS": "3",

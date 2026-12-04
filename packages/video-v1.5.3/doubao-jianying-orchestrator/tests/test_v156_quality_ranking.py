@@ -1,4 +1,3 @@
-"""Evidence order and bounded full-action search, without media/model calls."""
 from pathlib import Path
 import tempfile
 import unittest

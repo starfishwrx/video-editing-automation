@@ -1,4 +1,3 @@
-"""Opt-in directed selection around fixed audio; no draft or business writes."""
 from __future__ import annotations
 
 from collections import Counter
@@ -89,13 +88,11 @@ def inspect(manifest, analysis, narration, directory, *, workers=6):
     scans = {}
     def prepare(s):
         return ai_editor._review_media(s, root, dense=True, fit=True)
-    # Prepared media is passed through a namespaced job, not a shared mutable pool.
     def prep(s):
         return (s, prepare(s))
     def call(pair):
         s, media = pair
         return vision.scan(manifest, requests, s, media, root)
-    # Persist each completed observation before consuming another result.
     for shot, row in _parallel(shots, prep, call, workers=workers):
         scans[shot["shot_id"]] = row
         vision.save(root / "scan_checkpoint.json", {"completed":len(scans), "total":len(shots), "scans":scans})
@@ -119,8 +116,6 @@ def select(manifest, analysis, narration, index, directory, *, workers=6, candid
             or any(sid not in shots for sid in index["scans"])):
         raise ValueError("PURPOSE_SOURCE_SCOPE_MISMATCH")
     audio = {r["index"]:r for r in narration["rows"]}
-    # The old corpus descriptions remain retrieval hints. Recompile only the
-    # fixed script under current category rules rather than rescanning media.
     requests = [{**r, "segment_us":audio[r["index"]]["audio_duration_us"]}
         for r in vision.requirements(manifest,narration,root / "requirements")]
     recalled=purpose_inventory.recall(manifest,requests,list(shots.values()),index,root/'retrieval')
@@ -133,8 +128,6 @@ def select(manifest, analysis, narration, index, directory, *, workers=6, candid
             return sorted({shots[sid]["video"] for r in requests if r.get("topic")==topic
                 for sid in rankings[r["index"]][:candidate_limit] if sid in shots})
         first=pool("absorption");verification=set(pool("rewet"))
-        # A tissue check can be missed by the old semantic index. Recall the
-        # next camera file anyway, inside the task whitelist, for pixel review.
         verification.update(b for a in first for b in sources if adjacency_hint(a,b)["adjacent"])
         experiment_pairs=rank_pairs(first,sorted(verification))[:8]
     jobs = []
@@ -169,15 +162,12 @@ def select(manifest, analysis, narration, index, directory, *, workers=6, candid
         rows[request["index"]]["candidates"].append(result)
         vision.save(root / f"sentence-{request['index']:02d}.json",rows[request["index"]])
     used=[]
-    # Reserve functional evidence before allocating generic display statements.
     for request in sorted(requests,key=lambda r:(not (r["require_action"] or r["require_result"]
             or any(c["type"] != "display" for c in r["checks"])),
             sum(bool(c.get("plan",{}).get("ok")) for c in rows[r["index"]]["candidates"]),r["index"])):
         row = rows[request["index"]]
         from ..selection.shot_usability import is_display
         feasible=purpose_selection.eligible(row['candidates'],used)
-        # One bounded refill, only when the first wave yields no usable window.
-        # Rejected candidates cannot be promoted from text metadata alone.
         if is_display(request) and not feasible and pending.get(request['index']):
             row['refill_reason']='NO_USABLE_UNREPEATED_FIRST_WAVE'
             for (_,shot),candidate in _parallel([(request,s) for s in pending[request['index']]],prepare,consume,workers=workers):
@@ -213,7 +203,6 @@ def select(manifest, analysis, narration, index, directory, *, workers=6, candid
 
 
 def materialize(manifest, narration, selection, directory, *, ffmpeg="ffmpeg", ffprobe="ffprobe", width=540, music=None):
-    """Normalize selected media explicitly, preserving its source clock in provenance."""
     root=Path(directory)
     _binding(manifest,narration,selection,rules_required=True)
     _request_coverage(selection.get("rows"),narration["rows"])
@@ -259,8 +248,6 @@ def materialize(manifest, narration, selection, directory, *, ffmpeg="ffmpeg", f
             return source_map[source]
         i=len(source_map)+1
         target=root / f"normalized-{i:02d}.mp4"
-        # iPhone source rotation and variable PTS are baked once into a new CFR
-        # asset. Original source and its evidence remain immutable and recorded.
         original=contract.source_identity(source)
         run_h264_encode(str(ffmpeg),["-v","error","-nostdin","-threads","1","-i",str(source),"-an",
             "-vf",f"fps=60:eof_action=pass,scale={width}:{round(width*1920/1080/2)*2}:force_original_aspect_ratio=decrease,pad={width}:{round(width*1920/1080/2)*2}:(ow-iw)/2:(oh-ih)/2",
@@ -314,9 +301,6 @@ def materialize(manifest, narration, selection, directory, *, ffmpeg="ffmpeg", f
                 p["source_start_us"],p["source_end_us"]-p["source_start_us"],ratio.numerator,ratio.denominator,
                 protected_intervals=protected,evidence=tuple(winner["observation"]["checks"]) if winner else ({"diagnostic_placeholder":True},)))
             cursor+=p["segment_us"]
-    # An arbitrary microsecond start may lie between two normalized source
-    # frames. Align ordinary displays to an actual decoder PTS at unchanged 1x;
-    # physical actions/results never take this path. Recheck the changed output.
     from ..media import action_frames
     from ..media.frame_boundaries import display_start
     alignment=[];frame_ledgers={}
@@ -336,8 +320,6 @@ def materialize(manifest, narration, selection, directory, *, ffmpeg="ffmpeg", f
         if start != event.source_start_us:
             alignment.append({"event_id":event.event_id,"old_start_us":event.source_start_us,"start_us":start,
                 "shift_us":start-event.source_start_us,"speed":1,"requires_actual_output_review":True})
-            # Only ordinary displays get a new window, which is subsequently
-            # observed from the actual output. No action/result protection is dropped.
             videos[j]=replace(event,source_start_us=start,protected_intervals=())
     vision.save(root / "display_frame_alignment.json",alignment)
     occupied=[]
@@ -368,7 +350,6 @@ def materialize(manifest, narration, selection, directory, *, ffmpeg="ffmpeg", f
 
 
 def repair_selection(manifest, narration, previous, review, timeline, directory):
-    """Try an already observed alternative for failed output; never change audio."""
     from copy import deepcopy
     directory=Path(directory)
     if directory.exists():
@@ -390,8 +371,6 @@ def repair_selection(manifest, narration, previous, review, timeline, directory)
         check=qc[row["index"]]
         if check.get("status") == "SAMPLED_SUPPORT":
             continue
-        # A missing claim cannot be repaired by silently selecting another shot
-        # against the same incomplete checklist.
         if check.get("uncovered_claims"):
             row["repair_status"]="REQUIREMENT_GAP_REMAINS"
             continue

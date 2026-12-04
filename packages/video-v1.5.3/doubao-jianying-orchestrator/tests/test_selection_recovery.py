@@ -1,4 +1,3 @@
-"""Directed selection repair, cache reuse and failure routing, without API calls."""
 import copy
 import json
 from pathlib import Path
@@ -175,7 +174,6 @@ class SelectionRecoveryTests(unittest.TestCase):
             for field in ("ok", "phase", "rows", "reviews", "coverage", "review_expansions"):
                 self.assertEqual(actual[field], expected[field], field)
 
-            # A changed checkpoint cannot send normal prepare straight to the fallback.
             saved["rows"][0]["parts"][0]["source_start_us"] += 1
             state = self.root / "interrupted/ai_editor/plan.json"
             state.write_text(json.dumps(saved), encoding="utf-8")
@@ -951,7 +949,6 @@ class SelectionRecoveryTests(unittest.TestCase):
         model = {"verdict": "suitable", "same_product": True, "confidence": 0.92,
                  "observation": "裁切内可见完整检测读数片段", "reason": "未拦腰切断",
                  "evidence_intervals_us": [{"start": 300_000, "end": 1_061_583}],
-                 # Model wrongly tries to clear selling-point support; placement must ignore it.
                  "supported_point_ids": [], "basis": "product_display", "time_sensitive": True}
         with patch.object(editor, "_review_media", return_value={
                 "start": 0.3, "end": 1.823166, "before": parent["source_identity"],
@@ -1238,7 +1235,6 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(greeting["source_end"], claim["source_start"])
         self.assertEqual(greeting["audio_duration_us"], 590_000)
         self.assertEqual(len(claim.get("span_parts") or [claim]), 2 if multipart else 1)
-        # A repaired anchor with different footage cannot retain the old link on readback.
         plan = analysis["ai_editor_plan"]
         plan["reviews"]["2"].extend(self.reviews["1"])
         plan["rows"][1]["parts"] = [{"shot_id": "shot1", "audio_duration_us": 1_000_000}]
@@ -1704,7 +1700,6 @@ class SelectionRecoveryTests(unittest.TestCase):
                 "window_us": {"start": a * 1_000_000, "end": b * 1_000_000}}} for a, b in windows]}
         before = [segment([(0, 1)]), segment([(2, 3), (5, 6), (7, 8)]), segment([(.5, 2.5)])]
         after = [segment([(0, 1)]), segment([(2, 3), (5, 6), (7, 8)]), segment([(5.5, 7.5)])]
-        # Error labels alone misleadingly look like a reduction from two pairs to one.
         self.assertLess(set(contract.sequence_errors_all(after)), set(contract.sequence_errors_all(before)))
         self.assertFalse(set(contract.sequence_conflict_details(after)) < set(contract.sequence_conflict_details(before)))
         self.assertEqual(len(contract.sequence_conflict_details(after)), 2)
@@ -1730,7 +1725,6 @@ class SelectionRecoveryTests(unittest.TestCase):
         plan["rows"][3]["parts"][0]["shot_id"] = "shot3"
         plan["reviews"]["4"].insert(0, {**copy.deepcopy(plan["reviews"]["4"][0]), "shot_id": "shot3",
             "source_identity": contract.source_identity(analysis["shots"][2]["video"])})
-        # Fake byte sources test duplicate repair, not experimental media observation.
         with patch.object(editor, "_call", return_value={"rows": copy.deepcopy(plan["rows"])}) as call, \
              patch.object(editor, "_place_absorb_experiment", return_value=False) as phases, \
              patch.object(editor.experiment_groups, "repair", return_value=False) as groups:

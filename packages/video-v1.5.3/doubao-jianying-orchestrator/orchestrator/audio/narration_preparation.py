@@ -1,4 +1,3 @@
-"""Finalize paper narration before sentence timing and selection; never synthesize."""
 from __future__ import annotations
 
 import hashlib
@@ -47,7 +46,6 @@ def settings(loudness=None, *, edge_trim=True):
 
 
 def pcm_edges(path):
-    """Only contiguous boundary samples below threshold; never merge internal gaps."""
     try:
         with wave.open(str(path), "rb") as stream:
             rate, channels, width, count = (stream.getframerate(), stream.getnchannels(),
@@ -79,7 +77,6 @@ def pcm_edges(path):
 
 
 def prepared(path, policy):
-    """Validate an already frozen final asset without applying gain/trim twice."""
     path = Path(path)
     receipt = Path(str(path) + ".json")
     if not path.name.startswith(VERSION + "-"):
@@ -97,7 +94,6 @@ def prepared(path, policy):
 
 
 def frozen(path, *, loudness=None):
-    """Reuse a finalized frozen asset with its saved edge policy, without editing it."""
     path = Path(path)
     if not path.name.startswith(VERSION + "-"):
         return None
@@ -112,11 +108,6 @@ def frozen(path, *, loudness=None):
 
 
 def prepare(path, directory, *, loudness=None, edge_trim=True, ffmpeg="ffmpeg", ffprobe="ffprobe"):
-    """One bounded edge-only repair, after tempo and loudness, in lossless PCM.
-
-    Cache identity includes source bytes and exact final-processing parameters.
-    Raw synthesis and tempo are owned by voice_tts; this function never changes tempo.
-    """
     source = Path(path).resolve(strict=True)
     policy = settings(loudness, edge_trim=edge_trim)
     existing = prepared(source, policy)
@@ -133,7 +124,7 @@ def prepare(path, directory, *, loudness=None, edge_trim=True, ffmpeg="ffmpeg", 
                 if cached:
                     return cached
             except NarrationError:
-                pass  # Rebuild a corrupt derived cache from the unchanged source.
+                pass
         directory.mkdir(parents=True, exist_ok=True)
         working = target.with_name("." + target.stem + "-" + uuid.uuid4().hex + ".wav")
         temporary = target.with_name("." + target.stem + "-" + uuid.uuid4().hex + ".wav")
@@ -189,7 +180,6 @@ def prepare(path, directory, *, loudness=None, edge_trim=True, ffmpeg="ffmpeg", 
 
 
 def preflight(timing, directory, *, fps, max_frames, ffmpeg):
-    """Check real finalized sentence files before any paid shot selection."""
     from ..policy.production_parameters import silence_edges, gap_errors
     rows, cursor = [], 0.
     try:

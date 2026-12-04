@@ -1,4 +1,3 @@
-"""Frame facts cannot acquire a duration goal or invent an unseen source index."""
 from copy import deepcopy
 from fractions import Fraction
 import json

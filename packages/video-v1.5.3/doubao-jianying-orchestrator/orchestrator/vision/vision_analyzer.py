@@ -1,20 +1,3 @@
-"""Task-local GLM/Qwen image understanding and description-to-shot matching.
-
-Build labelled contact sheets and send actual image bytes to the configured
-vision backend. The default is Volcengine Ark GLM-5.3-Flash
-(``glm-5.3-flash``), not GLM-5.3 or ChatGLM3. Validate observations before
-downstream selection and evidence checks. The default ``ai_editor`` selector
-re-extracts candidate frames for its own pixel review; ``match_sentences``
-ranks descriptions for the rule-first and legacy selection routes.
-
-Only the current task's frames are sent.  Nothing is written to the reusable
-material library.  A failed vision call remains a hard blocker; it is never
-replaced by guessed tags.
-
-Only direct GLM and Qwen HTTP services are supported.
-Batch and slot concurrency default to 20 (``JY_VISION_BATCH_WORKERS`` /
-``JY_VISION_SLOTS``).
-"""
 from __future__ import annotations
 
 import json
@@ -71,10 +54,6 @@ _VISION_CACHE_FIELDS = (
     "text_agreed", "pointed_agreed", "rule_checks",
     "visual_observation_complete", "text_reads", "shot_label_sources", "ocr_protocol", "source_sha256",
 )
-# A long take often holds several demonstrations (hang it, then pull one
-# sheet); two frames per shot missed them, so frames follow the shot length.
-# SAMPLE_MAX aligns with SHEET_TILES so one contact sheet can keep density on
-# long takes without spilling into a second sheet. Override with JY_VISION_SAMPLE_MAX.
 SAMPLE_STEP_S = 1.5
 SAMPLE_MAX = 12
 EVIDENCE_MAX_S = 2.5
@@ -87,16 +66,6 @@ _LABEL_H = 34
 
 
 def _demo_action_fields(raw: dict[str, Any]) -> dict[str, Any]:
-    """从视觉结果里摘出 DEMO_ACTIONS V0.2 要求的素材侧字段。
-
-    只在模型**确实给了值**时才写键 —— `demo_actions.judge()` 用「键不存在」
-    区分「这是旧分析结果（放行但要标注）」和「模型明确说了主体不存在/没有
-    可见结果（要拦）」。写 None 会把后者也归进旧结果，闸门就失效了。
-
-    `result` 是例外：它显式为 null 是有意义的信息（只有动作、没有可见结果），
-    所以模型给了 null 就写 null 并把强度压到 C —— 这正是「抚摸面层不得当
-    事实证明」那条规则的落点。
-    """
     out: dict[str, Any] = {}
     action = str(raw.get("action") or "").strip()
     if action:
@@ -113,8 +82,6 @@ def _demo_action_fields(raw: dict[str, Any]) -> dict[str, Any]:
         out["role"] = role
     strength = str(raw.get("evidence_strength") or "").strip().upper()[:1]
     if strength in ("A", "B", "C"):
-        # result 为空时不得为 A（DEMO_ACTIONS_V0.2 §5 门禁）：
-        # 没有可见结果就没有直接证据，模型高报也要压回去。
         if strength == "A" and not out.get("result"):
             strength = "C"
         out["evidence_strength"] = strength
@@ -145,13 +112,6 @@ def _demo_action_fields(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _evidence_intervals(raw: Any, shot: dict[str, Any], frame: dict[str, Any] | None,
                         *, evidence: bool) -> list[dict[str, Any]]:
-    """Keep model-provided evidence windows only when they are auditable.
-
-    The vision call may return a tighter interval than the representative
-    frame.  It is still bounded to the detected shot window and discarded when
-    it is malformed.  A representative-frame fallback keeps older model
-    responses useful while preserving a traceable source timestamp.
-    """
     if not evidence:
         return []
     start = _number(shot.get("source_start"))
@@ -180,22 +140,13 @@ def _evidence_intervals(raw: Any, shot: dict[str, Any], frame: dict[str, Any] | 
 
 
 def _json_from_text(text: str) -> Any:
-    """Parse a JSON array/object from the provider final response.
-
-    Tolerates ```json fences, bare arrays/objects and trailing prose; the
-    first complete structured value wins.  Empty text raises
-    ``EmptyResponseError`` (a ``ValueError``).
-    """
     return extract_json(text)
 
 
 def _load_image(path: Path, width: int, height: int):
-    """Load/resize a frame with OpenCV, falling back to Pillow."""
     try:
         import cv2  # type: ignore
         import numpy as np  # type: ignore
-        # OpenCV's path APIs on Windows do not reliably support Unicode.
-        # Python opens the path; OpenCV only receives the encoded bytes.
         image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             return None
@@ -219,26 +170,13 @@ def _write_sheet(items: list[dict[str, Any]], output: Path, *, columns: int = 4,
                  tile_width: int = 320, tile_height: int = 220,
                  ffmpeg: str | None = None, fit: bool = False,
                  font_size: int | None = None) -> bool:
-    """Create one labelled contact sheet for a vision call.
-
-    ``fit`` keeps each frame's aspect ratio and pads the rest of the tile:
-    stretching a 9:16 frame into a landscape tile made packaging text
-    unreadable.
-    """
     try:
         import cv2  # type: ignore
         import numpy as np  # type: ignore
     except Exception:
-        # Pillow is present in the Mac validation environment even when the
-        # optional OpenCV wheel is absent.  Keep the sheet format identical so
-        # Windows and Mac produce the same labelled visual input.
         try:
             from PIL import Image, ImageDraw, ImageFont  # type: ignore
         except Exception:
-            # Windows production Python intentionally has no NumPy/Pillow
-            # requirement.  JianYing bundles ffmpeg, so use its image2/tile
-            # filters as a dependency-free fallback and draw a numeric label
-            # that is mapped to shot_id in the prompt.
             command = ffmpeg or os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
             if not command:
                 return False
@@ -352,12 +290,6 @@ def _write_sheet(items: list[dict[str, Any]], output: Path, *, columns: int = 4,
 
 def _vision_summary(batches: list[Any], responses: list[dict[str, Any]],
                     errors: list[dict[str, Any]], *, partial: bool) -> dict[str, Any]:
-    """Describe the batch run as it stands, including a partial one.
-
-    The incremental persist writes this before each batch, so a file left
-    behind by a failed run reports how many batches actually returned instead
-    of carrying a stale count from an earlier attempt.
-    """
     transport = _vision_transport()
     summary = {
         "provider": {"volc_glm": "volc_chat", "qwen": "qwen_compatible"}[transport],
@@ -384,14 +316,6 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _persist(report_dir: Path, analysis: dict[str, Any]) -> None:
-    """Write shot_candidates.json incrementally, after every batch.
-
-    v1.3.20: this used to be the single write after the last batch, so one
-    batch that hung or timed out discarded every already-validated row from
-    the batches before it.  Persisting per batch makes the surviving work
-    usable even when a later batch fails.  Readers (monitors, the next run)
-    must never see a half-written file, hence the atomic replace.
-    """
     try:
         report_dir.mkdir(parents=True, exist_ok=True)
         summary = analysis.get("vision_analysis")
@@ -404,7 +328,6 @@ def _persist(report_dir: Path, analysis: dict[str, Any]) -> None:
 
 
 def _progress(report_dir: Path, **fields: Any) -> None:
-    """Where the analysis is right now, so a killed run says which step hung."""
     path = report_dir / "vision_progress.json"
     with _PROGRESS_LOCK:
         try:
@@ -423,12 +346,10 @@ def _progress(report_dir: Path, **fields: Any) -> None:
 
 
 def needs_vision(row: dict[str, Any]) -> bool:
-    """动作没认证完，或包装文字的高清复核还没做完。CLI 与 enrich 共用这一个判据。"""
     return row.get("status") != "ready_for_matching" or row.get("text_pass") in ("pending", "failed")
 
 
 def _hold_text(row: dict[str, Any], items: list[dict[str, Any]]) -> None:
-    """排进高清文字复核：低清读到的字在复核完成前不算证据，复核要看的帧记在行上供续跑。"""
     row["text_pass"] = "pending"
     row["text_request_frames"] = [
         {"path": str(item["path"]), "timestamp": _number(item.get("timestamp")),
@@ -439,7 +360,6 @@ def _hold_text(row: dict[str, Any], items: list[dict[str, Any]]) -> None:
 
 
 def _resume_text_items(row: dict[str, Any]) -> list[dict[str, Any]]:
-    """续跑文字复核要看的帧；旧文件没记就退回审核帧/抽样帧。帧文件都不在时返回空。"""
     raw = [f for f in row.get("text_request_frames") or [] if isinstance(f, dict)]
     if not raw:
         intervals = [i for i in row.get("evidence_intervals") or [] if isinstance(i, dict)]
@@ -459,14 +379,6 @@ def _resume_text_items(row: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _vision_cache_path(report_dir: Path) -> Path:
-    """Resolve the cross-task visual understanding cache.
-
-    A task report remains the source of truth for its own result.  This cache is
-    only a reusable accelerator, so it lives beside the queue work root and is
-    invalidated by the source signature, shot window, model, or analyzer
-    version.  ``JY_VISION_CACHE_DIR`` lets the Windows worker place it on a
-    persistent local/NAS cache without changing task manifests.
-    """
     configured = str(os.environ.get("JY_VISION_CACHE_DIR") or "").strip()
     if configured:
         root = Path(configured).expanduser()
@@ -500,7 +412,6 @@ def _product_cache_lock(manifest: dict[str, Any], analysis: dict[str, Any], cach
 
 def _seed_legacy_vision_cache(manifest: dict[str, Any], analysis: dict[str, Any],
                               report_dir: Path, cache_path: Path) -> None:
-    """Import matching observations from the old per-task caches, never task match decisions."""
     shared = _load_vision_cache(cache_path)
     wanted = {_vision_cache_key(manifest, row) for row in analysis.get("shots", [])
               if isinstance(row, dict)} - set(shared) - {""}
@@ -509,7 +420,6 @@ def _seed_legacy_vision_cache(manifest: dict[str, Any], analysis: dict[str, Any]
     paths = {report_dir.parent.parent / ".cache" / "material_vision.json"}
     work_root = _queue_work_root(report_dir)
     if work_root is not None and work_root.is_dir():
-        # Only the queue's immediate task directories, never a recursive report/media scan.
         paths.update(task / ".cache" / "material_vision.json"
                      for task in work_root.iterdir() if task.is_dir() and task.name != ".cache")
     imported = {}
@@ -574,7 +484,6 @@ _RECHECK_FIELDS = ("description", "visual_description", "visual_tags", "evidence
 
 
 def _needs_recheck(row: dict[str, Any] | None, checks: dict[str, list[str]]) -> bool:
-    """旧观察没按某条新分析要求看过，且描述里沾着这条要求关心的词。"""
     done = set((row or {}).get("rule_checks") or [])
     words = [w for rid, ws in checks.items() if rid not in done for w in ws]
     if not words:
@@ -587,13 +496,6 @@ def _needs_recheck(row: dict[str, Any] | None, checks: dict[str, list[str]]) -> 
 
 
 def _recheck_policy() -> str:
-    """分析要求增量复核策略。
-
-    - ``reuse``（默认）：缓存键一致且已有可用描述时，只盖章 ``rule_checks`` 复用，
-      不再整段调视觉。卫品 ``recheck`` 词很宽时避免每升一次规则就重看整池。
-    - ``vision``：命中 ``recheck`` 词就重新看图（旧行为）。
-    - ``off``：忽略增量复核。
-    """
     raw = os.environ.get("JY_VISION_RECHECK", "reuse").strip().lower()
     if raw in {"0", "off", "false", "no", "none"}:
         return "off"
@@ -610,7 +512,6 @@ def _stamp_rule_checks(row: dict[str, Any], checks: dict[str, list[str]]) -> dic
 
 def _resolve_recheck(row: dict[str, Any] | None, checks: dict[str, list[str]]
                      ) -> tuple[dict[str, Any] | None, str]:
-    """返回 ``(观察, 处置)``：``keep`` / ``stamp`` / ``redo``。"""
     if not isinstance(row, dict) or not _needs_recheck(row, checks):
         return row, "keep"
     policy = _recheck_policy()
@@ -640,7 +541,7 @@ def _vision_cache_key(manifest: dict[str, Any], shot: dict[str, Any],
     from ..media import frame_quality
     identity = {
         "version": VISION_ANALYSIS_VERSION,
-        "profile": "volc",  # Fixed legacy disk-key namespace; not runtime configuration.
+        "profile": "volc",
         "product": str(manifest.get("product_id") or manifest.get("product")
                         or manifest.get("brand") or "").strip(),
         "video": source,
@@ -650,8 +551,6 @@ def _vision_cache_key(manifest: dict[str, Any], shot: dict[str, Any],
         "analysis_rules": hashlib.sha256(json.dumps(
             _keyed_rules(manifest) if rules is None else rules,
             ensure_ascii=False).encode("utf-8")).hexdigest()[:16],
-        # Sampling grid + quality gate are part of the observation protocol.
-        # Changing them must not reuse stale contact-sheet answers.
         "frame_protocol": {
             "step_s": SAMPLE_STEP_S,
             "sample_max": env_int("JY_VISION_SAMPLE_MAX", SAMPLE_MAX, minimum=2),
@@ -683,7 +582,6 @@ def _load_vision_cache(path: Path) -> dict[str, dict[str, Any]]:
 
 def _save_vision_cache(path: Path, cache: dict[str, dict[str, Any]],
                        *, changed_keys: set[str] | None = None) -> bool:
-    """并行任务共用这一份缓存：加锁合并写，不让后写的进程抹掉别人刚存的观察。"""
     def merge(disk: Any) -> dict[str, Any]:
         disk = dict(disk) if isinstance(disk, dict) else {}
         updates = cache if changed_keys is None else {k: cache[k] for k in changed_keys if k in cache}
@@ -696,8 +594,6 @@ def _save_vision_cache(path: Path, cache: dict[str, dict[str, Any]],
         locked_json_update(path, merge, default={}, indent=None, timeout=120)
         return True
     except ValueError:
-        # A corrupt shared file is not permission to replace it with this
-        # process's potentially stale snapshot.
         return False
     except (OSError, TimeoutError):
         return False
@@ -717,12 +613,6 @@ def _text_key(atom: str) -> str:
 
 
 def agreed_text(reads: list[list[str]]) -> list[str]:
-    """Phrases every independent read agrees on.
-
-    Small packaging print comes back different on each read ("0致敏" read as
-    "0酒精"), while text that is actually legible repeats; keeping only the
-    agreement stops a misread from becoming package evidence.
-    """
     if not reads:
         return []
     atoms = [[a for item in read for a in _TEXT_SPLIT.split(str(item)) if _text_key(a)]
@@ -741,11 +631,6 @@ def agreed_text(reads: list[list[str]]) -> list[str]:
 
 
 def apply_cross_shot_text(shots: list[dict[str, Any]]) -> None:
-    """Package text counts as read only when other shots of the task read it too.
-
-    The same pack shows up in many takes, so legible print repeats; a phrase
-    found in one take only is treated as unread (a gap, never evidence).
-    """
     minimum = env_int("JY_VISION_TEXT_MIN_SHOTS", 2, minimum=1)
     counts: dict[str, int] = {}
     for row in shots:
@@ -765,7 +650,6 @@ def apply_cross_shot_text(shots: list[dict[str, Any]]) -> None:
 
 
 def _cache_projection(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Keep only stable visual facts; never cache task-local frame paths/status noise."""
     if not _reusable_visual_observation(row):
         return None
     projection = {field: row[field] for field in _VISION_CACHE_FIELDS if field in row}
@@ -807,8 +691,6 @@ def _reusable_visual_observation(row: dict[str, Any]) -> bool:
                 and bool(row.get("description")) and bool(row.get("visual_tags")))
     if row.get("status") == "ready_for_matching" and row.get("action_complete") is True:
         return True
-    # An explicit unusable observation is still a completed model call. Reuse
-    # the rejection without promoting it into the matching pool or calling again.
     return (row.get("visual_observation_complete") is True
             and row.get("action_complete") is False
             and row.get("status") == "pending_analysis"
@@ -825,25 +707,14 @@ EXCLUSION_WARNINGS = (UNAUDITABLE_WARNING, FORMAT_WARNING)
 
 
 def _reask_limit() -> int:
-    """Extra single-shot asks for an unauditable answer (bounded: 0..2)."""
     return max(0, min(2, env_int("JY_VISION_REASK_LIMIT", 2, minimum=0)))
 
 
 def _reask_max_shots(total: int) -> int:
-    """At most this many shots per product may be re-asked or excluded.
-
-    One or two odd answers are a model slip; many are a systemic fault that must
-    stay blocking rather than be re-asked or hidden shot by shot.
-    """
     return max(1, min(24, total // 100))
 
 
 def logged_pool_exclusions(analysis: dict[str, Any]) -> set[str]:
-    """Shot ids removed from the candidate pool with a logged, non-blocking warning.
-
-    A row only counts when the row itself is flagged *and* the analysis carries
-    the matching warning; neither alone relaxes readiness.
-    """
     warned = {str(w.get("shot_id")) for w in analysis.get("warnings") or []
               if isinstance(w, dict) and w.get("type") in EXCLUSION_WARNINGS}
     return {str(row.get("shot_id")) for row in analysis.get("shots") or []
@@ -891,7 +762,6 @@ def _apply_cached_visual(row: dict[str, Any], cached: dict[str, Any], key: str) 
 
 
 def _annotate_shot_labels(manifest: dict[str, Any], shots: list[dict[str, Any]]) -> None:
-    """品类规则把可见卖点补进标签（不读文件夹名）；缓存命中和新分析都走这里。"""
     if material_catalog.enabled(manifest):
         return
     try:
@@ -909,7 +779,6 @@ def _annotate_shot_labels(manifest: dict[str, Any], shots: list[dict[str, Any]])
 
 def _run_vision(sheet: Path | None, prompt: str, output: Path, *,
                 timeout: int, validator=None, max_attempts: int = 2) -> tuple[bool, str]:
-    """Dispatch a direct HTTP call; unsupported transports never fall back."""
     caller = _run_qwen_chat if _vision_transport() == "qwen" else _run_volc_chat
     return caller(sheet, prompt, output, timeout=timeout,
                   validator=validator, max_attempts=max_attempts)
@@ -933,7 +802,6 @@ def _batch_workers(batch_count: int) -> int:
 
 
 def _iter_indexed(jobs: list[Any], fn, workers: int):
-    """Yield completed jobs so the caller can validate and checkpoint immediately."""
     if workers <= 1 or len(jobs) <= 1:
         for job in jobs:
             yield fn(job)
@@ -957,7 +825,6 @@ def _prepare_with_slot(fn, job):
 
 
 def _prepare_indexed(jobs: list[Any], fn, *, on_done=None) -> dict[int, Any]:
-    """Finish all inputs when packing the next stage depends on the whole set."""
     found = {}
     workers = runtime_policy.load_policy().prep_workers
     for index, value in _iter_indexed(jobs, lambda job: _prepare_with_slot(fn, job), workers):
@@ -968,7 +835,6 @@ def _prepare_indexed(jobs: list[Any], fn, *, on_done=None) -> dict[int, Any]:
 
 
 def _iter_prepared_requests(jobs, prepare, request, workers, *, on_prepared):
-    """Give each ready sheet to the request pool after releasing its media slot."""
     if not jobs:
         return
     completed = Queue()
@@ -1018,11 +884,6 @@ def _volc_settings() -> dict[str, str]:
 
 
 def _text_settings() -> dict[str, str] | None:
-    """OpenAI-compatible route for high-res text reads only.
-
-    Visual observation and the AI editor keep ``_volc_settings``. Credentials
-    stay in the process environment; this function never records them.
-    """
     base = os.environ.get("JY_VISION_TEXT_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("JY_VISION_TEXT_API_KEY", "").strip()
     model = os.environ.get("JY_VISION_TEXT_MODEL", "").strip()
@@ -1032,7 +893,6 @@ def _text_settings() -> dict[str, str] | None:
 
 
 def _qwen_settings() -> dict[str, str]:
-    """Return the explicit Qwen route; missing credentials never imply GLM."""
     return {
         "base_url": (os.environ.get("JY_QWEN_BASE_URL", "").strip()
                      or os.environ.get("JY_VISION_TEXT_BASE_URL", "").strip()).rstrip("/"),
@@ -1045,11 +905,6 @@ def _qwen_settings() -> dict[str, str]:
 
 def _run_volc_chat(sheet: Path | None, prompt: str, output: Path,
                    *, timeout: int, validator=None, max_attempts: int = 2) -> tuple[bool, str]:
-    """Post one contact sheet to Volcengine Ark chat completions.
-
-    The request client owns cancellation, persistent attempts and validation.
-    Only the provider's final content can become a business result.
-    """
     from . import vision_client
     cfg = _volc_settings()
     if not cfg["api_key"]:
@@ -1097,11 +952,6 @@ def _image_content(sheet: Path | None, prompt: str) -> tuple[list[dict[str, Any]
 
 def _run_text_chat(sheet: Path | None, prompt: str, output: Path,
                    *, timeout: int, validator=None, max_attempts: int = 2) -> tuple[bool, str]:
-    """High-res text read on the compatible-mode Qwen route, thinking off.
-
-    ``enable_thinking=false`` is the field this endpoint accepts. Visual
-    batches do not call this function.
-    """
     cfg = _text_settings()
     if not cfg:
         return False, "TEXT_ROUTE_MISSING"
@@ -1150,7 +1000,6 @@ def is_empty_failure(text: str) -> bool:
 def _run_vision_with_retry(sheet: Path, prompt: str, output: Path, *,
                            timeout: int, max_retries: int | None = None,
                            on_attempt: Any = None, validator=None) -> tuple[bool, str]:
-    """Submit once; the shared HTTP client owns attempts, deadlines and slots."""
     attempts = 2 if max_retries is None else min(2, max(1, int(max_retries) + 1))
     if on_attempt is not None:
         on_attempt(1, attempts, "")
@@ -1182,7 +1031,6 @@ def _shot_frames(shot: dict[str, Any]) -> list[dict[str, Any]]:
 
 def sample_times(start: float, end: float, *, step: float = SAMPLE_STEP_S,
                  limit: int | None = None) -> list[float]:
-    """Evenly spaced frame times for one shot, plus a frame just before the cut."""
     if limit is None:
         limit = env_int("JY_VISION_SAMPLE_MAX", SAMPLE_MAX, minimum=2)
     duration = max(0.0, end - start)
@@ -1206,7 +1054,6 @@ def _sample_frames(shot: dict[str, Any], frame_dir: Path,
     from ..selection.shot_analyzer import extract_frame, extract_frames_batch
     from ..media import frame_quality
     times = sample_times(start, end)
-    # Bucket half-width: distance from a sample to the midpoint between neighbors.
     half_width = (end - start) / (2.0 * max(1, len(times)))
     jobs = []
     reuse: list[dict[str, Any] | None] = []
@@ -1264,7 +1111,6 @@ def _orientation(path: str) -> str:
 
 
 def _pack_batches(groups: list[list[dict[str, Any]]], limit: int) -> list[list[dict[str, Any]]]:
-    """Pack whole shots into sheets of at most ``limit`` tiles, one orientation per sheet."""
     batches: list[list[dict[str, Any]]] = []
     for orientation in ("portrait", "landscape"):
         current: list[dict[str, Any]] = []
@@ -1391,7 +1237,6 @@ _UNFINISHED_WORDS = ("进行中", "未完成", "没完成", "尚未", "还没", 
 
 
 def segment_completed(segment: dict[str, Any] | None) -> bool:
-    """模型给这段动作写了看得见的结果，且没说它没做完。"""
     if not isinstance(segment, dict):
         return False
     result = str(segment.get("result") or "").strip()
@@ -1400,7 +1245,6 @@ def segment_completed(segment: dict[str, Any] | None) -> bool:
 
 
 def _certified_segment(row: dict[str, Any]) -> dict[str, Any] | None:
-    """审核帧落在其中、且模型认证做完了的那段动作。"""
     intervals = [i for i in row.get("evidence_intervals") or [] if isinstance(i, dict)]
     if not intervals:
         return None
@@ -1420,11 +1264,6 @@ def _nearest_frame(frames: list[dict[str, Any]], timestamp: float) -> dict[str, 
 def _primary_interval(raw: dict[str, Any], row: dict[str, Any],
                       frames: list[dict[str, Any]], frame: dict[str, Any] | None,
                       *, evidence: bool) -> tuple[list[dict[str, Any]], bool]:
-    """One evidence window of at most ``EVIDENCE_MAX_S``; True when the model supplied it.
-
-    Downstream cuts must cover the whole interval, so a long or multi-part
-    window would reject a shot that holds the action.
-    """
     model = _evidence_intervals(raw.get("evidence_intervals"), row, None, evidence=evidence)
     if not model:
         return _evidence_intervals(None, row, frame, evidence=evidence), False
@@ -1448,7 +1287,6 @@ def _primary_interval(raw: dict[str, Any], row: dict[str, Any],
 def enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], report_dir: Path,
                       *, batch_size: int = 12,
                       timeout: int | None = None, ffmpeg: str | None = None) -> dict[str, Any]:
-    """One cold producer per product; other tasks re-read its completed shared observations."""
     _vision_transport()
     if not analysis.get("shots"):
         return analysis
@@ -1493,7 +1331,6 @@ def enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repor
 def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], report_dir: Path,
                        *, batch_size: int = 12,
                        timeout: int | None = None, ffmpeg: str | None = None) -> dict[str, Any]:
-    """Use the configured image backend to fill and validate temporary shots."""
     from . import material_response, vision_client
     if timeout is None:
         timeout = runtime_policy.load_policy().request_timeout
@@ -1539,9 +1376,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         key = _vision_cache_key(manifest, shot)
         if key:
             cache_keys[shot_id] = key
-        # Reusing a product analysis within a batch must not re-ask an already
-        # excluded shot for every task. This is a bound negative observation,
-        # never a ready candidate or a positive shared-cache entry.
         cached = cache.get(key) if key else None
         from . import evidence_store
         recorded_sha = (prior_exclusion_warnings.get(shot_id) or {}).get("source_sha256")
@@ -1573,8 +1407,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             shot.pop(field, None)
         prior_origin = None
         cached_key = key
-        # An explicitly named prior backend may supply its original observation.
-        # Never re-key it as Qwen: provenance and model-specific text stay intact.
         prior_model = os.environ.get("JY_REUSE_VISION_MODEL", "").strip()
         prior_transport = os.environ.get("JY_REUSE_VISION_TRANSPORT", "").strip().lower()
         if (cached is None and _vision_transport() == "qwen" and prior_model
@@ -1591,7 +1423,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 cached_key = prior_key
                 prior_origin = {"transport": prior_transport, "model": prior_model}
         if not prior_origin and key and checks and set((cached or {}).get("rule_checks") or []) != set(checks):
-            # 分析要求曾经整份进缓存键时，按全部要求看过的观察存在另一个键下。
             full = _vision_cache_key(manifest, shot, every_rule)
             if (full != key and isinstance(cache.get(full), dict)
                     and (not prepared_sha or cache[full].get("source_sha256") == prepared_sha)
@@ -1637,8 +1468,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 else:
                     text_missing_frames.append(shot)
             continue
-        # 本任务候选文件里做完的观察：只有产生它的输入签名（商品、素材、窗口、
-        # 规则、分析版本）与当前一致才保留并回种全局缓存；对不上就整条重做。
         local = (_reusable_visual_observation(shot)
                  and bool(shot.get("description"))
                  and shot.get("frame_exists") is not False)
@@ -1658,14 +1487,11 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 continue
             items = _resume_text_items(shot) or _shot_frames(shot)
             if items:
-                # 动作已认证，只补没做完的文字复核。
                 shot["analysis_cache_hit"] = True
                 _hold_text(shot, items)
                 text_resume[shot_id] = items
                 cache_hits += 1
                 continue
-            # A lost local image is a preparation miss, never a reason to
-            # repeat a successful visual model call.
             shot["analysis_cache_hit"] = True
             text_missing_frames.append(shot)
             cache_hits += 1
@@ -1696,7 +1522,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         return material_cache.cached_frames(shot, report_dir,
             lambda directory: _sample_frames(shot, directory, ffmpeg), protocol=frame_protocol)
 
-    # Only missing text images are prepared here; visual facts remain cached.
     prepared_text_frames = _prepare_indexed(list(enumerate(text_missing_frames)),
         lambda job: (job[0], _shared_frames(job[1])))
     for index, shot in enumerate(text_missing_frames):
@@ -1765,7 +1590,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         shot_frames[str(shot["shot_id"])] = group
         groups.append(group)
     tile_limit = env_int("JY_VISION_SHEET_TILES", SHEET_TILES, minimum=2)
-    # A shot is never split across sheets, so one response sees its whole timeline.
     batches = _pack_batches(groups, max(tile_limit, max((len(g) for g in groups), default=0)))
     analysis_rules = _analysis_rules(manifest)
     by_id = {str(row.get("shot_id")): row for row in shots}
@@ -1808,8 +1632,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     payloads: list[dict[str, Any]], text: str) -> None:
         row = by_id[shot_id]
         if not payloads:
-            # Low-resolution readings were the reason for this pass, so
-            # they are dropped rather than kept as package evidence.
             row.update({"readable_claims": [], "pointed_claims": [], "text_agreed": [],
                         "pointed_agreed": [], "text_pass": "failed"})
             text_errors.append({"type": "VISION_TEXT_PASS_FAILED", "shot_id": shot_id,
@@ -1848,8 +1670,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         return note
 
     def _checkpoint() -> None:
-        # A partial file must not claim the previous attempt's batch count,
-        # and must never claim ok.
         _set_cache_summary(
             _vision_summary(batches, responses, vision_errors, partial=True),
             partial=True)
@@ -1883,8 +1703,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             stage_seconds[combined_stage] = round(finished - started, 3)
 
         def _call_path(prompt: str, sheet: Path, prefix: str) -> Path:
-            # This identity survives task/report-directory changes. The client
-            # ledger retains the logical call's two-attempt budget on recovery.
             route = ""
             if _vision_transport() == "qwen":
                 cfg = _qwen_settings()
@@ -1933,7 +1751,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
         _checkpoint()
 
         def _ingest_rows(rows: list[Any], batch: list[dict[str, Any]]) -> list[str]:
-            """Apply one validated response; return shot ids whose answer was unauditable."""
             flagged: list[str] = []
             tile_map = {n: item for n, item in enumerate(batch, 1)}
             batch_shots = {str(item["shot_id"]) for item in batch}
@@ -1951,9 +1768,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 evidence_tags = _as_list(raw.get("evidence_tags"))
                 action_complete = raw.get("action_complete") is True
                 confidence = max(0.0, min(1.0, _number(raw.get("confidence"), 0.0)))
-                # A model can explicitly reject an empty scene with no visible
-                # selling point. Preserve that observation as unusable instead
-                # of repeatedly treating the absence of evidence as an error.
                 empty_rejection = raw.get("action_complete") is False and raw.get("evidence_tags") == []
                 if not description or not visual_tags or (not neutral and not evidence_tags and not empty_rejection) or confidence <= 0:
                     row["status"] = "pending_analysis"
@@ -1978,10 +1792,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     "analysis_source": _contact_sheet_source(),
                     "visual_observation_complete": True,
                     "status": "ready_for_matching" if action_complete else "pending_analysis",
-                    # DEMO_ACTIONS V0.2 素材侧字段。缺失时**不写键**（而不是写
-                    # None）—— demo_actions.judge() 靠「键不存在」区分「旧分析结果」
-                    # 与「模型明确说了没有动作/没有主体」，写 None 会把后者也当成
-                    # 未覆盖而放行。
                     **_demo_action_fields(raw),
                 })
                 if neutral:
@@ -2011,8 +1821,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 if (not action_complete and evidence_tags and from_model and _certified_segment(row)
                         and row.get("has_subject") is not False
                         and row.get("evidence_strength") in ("A", "B")):
-                    # 模型整条判未完成，但审核帧落在一段写明了结果的动作里；
-                    # 切的就是这段。进行中、没有结果的段不能顶替完成。
                     action_complete = True
                     row.update({"action_complete": True, "status": "ready_for_matching",
                                 "action_complete_source": "evidence_interval"})
@@ -2024,10 +1832,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                         row.pop(field, None)
                     row.pop("analysis_error", None)
                 elif not action_complete:
-                    # 视觉结果本身已通过校验（description/tags/confidence 齐全），
-                    # 这里只是动作状态不达标。必须显式写明原因，否则会被下面的
-                    # setdefault 盖上 "no validated vision result" —— 那行字会让人
-                    # 误以为视觉分析失败，实际不是。
                     row["analysis_error"] = (
                         "action_complete=false：模型判定该镜头动作未完成或画面非稳定展示状态，未进入匹配池")
                 else:
@@ -2042,7 +1846,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     _hold_text(row, wanted[:2])
                 else:
                     row["text_pass"] = "not_applicable" if _text_pass_enabled() else "disabled"
-                # Store visual success independently, even if OCR later fails.
                 _remember(shot_id)
             return flagged
 
@@ -2079,15 +1882,8 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                 continue
             responses.append({"batch": batch_index, "shot_count": len(rows)})
             unauditable.extend(_ingest_rows(rows, batch))
-            # Persist after every completed vision batch so a later timeout
-            # does not discard the understanding work that already finished.
             _flush_cache()
             _checkpoint()
-        # Fix 2026-11-10: an answer without auditable description/tags/confidence
-        # is never accepted. Re-ask that shot alone on its own sheet (new call
-        # identity, sequential = low concurrency), at most _reask_limit() times.
-        # If every answer stays unauditable, the shot leaves the candidate pool
-        # with a logged warning; a transport failure keeps it blocking.
         reask_log: list[dict[str, Any]] = []
         targets = [sid for sid in dict.fromkeys(unauditable)
                    if by_id[sid].get("analysis_error") == UNAUDITABLE_ERROR and shot_frames.get(sid)]
@@ -2167,10 +1963,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
             _checkpoint()
         text_total = len(text_requests)
         if vision_errors:
-            # A failed visual batch blocks the formal analysis. Save completed
-            # observations now and defer text calls until the failed visual
-            # evidence can be recovered, rather than spending calls on a run
-            # that cannot reach matching.
             analysis["text_pass"] = {"requested": text_total, "failed": 0,
                                      "errors": [], "status": "DEFERRED_VISUAL_ERRORS"}
             analysis["pending_items"] = list(analysis.get("pending_items", [])) + vision_errors
@@ -2232,8 +2024,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
                     payloads.append(payload)
             return text_index, (shot_id, items, payloads, text)
 
-        # 每个镜头的复核互不依赖，并发读；总并发仍受跨进程 vision 槽位约束。
-        # 结果只在主线程落到行上、写缓存与断点，避免多线程同时改同一份分析。
         workers = min(env_int("JY_VISION_TEXT_WORKERS", _requested_batch_workers(), minimum=1),
                       _requested_batch_workers(), max(1, text_total))
         _progress(report_dir, batch_workers=workers, requests_finished=0)
@@ -2249,7 +2039,6 @@ def _enrich_with_vision(manifest: dict[str, Any], analysis: dict[str, Any], repo
     apply_cross_shot_text(shots)
     analysis["text_pass"] = {"requested": len(text_requests),
                              "failed": len(text_errors), "errors": text_errors}
-    # Do not silently retain the placeholder output produced by the old flow.
     for row in shots:
         if row.get("status") != "ready_for_matching":
             row["status"] = "pending_analysis"
@@ -2277,7 +2066,6 @@ def _segments_text(shot: dict[str, Any]) -> str:
 
 def match_sentences(manifest: dict[str, Any], analysis: dict[str, Any], report_dir: Path,
                      *, timeout: int | None = None) -> dict[str, Any]:
-    """Use the same observed shot descriptions to rank each spoken sentence."""
     _vision_transport()
     if timeout is None:
         timeout = env_int("JY_VISION_TIMEOUT", 600, minimum=60)

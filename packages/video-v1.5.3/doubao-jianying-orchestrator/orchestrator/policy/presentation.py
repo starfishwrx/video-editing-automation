@@ -1,16 +1,9 @@
-"""Pixel-reviewed presentation phases, independent of claims and speed permits.
-
-A semantic evidence interval can be a static label. A presentation additionally
-protects the useful change into that view and its first readable landing. Old
-observations without phases stay usable; they are never promoted to phases.
-"""
 from __future__ import annotations
 
 import re
 
 
 def promotion_motion(text):
-    """Offer, bundle and stock-up narration uses a visible product change."""
     return bool(re.search(r"大促|直播间活动|品牌活动|买.{0,6}送|囤.{0,8}(量|货)|到手.{0,5}的量|"
                           r"(?:不是|不止)(?:一|两|三|[0-9]+)(?:包|箱|提|件|套)", str(text or "")))
 
@@ -44,7 +37,6 @@ change.before/after必须分别描述附图中实际看见的商品状态，prod
 
 
 def normalize(value, window, frame_times=None, *, allow_legacy=False):
-    """Validate one observed cycle. Timestamps always use the original source."""
     if not isinstance(value, dict) or value.get("schema") not in ({SCHEMA} | LEGACY_SCHEMAS if allow_legacy else {SCHEMA}):
         raise ValueError("PRESENTATION_SCHEMA_INVALID")
     if value.get("kind") != "dynamic":
@@ -87,7 +79,6 @@ def get(value):
 
 
 def cut_errors(value, start_us, end_us):
-    """No speed/identity judgement here; callers apply their existing contracts."""
     try:
         p = get(value)
     except ValueError as exc:

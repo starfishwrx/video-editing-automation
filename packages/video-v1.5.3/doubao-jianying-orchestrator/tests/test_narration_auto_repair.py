@@ -1,4 +1,3 @@
-"""Short narration recovery preserves voice and sentence-binding boundaries."""
 import math
 import os
 import json

@@ -1,18 +1,4 @@
 # -*- coding: utf-8 -*-
-"""Windows 脚本流水线的单任务执行器，由定时入口或 dispatcher 调用。
-
-逐条消费 `work/batch_queue.json`：
-  enumerate materials -> manifest -> build x count -> independent QC
-  -> ship(unс 分发) -> 进度写 `work/batch_progress.jsonl` -> 结果写
-  `work/<record_id>/done.json`。
-正式草稿通过本机自动验收后分发和回写；预览仅保留本地。
-失败/部分失败写入本机证据，有配置时回写失败状态。
-
-原则：
-- 任务之间互不影响：单条失败记 `error` + 证据（stderr 尾部/退出码），继续下一条。
-- 幂等：任何阶段重跑不产生半成品（report dir 按 task 复用，TTS/素材缓存命中）。
-- 凭据不出渲染机：NAS 挂载委托部署环境配置的外部脚本，源码不保存凭据。
-"""
 from __future__ import annotations
 
 from tools.process_liveness import assert_process_alive as _assert_process_alive
@@ -41,9 +27,6 @@ from tools.acceptance.finalization import DeliveryContext
 from tools.acceptance.delivery_gate import requested_mode, local_preview
 
 try:
-    # Windows OpenSSH sessions may expose a GBK console even though the
-    # pipeline and provider responses are UTF-8.  A replacement character in
-    # a model/error message must never crash the worker while it is logging.
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except (AttributeError, ValueError):
@@ -89,7 +72,6 @@ def _pipeline_version() -> str:
 
 
 def _runtime_facts(task: dict | None = None) -> dict:
-    """Capture the execution surface that produced a batch receipt."""
     if str(SKILL) not in sys.path:
         sys.path.insert(0, str(SKILL))
     from orchestrator.runtime.task_log import runtime_facts
@@ -104,7 +86,6 @@ def _runtime_facts(task: dict | None = None) -> dict:
 
 
 def _payload_sha256(payload: object) -> str:
-    """Hash a JSON payload with stable ordering for run-to-input correlation."""
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -138,19 +119,8 @@ def _env_int(name: str, default: int, minimum: int) -> int:
         return default
 
 
-# A single build attempt must fit the calibrated per-host timeout, but a
-# transient provider failure (402/502/503/429/timeout) must never stop the
-# queue nor fake an OK.  The per-draft loop retries a bounded number of times
-# and escalates strategy each attempt (fresh vision -> reuse analysis ->
-# larger timeout).  When attempts are exhausted the task is recorded as a
-# real ERROR/PARTIAL with evidence, never as OK.
 BUILD_TIMEOUT_SECONDS = _env_int("JY_BUILD_TIMEOUT_S", 7200, 60)
 MAX_DRAFT_ATTEMPTS = _env_int("JY_MAX_DRAFT_ATTEMPTS", 3, 1)
-# Per-task wall-clock budget so an oversized material pool (e.g. 526 fresh
-# vision sources) cannot stall the whole queue: once the budget is spent the
-# worker stops retrying that task and records an explicit BLOCKED failure,
-# then continues.  Default 3600s; raise via JY_TASK_BUDGET_S to allow a
-# genuinely large but healthy task to finish.
 TASK_BUDGET_SECONDS = _env_int("JY_TASK_BUDGET_S", 1200, 60)
 TIMEOUT_ESCALATION_MULT = _env_int("JY_TIMEOUT_ESCALATION", 2, 1)
 TRANSIENT_BUILD_MARKERS = queue_contracts.TRANSIENT_BUILD_MARKERS
@@ -164,9 +134,6 @@ def log(*args):
         try:
             print(line, flush=True)
         except (OSError, UnicodeError):
-            # A redirected Windows/SSH console may reject a GBK byte sequence
-            # or close while the build is still running. Logging must never
-            # replace the real build/validation failure with worker ERROR.
             try:
                 sys.stdout.write(line.encode("unicode_escape", errors="backslashreplace").decode("ascii") + "\n")
                 sys.stdout.flush()
@@ -185,7 +152,6 @@ def progress(entry: dict):
     try:
         _write_status_snapshot()
     except Exception as exc:  # noqa: BLE001
-        # Status publication must never stop the production worker.
         log("STATUS_SNAPSHOT_WARN %s" % exc)
 
 
@@ -198,7 +164,6 @@ def _read_json(path: pathlib.Path) -> dict:
 
 
 def _acquire_record_lock(task_dir: pathlib.Path, run_id: str) -> pathlib.Path:
-    """Prevent two worker processes from touching one record at once."""
     lock_path = task_dir / ".task_run.lock"
     payload = {"pid": os.getpid(), "process_created_at": process_created_at(os.getpid()), "run_id": run_id,
                "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -243,7 +208,6 @@ def _release_record_lock(lock_path: pathlib.Path | None, run_id: str) -> None:
 
 
 def _qc_state(task_dir: pathlib.Path, drafts: list[str], done: dict) -> tuple[str, int, list[str]]:
-    """Summarize QC without allowing missing reports to look like RUNNING."""
     reports = []
     qc_refs = done.get("qc_reports") or []
     for index, draft in enumerate(drafts, 1):
@@ -273,7 +237,6 @@ def _qc_state(task_dir: pathlib.Path, drafts: list[str], done: dict) -> tuple[st
 
 
 def _record_lock_is_live(task_dir: pathlib.Path) -> bool:
-    """A lock owned by a live, matching process identifies another worker."""
     owner = _read_json(task_dir / ".task_run.lock")
     try:
         pid = int(owner.get("pid") or 0)
@@ -286,7 +249,6 @@ def _record_lock_is_live(task_dir: pathlib.Path) -> bool:
 
 
 def _write_status_snapshot() -> None:
-    """Serialize read, reduction and atomic publication across worker processes."""
     if str(SKILL) not in sys.path:
         sys.path.insert(0, str(SKILL))
     from orchestrator.file_safety import file_lock
@@ -295,7 +257,6 @@ def _write_status_snapshot() -> None:
 
 
 def _write_status_snapshot_locked() -> None:
-    """Terminal done.json beats old start events unless a fresh owner is live."""
     latest: dict[str, dict] = {}
     if PROGRESS.is_file():
         for raw in PROGRESS.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -373,8 +334,6 @@ def video_files(material_dir: str) -> list[str]:
     if not d.is_dir():
         return []
     hits = []
-    # 素材目录可能是「父目录/日期子目录/文件」两级结构（实测：闪闪洗脸巾\2026.09.15），
-    # 只列顶层会漏子目录；递归但限制深度为 3，避免把无关内容卷进来。
     for p in sorted(d.rglob("*")):
         if not p.is_file():
             continue
@@ -388,7 +347,6 @@ def video_files(material_dir: str) -> list[str]:
 
 
 def task_video_files(task: dict) -> list[str]:
-    """Use the same explicit inventory for preparation and draft building."""
     nested = task.get("manifest") if isinstance(task.get("manifest"), dict) else {}
     top_level = "material_sources" in task
     nested_level = "material_sources" in nested
@@ -414,7 +372,6 @@ def task_video_files(task: dict) -> list[str]:
 
 
 def calibrated_source_limit() -> int | None:
-    """Read the render host's last verified source limit, if available."""
     try:
         data = json.loads(CAPACITY_PROFILE.read_text(encoding="utf-8"))
         limit = int(data.get("safe_source_limit") or 0)
@@ -424,7 +381,6 @@ def calibrated_source_limit() -> int | None:
 
 
 def validate_visual_match(report_dir: pathlib.Path) -> tuple[bool, str]:
-    """Fail closed unless every selected script claim has real visual evidence."""
     analysis_path = report_dir / "shot_candidates.json"
     match_path = report_dir / "shot_match_report.json"
 
@@ -461,7 +417,7 @@ def validate_visual_match(report_dir: pathlib.Path) -> tuple[bool, str]:
         candidates = {s.get("shot_id"): s for s in analysis.get("shots", []) if isinstance(s, dict)}
         for index, segment in enumerate(segments, 1):
             if mixed_rule_ai and isinstance(segment, dict) and segment.get("selection_mode") != "ai_editor" and "ai_selection" not in segment:
-                continue  # Rule segments still pass every legacy check below.
+                continue
             if not isinstance(segment, dict) or segment.get("selection_mode") != "ai_editor":
                 return False, "VISUAL_MATCH_BLOCKED: mixed AI/legacy segments"
             check = contract.validate_segment_receipt(segment, index=index, verify_source=True, manifest=match.get("manifest"))
@@ -537,10 +493,6 @@ def validate_visual_match(report_dir: pathlib.Path) -> tuple[bool, str]:
     coverage = match.get("claim_gate_coverage") or {}
     if (coverage.get("certification") != "CERTIFIED"
             or coverage.get("validation_passed") is not True):
-        # Preview delivery is explicitly allowed to carry a related,
-        # lower-confidence shot.  The selected segment/path/description
-        # checks below still reject broken or empty media; this branch only
-        # stops the claim-gate certification from blocking the whole queue.
         if not preview_mode:
             return False, "VISUAL_MATCH_BLOCKED: claim gate not certified (%s)" % str(
                 coverage.get("uncertified_reasons") or coverage.get("coverage_status") or "missing")
@@ -685,9 +637,6 @@ def run_build(manifest: dict, report_dir: pathlib.Path, draft_name: str, *,
                         or pathlib.Path(sig["path"]).stat().st_mtime_ns != sig["mtime_ns"] for sig in inventory):
                     reusable = []
             if reusable:
-                # The orchestrator consumes inline `shot_analysis`; the old
-                # `shot_analysis_file` manifest key was ignored, so retries
-                # re-ran vision despite a persisted candidate report.
                 manifest["shot_analysis"] = {"shots": cached_shots}
                 if isinstance(cached_payload.get("warnings"), list):
                     manifest["shot_analysis"]["warnings"] = cached_payload["warnings"]
@@ -755,13 +704,6 @@ def run_build(manifest: dict, report_dir: pathlib.Path, draft_name: str, *,
 
 
 def run_post_draft_qc(draft_dir: pathlib.Path, report_dir: pathlib.Path) -> dict:
-    """Run the independent ChatCut-style visual acceptance after build.
-
-    The build/match gate checks the plan. This second gate reads the generated
-    JianYing draft and fresh frames from the actual placed source ranges, then
-    runs an independent visual judgment. It is deliberately after build and
-    before NAS shipping.
-    """
     output = report_dir / "draft_visual_qc.json"
     def finish(payload: dict) -> dict:
         from orchestrator.file_safety import atomic_write_text
@@ -807,10 +749,6 @@ def run_post_draft_qc(draft_dir: pathlib.Path, report_dir: pathlib.Path) -> dict
                            text=True, encoding="utf-8", errors="replace",
                            timeout=stage_timeout + 30)
     except subprocess.TimeoutExpired as exc:
-        # A provider timeout is not the same as a visual mismatch.  The draft
-        # has already passed the build/match gate; archive it as an explicitly
-        # uncertified preview so one slow QC call cannot rebuild the same draft
-        # and block the queue.  Other QC failures remain hard blockers.
         return finish({"rc": 2, "status": "UNCERTIFIED_TIMEOUT",
                 "message": "POST_DRAFT_VISION_QC_TIMEOUT: post-draft visual QC timeout (%ss); draft retained for deferred QC" % exc.timeout,
                 "output": str(output), "nonblocking_timeout": True,
@@ -861,11 +799,6 @@ def reread_disputed_draft(draft, report_dir, first, fingerprint):
 
 
 def resume_task_qc(task: dict, *, delivery_only: bool = False) -> dict:
-    """Resume retained final drafts through QC and the existing delivery gates.
-
-    This entry never invokes TTS, shot selection or draft construction. An
-    unfinished requested output remains PARTIAL rather than being synthesized.
-    """
     if str(SKILL) not in sys.path:
         sys.path.insert(0, str(SKILL))
     from orchestrator.file_safety import atomic_write_text
@@ -932,7 +865,6 @@ def resume_task_qc(task: dict, *, delivery_only: bool = False) -> dict:
 
 def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
              frozen: dict | None = None, *, context: DeliveryContext | None = None) -> dict:
-    """Ship a verified copy so path rewriting never mutates the reviewed draft."""
     skill = context.skill_root if context else SKILL
     work = context.work_root if context else WORK
     python = context.python if context else PY
@@ -1006,7 +938,6 @@ def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
 
 
 def _save_frozen_task(task_dir: pathlib.Path, task: dict, frozen: dict) -> None:
-    """Persist exactly the normalized task bound to the active run contract."""
     if (str(task.get("task_id") or task.get("record_id") or "").strip() != str(frozen.get("task_id") or "")
             or production_eval.digest(task) != frozen.get("task_sha256")):
         raise ValueError("TASK_CONTRACT_CONTENT_MISMATCH")
@@ -1015,7 +946,6 @@ def _save_frozen_task(task_dir: pathlib.Path, task: dict, frozen: dict) -> None:
 
 
 def _frozen_shot_note_overrides(task_dir: pathlib.Path, task: dict, remark_field: str) -> dict:
-    """Carry new selection policy and numbering through retries without reinterpreting old tasks."""
     path = task_dir / "shot_notes_binding.json"
     force_rebuild = bool(task.get("force_rebuild"))
     if path.exists():
@@ -1046,9 +976,6 @@ def _frozen_shot_note_overrides(task_dir: pathlib.Path, task: dict, remark_field
                     raise OSError("SHOT_NOTES_BINDING_ARCHIVE_CONFLICT")
         except (OSError, UnicodeDecodeError, TypeError, json.JSONDecodeError) as exc:
             raise ValueError("SHOT_NOTES_BINDING_INVALID") from exc
-    # Tasks frozen by older workers did not forward these notes; preserve their
-    # existing manifest and recovery identity. Dispatcher writes task.json even
-    # for a brand-new record, so only actual run checkpoints prove prior work.
     report = task_dir / "report"
     done = _read_json(task_dir / "done.json")
     old_generation = (bool(done.get("drafts") or done.get("local_only_drafts") or done.get("qc_reports"))
@@ -1092,7 +1019,6 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
 
 
 def publish_failure_notification(task_dir: pathlib.Path) -> dict:
-    """Best-effort failure status/feedback; never blocks the production queue."""
     task_path = task_dir / "task.json"
     done_path = task_dir / "done.json"
     if not CLOSED_LOOP_TOOL.is_file() or not CLOSED_LOOP_POLICY.is_file():
@@ -1114,8 +1040,6 @@ def publish_failure_notification(task_dir: pathlib.Path) -> dict:
             task_dir.name, payload.get("ok"), payload.get("feedback_only_ok")))
         return payload
     except Exception as exc:  # noqa: BLE001
-        # The task is already durably failed in done.json.  A notification
-        # outage must not hold the next queue item.
         log("FAILURE_NOTIFICATION_DEFERRED record=%s reason=%s" % (task_dir.name, exc))
         return {"ok": False, "reason": str(exc)}
 
@@ -1130,7 +1054,6 @@ def _analysis_report(directory):
 
 
 def reusable_analysis_rows(candidate_report: pathlib.Path) -> tuple[int, int]:
-    """Count auditable rows in an incremental shot report for retry reuse."""
     try:
         payload = json.loads(candidate_report.read_text(encoding="utf-8"))
         shots = payload.get("shots") or [] if isinstance(payload, dict) else []
@@ -1143,14 +1066,6 @@ def reusable_analysis_rows(candidate_report: pathlib.Path) -> tuple[int, int]:
 
 
 def existing_task_has_nonpass_qc(task_dir: pathlib.Path) -> bool:
-    """Detect stale OK markers whose persisted visual QC is not PASS.
-
-    A resumed task must not trust ``done.json.status == OK`` by itself:
-    older workers could retain a draft after a post-draft timeout and then
-    incorrectly promote the task to OK on the next single-step run.
-    Missing QC files are kept backward-compatible; an existing non-PASS file
-    is an explicit reason to re-check the draft.
-    """
     done = _read_json(task_dir / "done.json")
     drafts = [str(item) for item in (done.get("drafts") or [])]
     if not drafts:
@@ -1169,7 +1084,6 @@ def existing_task_has_nonpass_qc(task_dir: pathlib.Path) -> bool:
 
 def prior_draft_requires_recheck(task_dir: pathlib.Path, index: int,
                                  base_draft: str, previous: dict) -> bool:
-    """Return whether a retained draft has unresolved acceptance evidence."""
     deferred = set()
     for raw in (previous.get("deferred_draft_indices") or []):
         try:
@@ -1212,21 +1126,12 @@ def _qc_selection_matches(report, segments):
 def qc_rejected_shots_from_report(rd: pathlib.Path, report: dict | None = None, *,
                                   expected_sources: list[dict] | None = None,
                                   include_non_direct: bool = False) -> dict:
-    """Map QC-failed sentences to the exact shot ids the draft used there.
-
-    Only rows whose QC claim text equals the match-report sentence are used;
-    an ambiguous mapping is skipped rather than guessed.
-    """
     report = report if report is not None else _read_json(rd / "draft_visual_qc.json")
     segments = _read_json(rd / "shot_match_report.json").get("segments") or []
     if not _qc_selection_matches(report, segments):
         return {}
     out = {}
     for row in (report or {}).get("model_review") or []:
-        # Only an explicit semantic mismatch excludes the source. An
-        # insufficient or degraded cut stays on the same shot: the action
-        # may continue past the window, so the sentence is re-looked at
-        # instead of the material being discarded.
         if not isinstance(row, dict):
             continue
         level = row.get("match_level")
@@ -1261,11 +1166,6 @@ def qc_rejected_shots_from_report(rd: pathlib.Path, report: dict | None = None, 
 
 
 def same_shot_recut_window(segment: dict, shot: dict) -> dict | None:
-    """Move one sentence to the part of the same shot that the cut left out.
-
-    The returned interval is evidence the next window has to cover. It is not
-    a rejected shot. A cut that already reaches the action result returns None.
-    """
     if not isinstance(segment, dict) or not isinstance(shot, dict):
         return None
     if segment.get("shot_id") and shot.get("shot_id") and str(segment["shot_id"]) != str(shot["shot_id"]):
@@ -1322,7 +1222,6 @@ def same_shot_recut_window(segment: dict, shot: dict) -> dict | None:
 
 
 def same_shot_recut_windows(rd: pathlib.Path, report: dict | None, *, expected_sources=None) -> dict:
-    """Sentences whose same source continues past the cut that QC reviewed."""
     levels = {"INSUFFICIENT_EVIDENCE", "ACCEPTABLE_DEGRADED"}
     segments = _read_json(rd / "shot_match_report.json").get("segments") or []
     if not _qc_selection_matches(report, segments):
@@ -1357,7 +1256,6 @@ def same_shot_recut_windows(rd: pathlib.Path, report: dict | None, *, expected_s
 
 
 def _qc_binding_covers_source(actual_path: str, selection_identity, bound_rows) -> bool:
-    """The selector's original file, or the draft-local copy QC actually reviewed."""
     identities = [row.get("identity") for row in bound_rows if isinstance(row, dict)]
     if selection_identity in identities:
         return True
@@ -1369,12 +1267,6 @@ def _qc_binding_covers_source(actual_path: str, selection_identity, bound_rows) 
 
 
 def qc_refill_feedback_from_report(rd: pathlib.Path, report: dict, targets, *, expected_sources) -> dict:
-    """Use only a validated QC bound to its draft and the target's real source.
-
-    A localized media copy counts when QC bound that copy and its bytes match
-    the selector's original file. Observations guide candidate retrieval and
-    pixel review; they never certify another shot or change the QC grade.
-    """
     if not isinstance(report, dict) or not targets:
         return {}
     response = report.get("response_contract") or {}
@@ -1443,7 +1335,6 @@ def qc_refill_feedback_from_report(rd: pathlib.Path, report: dict, targets, *, e
 
 
 def action_refill_controls(rd, report, *, expected_sources):
-    """Route independently bound action failures; a late reveal retains its source."""
     if any(isinstance(row, dict) and row.get("action_repair") == "review"
            for row in report.get("model_review") or []):
         return None
@@ -1467,7 +1358,6 @@ def action_refill_controls(rd, report, *, expected_sources):
 
 
 def retain_failed_windows(current, previous):
-    """Carry forward only the same claim's bound crop exclusions."""
     for key, item in current.items():
         old = previous.get(key) or {}
         if old.get("claim") == item.get("claim"):
@@ -1481,7 +1371,6 @@ def retain_failed_windows(current, previous):
 
 
 def qc_current_refill_feedback(rd: pathlib.Path, report: dict, *, expected_sources) -> dict | None:
-    """Return the current failed rows only after every sentence binds to this draft."""
     segments = _read_json(rd / "shot_match_report.json").get("segments") or []
     rows = report.get("model_review") or [] if isinstance(report, dict) else []
     indices = [row.get("index") for row in rows if isinstance(row, dict)]
@@ -1497,7 +1386,6 @@ def qc_current_refill_feedback(rd: pathlib.Path, report: dict, *, expected_sourc
 
 
 def qc_rejection_identity(manifest: dict) -> dict:
-    """Bind retry exclusions to editing inputs and the actual local sources."""
     transient = {"draft_name", "force_overwrite", "parent_run_id", "recovery_stage",
                  "shot_analysis_file", "shot_analysis", "_selection_attempt",
                  "qc_rejected_shots", "ai_refill_indices", "ai_refill_feedback", "variant_index", "variant_count",
@@ -1515,7 +1403,6 @@ def qc_rejection_identity(manifest: dict) -> dict:
 
 
 def save_qc_rejections(rd: pathlib.Path, identity: dict, rejected: dict, repair_indices=None, feedback=None, active_feedback=None) -> None:
-    """Checkpoint before another build can overwrite the latest QC evidence."""
     from orchestrator.file_safety import atomic_write_text
     atomic_write_text(rd / "qc_rejected_shots.json", json.dumps({
         "schema": "sentence-qc-rejections-v1", "identity": identity,
@@ -1542,17 +1429,12 @@ def restore_qc_rejections(rd: pathlib.Path, manifest: dict) -> tuple[dict, dict]
             if (isinstance(key, str) and key.isdecimal() and int(key) > 0
                     and isinstance(values, list) and all(isinstance(v, str) and v for v in values)):
                 rejected[int(key)] = set(values)
-    # Recover a crash after QC wrote its report but before our checkpoint. Old
-    # reports are usable only with the same input and still-current source receipts.
     report = _read_json(rd / "draft_visual_qc.json")
     match = _read_json(rd / "shot_match_report.json")
     prior_input = match.get("input_manifest")
     input_matches = (isinstance(prior_input, dict)
                      and qc_rejection_identity(prior_input)["manifest_sha256"] == identity["manifest_sha256"])
     if not input_matches and isinstance(prior_input, dict):
-        # Selection-only recovery enriches the CLI input with frozen audio and
-        # planning fields. Bind that exact derived input back to its original
-        # worker request; do not discard arbitrary editorial fields to match it.
         frozen = _read_json(rd / "selection_resume.json")
         recovery = _read_json(rd / "selection_recovery_state.json")
         original, prepared = frozen.get("input_manifest"), frozen.get("manifest")
@@ -1565,8 +1447,6 @@ def restore_qc_rejections(rd: pathlib.Path, manifest: dict) -> tuple[dict, dict]
             input_matches = (prior_input == expected
                              and qc_rejection_identity(original)["manifest_sha256"] == identity["manifest_sha256"])
     if not input_matches and isinstance(prior_input, dict) and prior_input.get("ai_refill_indices"):
-        # A refill reuses the original frozen sentence/audio snapshot; accept
-        # its enriched input only if reconstructing that snapshot matches it.
         try:
             from tools.workflow import selection_recovery
             controls = {key: prior_input[key] for key in ("draft_name", "ai_refill_indices", "qc_rejected_shots", "ai_refill_feedback")
@@ -1603,14 +1483,11 @@ def restore_qc_rejections(rd: pathlib.Path, manifest: dict) -> tuple[dict, dict]
         active_feedback = {key: value for key, value in active_feedback.items()
                            if value.get("match_level") in {"MISMATCH", "INSUFFICIENT_EVIDENCE", "ACCEPTABLE_DEGRADED", "MATERIAL_GAP"}}
     feedback.update(active_feedback)
-    # Historical observations remain in the checkpoint, but only fresh bindings
-    # may guide another selection after the matched source has changed.
     save_qc_rejections(rd, identity, rejected, repair_indices, feedback, active_feedback)
     return identity, rejected
 
 
 def build_progress_inputs(manifest: dict, analysis_file: str | None, repair_indices) -> dict:
-    """Track meaningful candidates/observations rather than output names or errors."""
     analysis = _read_json(pathlib.Path(analysis_file)) if analysis_file else {}
     fields = ("shot_id", "video", "source_start", "source_end", "visual_description",
               "description", "action", "object", "result", "evidence_intervals",
@@ -1774,7 +1651,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             "product": str(task.get("product") or "").strip(),
             "category": str(task.get("category") or "").strip(),
             **queue_contracts.task_product_fields(task),
-            # Feedback guides editing; independent QC must verify the result.
             "revision_feedback": str(task.get("revision_feedback") or task.get("issue") or "").strip(),
             "voice": str(task.get("voice") or "").strip(),
             "voice_tempo": task.get("voice_tempo"),
@@ -1784,9 +1660,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             "batch_id": str(task.get("batch_id") or task.get("batch_identity")
                              or task.get("worker_batch_identity") or os.environ.get("JY_EDIT_BATCH_ID")
                              or task.get("task_id") or rid),
-            # 音色/BGM 已由飞书表格给定（运营已选定），等于运营侧确认，必须显式
-            # 声明 —— 否则引擎会进 audio_selection_gate，要求可播放的试听候选，
-            # 批量环境下会直接 BGM_PREVIEW_UNAVAILABLE。与 R3 可跑通稿口径一致。
             "audio_selection_confirmed": True,
             "material_sources": sources,
             "source_selection": selection_info,
@@ -1805,8 +1678,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
         generation = _frozen_shot_note_overrides(tdir, task, shot_notes.remark_field())
         overrides = queue_contracts.task_runtime_overrides(task)
         if generation.get("source_reuse_policy") != "strict-v1":
-            # Older queue snapshots never forwarded these two task fields.
-            # A resumed selection must keep its original logical input.
             overrides.pop("max_source_reuse", None)
             overrides.pop("max_absorb_demo_speed", None)
         manifest.update(overrides)
@@ -1843,8 +1714,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             sources = manifest["material_sources"]
         runtime_root = pathlib.Path(os.environ.get("JY_EVAL_RUNTIME_ROOT", str(PIPE_ROOT)))
         runtime_identity = production_eval.runtime_identity(runtime_root)
-        # A run-specific freeze precedes TTS, vision and draft generation. It
-        # does not alter any retained historical contract or approval.
         frozen = production_eval.freeze(task, run_id, [pathlib.Path(p) for p in sources],
                                          runtime_identity, mode="enforce")
         _save_frozen_task(tdir, task, frozen)
@@ -1859,9 +1728,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
         distribution_receipts = []
         qc_gaps = []
         analysis_cache = None
-        # A partial task may already have shipped draft 1 before the queue
-        # moved on.  Recover its validated candidate report so draft 2/3 do
-        # not re-run the entire visual scan from scratch.
         existing_report = _analysis_report(tdir / "report" / base_draft)
         if existing_report.exists():
             reusable_count, shot_count = reusable_analysis_rows(existing_report)
@@ -1879,9 +1745,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                     analysis_cache = str(shared_path)
                     log("reuse shared shot analysis rows=%d/%d: %s" % (
                         reusable_count, shot_count, analysis_cache))
-        # A large candidate pool is scanned in full, but it must not monopolise
-        # the only queue worker. Keep a shorter wall-clock slice for oversized
-        # pools; the retained material cache/report makes the next pass cheap.
         task_budget_seconds = max(0, int(task_deadline - task_started))
         log("task_wall_clock_budget=%ss candidate_pool=%d" % (
             task_budget_seconds, len(sources)))
@@ -1889,9 +1752,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             repair_visual_missing_indices = set()
             name = base_draft if i == 1 else f"{base_draft}-{i}"
 
-            # A partial task is resumable: keep already shipped drafts and only
-            # retry the missing slot.  Without this, a timeout on draft 3 would
-            # rebuild/re-upload drafts 1 and 2 on the next queue pass.
             if i <= len(previous_drafts):
                 prior = previous_drafts[i - 1]
                 needs_recheck = prior_draft_requires_recheck(
@@ -1932,8 +1792,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             qc_result = None
             last_failure = None
             from tools.workflow import selection_recovery
-            # Restore uses the same per-draft controls that the build freezes.
-            # They are part of the logical input, including on a warm worker.
             variant_controls = {"variant_index": i - 1, "variant_count": count,
                                 "variant_pool_size": min(5, max(3, count)),
                                 "variant_score_tolerance": 8}
@@ -1957,30 +1815,13 @@ def process_task(task: dict, *, retry_partial: bool = False,
                 applied_repair_indices = frozenset(repair_visual_missing_indices)
                 applied_rejections = frozenset((k, s) for k, v in qc_rejected.items() for s in v)
                 applied_recuts = set(seen_recut_windows)
-                # Escalating strategies so one broken build never repeats
-                # identically.  The first draft may scan the pool once; all
-                # later drafts reuse that validated analysis, and retries
-                # keep reusing it.  This skips repeated relay stalls and
-                # makes three variants share one material-understanding pass.
-                # Hard visual blockers are recorded, never faked as OK.
-                #
-                # Each attempt writes to a brand-new draft name so a partially
-                # created draft from a failed attempt can never collide with the
-                # next attempt (剪映 rejects "target draft already exists").
                 a_name = f"{name}-{run_id[-8:]}-a{attempt}"
                 if (DRAFTS / a_name).exists():
-                    # Never overwrite an orphan from a previous interrupted run.
                     a_name = f"{a_name}-{uuid.uuid4().hex[:8]}"
-                # Once a candidate analysis has been validated, reuse it for
-                # every later draft in this task.  Re-running the same pool
-                # for draft 2/3 was the main source of queue-wide delays.
                 reuse = analysis_cache
                 timeout = BUILD_TIMEOUT_SECONDS
                 if attempt >= 2 and (not reuse or attempt >= 3):
                     timeout = BUILD_TIMEOUT_SECONDS * TIMEOUT_ESCALATION_MULT
-                # Never exceed the per-task wall-clock budget; a task that
-                # cannot finish inside it is recorded as BLOCKED and the queue
-                # moves on instead of being stalled by an oversized pool.
                 remaining = int(task_deadline - time.time())
                 if remaining < 120:
                     last_failure = {
@@ -1993,9 +1834,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                 timeout = min(timeout, remaining)
                 try:
                     build_manifest = dict(manifest)
-                    # Same-script variants must share one analysis cache but
-                    # receive a deterministic rotation index. The allocator
-                    # may rotate only within a near-tied, gate-valid pool.
                     build_manifest.update(variant_controls)
                     draft_only = (not (force_rebuild and attempt == 1)
                                   and selection_recovery.draft_pending(rd))
@@ -2015,8 +1853,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         build_manifest["ai_refill_indices"] = sorted(repair_visual_missing_indices)
                         build_manifest["ai_refill_feedback"] = repair_feedback
                     if qc_rejected:
-                        # Re-select a different pixel-reviewed shot for each
-                        # QC-rejected sentence; never blank or re-use it.
                         build_manifest["qc_rejected_shots"] = {
                             str(k): sorted(v) for k, v in sorted(qc_rejected.items())}
                         log("post-draft visual repair: reselect sentences excluding rejected shots=%s" %
@@ -2148,9 +1984,8 @@ def process_task(task: dict, *, retry_partial: bool = False,
                                 last_failure.update(phase="post_draft_qc", failed_stage="qc", resume_stage="qc",
                                                     retryable=True, type="uncertified_qc", failure_class="vision",
                                                     failure_code="QC_OBSERVATION_UNVERIFIED", draft=a_name)
-                                break  # A failed/unbound endpoint call cannot authorize a new selection.
+                                break
                             else:
-                                # Older reports can lack a complete per-sentence binding.
                                 for key, ids in qc_rejected_shots_from_report(rd, report, expected_sources=sources).items():
                                     qc_rejected.setdefault(key, set()).update(ids)
                                 repair_feedback.update(qc_refill_feedback_from_report(
@@ -2171,10 +2006,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         if res.get("stage_retry_exhausted"):
                             log("selection stage recovery stopped; no full-build fallback")
                             break
-                        # A new sentence, a semantic mismatch, or the same shot
-                        # continuing past this cut can all open another look.
-                        # The same material is kept. The attempt cap still stops
-                        # a sentence whose window no longer has anything left.
                         fresh_recuts = {index: window for index, window in recut_windows.items()
                                         if (index, window["shot_id"], window["start"], window["end"]) not in applied_recuts
                                         and isinstance(repair_feedback.get(str(index)), dict)} if qc_result else {}
@@ -2192,24 +2023,13 @@ def process_task(task: dict, *, retry_partial: bool = False,
                                                 failed_stage="qc", draft=a_name)
                             log("QC has no new repair window; retain draft for QC recovery")
                             break
-                        # `vision_analyzer` has already performed its single
-                        # bounded provider retry.  Re-running the complete
-                        # build here would turn one service retry into a
-                        # hidden second full vision pass.
                         vision_stage_failed = any(marker in failure_text.upper()
                                                   for marker in ("VISION_CALL_FAILED", "VISION_JSON_INVALID"))
                         if vision_stage_failed and not qc_repairable:
                             log("vision stage exhausted its bounded retry; stop current task")
                             break
-                        # Deterministic semantic/timing/environment/UI failures
-                        # are not provider retries.  Re-running the full draft
-                        # only repeats the same blocker and used to consume the
-                        # whole task budget.
                         if cls.get("deterministic_block") and not qc_repairable:
                             break
-                        # A temporary vision/provider outage gets at most one
-                        # bounded retry.  Later attempts must be a directed
-                        # stage recovery, not another full build.
                         if cls["transient"] and attempt >= 2 and not qc_repairable:
                             break
                         if cls["vision_hard"] and attempt >= 2 and not qc_repairable:
@@ -2217,10 +2037,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         if attempt >= MAX_DRAFT_ATTEMPTS:
                             break
                         continue
-                    # A timeout is an explicit lack of visual certification,
-                    # not a shippable preview. Keep the local draft for a
-                    # later QC pass, record the deferment, and advance the
-                    # queue without calling ship_distribute.
                     if qc_result and qc_result.get("status") == "UNCERTIFIED_TIMEOUT":
                         qc_reports.append({"draft": a_name,
                                            "status": "UNCERTIFIED_TIMEOUT",
@@ -2257,9 +2073,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         a_name, package_gate.get("video_tracks"),
                         package_gate.get("video_segments"),
                         package_gate.get("resolved_video_media")))
-                    # Degraded/gapped visual QC is a usable preview, never a
-                    # formal delivery. Retain the verified local draft and
-                    # release the queue; do not send it to NAS or table write.
                     if qc_result and (qc_result.get("status") in {"PASS_WITH_DEGRADED", "PASS_WITH_GAPS"}
                                       or local_preview(task, qc_result)):
                         preview_status = qc_result.get("status")
@@ -2279,8 +2092,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         log("DRAFT %d/%d retained as %s preview; NAS shipping blocked: %s" % (
                             i, count, preview_status, a_name))
                         break
-                    # All drafts remain local until the shared task-level gate has
-                    # revalidated QC, package validity and output identity.
                     drafts.append(a_name)
                     local_only_drafts.append(a_name)
                     if qc_result is not None:
@@ -2418,9 +2229,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
             _release_record_lock(record_lock, run_id)
             return
 
-        # finalize_closed_loop writes the verified grouped path and table receipt
-        # into done.json. Preserve those fields instead of overwriting them with
-        # the older flat-list success payload.
         existing_done = {}
         try:
             existing_done = json.loads(done.read_text(encoding="utf-8"))
@@ -2447,8 +2255,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
         _release_record_lock(record_lock, run_id)
     except Exception as exc:  # noqa: BLE001
         tb = traceback.format_exc(limit=3)
-        # A preflight error can happen before the per-draft loop. Never erase
-        # drafts already shipped by an earlier PARTIAL attempt.
         preserved_status = "PARTIAL" if previous_drafts else "ERROR"
         failure_rows = [{"phase": "preflight", "type": "error", "message": str(exc)}]
         error_payload = {
@@ -2478,12 +2284,6 @@ def process_task(task: dict, *, retry_partial: bool = False,
 
 
 def _parallel_eligible(task: dict) -> bool:
-    """Allow safe retry rows into the bounded two-task trial.
-
-    A retry is safe to overlap only when `_parallel_pair_safe` proves that the
-    title and material pool are distinct. Each task still owns its own report,
-    cache keys and draft name; the worker remains capped at two processes.
-    """
     rid = str(task.get("record_id") or "").strip()
     if not rid:
         return False
@@ -2516,7 +2316,6 @@ def select_queue_for_single_run(queue: list[dict], *,
 
 
 def _queue_preflight(task: dict) -> dict:
-    """Check static queue inputs before starting the selected task."""
     issues = []
     try:
         requested_mode(task)
@@ -2553,7 +2352,6 @@ def _queue_preflight(task: dict) -> dict:
 
 
 def _record_queue_preflight_block(task: dict, prior: dict, preflight: dict) -> dict:
-    """Persist a blocking receipt without entering generation or vision."""
     rid = str(task.get("record_id") or "").strip()
     task_dir = WORK / rid
     task_dir.mkdir(parents=True, exist_ok=True)
@@ -2586,7 +2384,6 @@ def _record_queue_preflight_block(task: dict, prior: dict, preflight: dict) -> d
 
 
 def _task_receipt_complete(task_log: str) -> bool:
-    """Accept a direct orchestrator report dir or its batch report root."""
     root = pathlib.Path(task_log)
     if not root.is_dir():
         return False
@@ -2616,12 +2413,6 @@ def _task_receipt_complete(task_log: str) -> bool:
 
 
 def _continuation_allowed(task: dict) -> tuple[bool, dict]:
-    """Stop implicit recovery after a non-success terminal result.
-
-    A retry/skip flag is an explicit operator decision.  Without it, the worker
-    publishes a hold event and does not touch the failed task or the next queue
-    item.
-    """
     rid = str(task.get("record_id") or "").strip()
     done_path = WORK / rid / "done.json"
     if not done_path.is_file():
@@ -2655,7 +2446,6 @@ def _continuation_allowed(task: dict) -> tuple[bool, dict]:
 
 
 def _mark_deferred(task: dict, prior: dict) -> dict:
-    """Record an explicit operator skip before selecting the next task."""
     rid = str(task.get("record_id") or "").strip()
     task_dir = WORK / rid
     task_dir.mkdir(parents=True, exist_ok=True)
@@ -2707,8 +2497,6 @@ def main():
     if not queue:
         log("QUEUE empty; no task selected")
         return
-    # This legacy command handles one queue item. Scheduled full runs use
-    # tools.workflow.scheduled and the shared dispatcher directly.
     log("QUEUE single-step total=%d selected=%s" % (
         len(all_tasks), queue[0].get("record_id")))
     allowed, prior = _continuation_allowed(queue[0])
@@ -2731,9 +2519,6 @@ def main():
             error=str(prior.get("error") or prior.get("reason") or ""),
             parent_run_id=prior.get("parent_run_id"),
         )
-        # A persisted done.json is the authoritative terminal receipt.  Keep
-        # its classification in the hold event even when the compact failure
-        # rows were omitted by an older worker.
         for key in ("terminal_state", "failure_class", "failure_code", "retryable"):
             if key in prior and prior.get(key) is not None:
                 hold[key] = prior[key]
@@ -2749,8 +2534,6 @@ def main():
         _record_queue_preflight_block(queue[0], prior, preflight)
         return
     if not (queue[0].get("batch_id") or queue[0].get("batch_identity")):
-        # All tasks read from the same queue snapshot share one durable BGM
-        # de-duplication cycle, including a selected task retried later.
         queue[0]["worker_batch_identity"] = first_pass.queue_identity(all_tasks)
     from tools.batch_dispatch import dispatch
     dispatch(queue, work=WORK)

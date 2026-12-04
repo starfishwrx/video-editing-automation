@@ -1,4 +1,3 @@
-"""Build an argv-safe official Lark CLI command, avoiding the Windows cmd shim."""
 import os
 from pathlib import Path
 import shutil

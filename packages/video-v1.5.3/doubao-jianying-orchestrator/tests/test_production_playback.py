@@ -1,4 +1,3 @@
-"""Default selection/recovery/writer regression; all observations are frozen."""
 import copy
 import json
 from pathlib import Path
@@ -371,8 +370,6 @@ class ProductionPlaybackTests(unittest.TestCase):
         self.assertEqual(prepared['rows'][0]['parts'][0]['shot_id'], 'short')
         self.assertEqual(prepared['rows'][1], self.plan['rows'][1])
         self.assertEqual(prepared['reviews']['2'], self.plan['reviews']['2'])
-        # Neither a cached narrow observation nor the empty-selection fallback
-        # can spend a recovery attempt on the rejected shot.
         self.manifest['qc_rejected_shots'] = {'1': ['short', 'long']}
         self.plan['window_reviews'] = {'old': {**self.reviews[1], 'sentence_index': 1,
             'review_window_us': {'start': 0, 'end': 2_000_000}}}
@@ -399,8 +396,6 @@ class ProductionPlaybackTests(unittest.TestCase):
         folder.mkdir()
         editor._save(folder / 'plan.json', self.plan)
         original = copy.deepcopy(self.reviews[0])
-        # A separate real review can confirm a short complete repetition. The
-        # test injects that observation; it never edits the broad observation.
         reviewed = {**copy.deepcopy(original), 'placement_review': True, 'placement_verdict': 'suitable',
                     'evidence_intervals_us': [{'start': 0, 'end': 1_000_000}],
                     'review_window_us': {'start': 0, 'end': 4_000_000}}
@@ -563,7 +558,7 @@ class ProductionPlaybackTests(unittest.TestCase):
         changed['materials']['speeds'][0]['mode'] = 1
         self.assertIn('AI_QC_FINAL_SPEED_MATERIAL_CHANGED', validate(changed))
         changed['materials']['speeds'][0].pop('mode')
-        self.assertEqual(validate(changed), [])  # Supported by existing headless export contract.
+        self.assertEqual(validate(changed), [])
         no_cap = {k: v for k, v in claim.items() if k != 'max_absorb_demo_speed'}
         self.assertIn('AI_SELECTION_TASK_SPEED_LIMIT_CHANGED', validate(info, no_cap))
 

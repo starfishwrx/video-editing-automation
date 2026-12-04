@@ -1,18 +1,3 @@
-"""生产路径上的视频解码：优先 NVIDIA CUDA，失败再回退 CPU。
-
-静帧、黑场、运动曲线、场景探测和抽帧都要先把画面解出来。
-编码仍走 ``video_encode``。容器时长探针和音频不要走这里。
-
-剪映这份 ffmpeg 列出了 cuda。4K HEVC 若用默认线程数，NVDEC
-解码面会超过 32，初始化失败后 ffmpeg 仍以退出码 0 把这一次改在
-CPU 上解完。GPU 尝试必须带 ``-threads 1``。stderr 里若出现
-硬件解码初始化失败，结果已经是 CPU 解出来的，不再重解；
-只有进程真的失败时，才去掉硬件参数再跑一遍。
-
-GPU 尝试前先看 ``gpu_runtime``：``JY_GPU_DISABLE``、显存不足、跨进程槽位
-排队超时都直接走 CPU。槽位只在 GPU 那一次期间占用，CPU 重跑前已释放。
-每次调用的结果记进 ``gpu_runtime`` 统计。
-"""
 from __future__ import annotations
 
 import re
@@ -23,7 +8,6 @@ import time
 from . import gpu_runtime
 
 _HWACCEL_LINE = re.compile(r"^[a-z0-9_]+$")
-# 这些字样表示本次没有留在 GPU 上。退出码仍常常是 0，滤镜结果可用。
 _HWACCEL_FAILED = (
     "Failed setup for format cuda",
     "Failed setup for format d3d11",
@@ -38,7 +22,6 @@ _lock = threading.Lock()
 
 
 def clear_decode_cache() -> None:
-    """测试用：清掉硬件解码探测缓存和已打印的说明。"""
     with _lock:
         _probe_cache.clear()
         _announced.clear()
@@ -54,7 +37,6 @@ def parse_hwaccel_names(text: str) -> set[str]:
 
 
 def probe_hwaccels(ffmpeg: str) -> set[str] | None:
-    """返回 ffmpeg 声明的硬件加速名。探测失败时返回 None。"""
     key = str(ffmpeg or "ffmpeg")
     with _lock:
         if key in _probe_cache:
@@ -78,7 +60,6 @@ def probe_hwaccels(ffmpeg: str) -> set[str] | None:
 
 
 def gpu_decode_args(ffmpeg: str) -> list[str]:
-    """本机验证过的 GPU 解码参数。没有 cuda 就不加，避免用未验证的 d3d11va。"""
     available = probe_hwaccels(ffmpeg)
     if available is None or "cuda" not in available:
         return []
@@ -86,7 +67,6 @@ def gpu_decode_args(ffmpeg: str) -> list[str]:
 
 
 def with_gpu_decode(cmd: list[str], extra: list[str] | None = None) -> list[str]:
-    """把 GPU 解码参数放在输入文件之前。已经带 -hwaccel 的命令原样返回。"""
     if not cmd or "-i" not in cmd or "-hwaccel" in cmd:
         return list(cmd)
     prefix = list(extra if extra is not None else gpu_decode_args(str(cmd[0])))
@@ -116,10 +96,6 @@ def _announce(message: str) -> None:
 
 
 def run_ffmpeg_decode(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """先按 GPU 解码跑。硬件初始化失败但进程成功时，沿用这次 CPU 结果。
-
-    进程失败才去掉 ``-hwaccel`` 再跑原命令。``check=True`` 只看最终这次。
-    """
     check = bool(kwargs.pop("check", False))
     original = list(cmd)
     gpu_cmd = with_gpu_decode(original)

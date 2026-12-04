@@ -1,6 +1,3 @@
-"""Judge what the shot communicates, separately from readability or motion amount."""
-
-
 def assess(value,request,bounds):
     if not isinstance(value,dict) or not isinstance(value.get('claims'),list):
         raise ValueError('SHOT_VALUE_CLAIMS_REQUIRED')

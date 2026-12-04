@@ -1,4 +1,3 @@
-"""Fix 2026-11-10: MATERIAL_PREP_INCOMPLETE root causes (non-video source, unauditable vision answer)."""
 import contextlib
 import json
 import os
@@ -56,16 +55,16 @@ class NonVideoSourceTests(unittest.TestCase):
         self.assertEqual(result["reason"], "no_video_stream")
 
     def test_probe_errors_and_ambiguous_answers_stay_blocking(self):
-        self.assertIsNone(self.classify(JPEG_AS_MOV, returncode=1))          # NAS/IO error
+        self.assertIsNone(self.classify(JPEG_AS_MOV, returncode=1))
         self.assertIsNone(self.classify(side_effect=subprocess.TimeoutExpired("ffprobe", 30)))
         self.assertIsNone(self.classify(side_effect=OSError("network path not found")))
-        self.assertIsNone(self.classify({"streams": [], "format": {}}))       # nothing readable
+        self.assertIsNone(self.classify({"streams": [], "format": {}}))
         broken_video = {"streams": [{"codec_type": "video", "codec_name": "hevc"}],
                         "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}}
-        self.assertIsNone(self.classify(broken_video))                       # real codec, no duration
+        self.assertIsNone(self.classify(broken_video))
         motion_jpeg = {"streams": [{"codec_type": "video", "codec_name": "mjpeg", "nb_frames": "120",
                                     "duration": "4.0"}], "format": {"format_name": "avi", "duration": "4.0"}}
-        self.assertIsNone(self.classify(motion_jpeg))                        # MJPEG video is video
+        self.assertIsNone(self.classify(motion_jpeg))
         self.assertIsNone(shot_analyzer.classify_non_video_source(Path("x.MOV"), ffprobe=None))
 
     def analyze(self, root, classify):
@@ -173,7 +172,6 @@ BAD_ID = "source_002_shot_001"
 
 class UnauditableReaskTests(_ProductBase):
     def run_product(self, answers, report="r"):
-        """answers: successive answers for asks that include BAD_ID ("FAIL" = transport failure)."""
         calls = []
         def respond(sheet, prompt, output, **kwargs):
             ids = [sid for sid in ("source_001_shot_001", BAD_ID) if f"shot_id={sid}" in prompt]
@@ -209,7 +207,7 @@ class UnauditableReaskTests(_ProductBase):
         result, calls = self.run_product([BLACK, GOOD])
         self.assertTrue(result["material_cache"]["ready"])
         self.assertEqual([c["reask"] for c in calls], [False, True])
-        self.assertEqual(calls[1]["ids"], [BAD_ID])               # single-shot sheet
+        self.assertEqual(calls[1]["ids"], [BAD_ID])
         self.assertTrue(calls[1]["output"].startswith("vision_reask1_"))
         self.assertEqual(self.bad_row(result)["status"], "ready_for_matching")
         self.assertEqual(result["vision_reask"]["shots"][0]["outcome"], "recovered")
@@ -218,12 +216,11 @@ class UnauditableReaskTests(_ProductBase):
 
     def test_unauditable_answer_is_never_cached_as_valid(self):
         result, calls = self.run_product([BLACK, BLACK, BLACK])
-        self.assertEqual(len(calls), 3)                            # batch + 2 bounded re-asks
+        self.assertEqual(len(calls), 3)
         key = self.bad_row(result)["analysis_cache_key"]
         self.assertNotIn(key, self.cache())
         good_key = next(r for r in result["shots"] if r["shot_id"] != BAD_ID)["analysis_cache_key"]
         self.assertIn(good_key, self.cache())
-        # The next product pass asks again instead of reusing the empty answer.
         again, calls2 = self.run_product([GOOD], report="r2")
         self.assertEqual([c["ids"] for c in calls2], [[BAD_ID]])
         self.assertTrue(again["material_cache"]["ready"])

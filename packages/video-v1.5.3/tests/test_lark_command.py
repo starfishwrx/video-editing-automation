@@ -1,4 +1,3 @@
-"""Windows JSON argv is preserved without a cmd/bat command-string round trip."""
 import json
 import os
 from pathlib import Path

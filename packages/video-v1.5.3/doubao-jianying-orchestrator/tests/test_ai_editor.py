@@ -1,4 +1,3 @@
-"""Selection behavior and stale/fabricated receipt blockers without API calls."""
 import copy
 import json
 from pathlib import Path
@@ -99,7 +98,6 @@ class AIEditorTests(unittest.TestCase):
             sentence["experiment_role"] = "other"
         editor._vary_repeated_actions(manifest, analysis, plan, None, menu)
         self.assertEqual(plan['rows'][1]['parts'][0]['shot_id'],'second')
-        # The shared generic pool still does not prove this exact spoken fact.
         with mock.patch.object(editor,'_review_proposed_window',return_value=None) as semantic:
             editor._vary_repeated_actions(manifest,analysis,plan,None,menu,directory=self.root)
         self.assertTrue(semantic.call_args.args[3]['require_sentence_fit'])
@@ -163,7 +161,6 @@ class AIEditorTests(unittest.TestCase):
                                              audio_duration_us=1_000_000, manifest=self.manifest)
         self.assertTrue(cut.ok)
         self.assertEqual(cut.source_start_us, 4_000_000)
-        # The rejection is sentence-scoped and never applies to other sentences.
         self.assertEqual(editor.qc_rejected_shots({"qc_rejected_shots": {"1": ["handfeel"]}}), {1: {"handfeel"}})
 
     def test_refill_respects_retained_source_limit_and_uses_other_reviewed_source(self):
@@ -756,14 +753,11 @@ class AIEditorTests(unittest.TestCase):
         (self.root / 'shot_match_report.json').write_text(json.dumps(result), encoding='utf-8')
         self.assertEqual(worker.validate_visual_match(self.root),
                          (True, 'ai_visual_match_valid_independent_qc_required'))
-        # Source/receipt validation remains mandatory even for an all-AI report.
         broken = copy.deepcopy(result)
         broken['segments'][1]['ai_selection']['index'] = 1
         broken['manifest']['segments'] = copy.deepcopy(broken['segments'])
         (self.root / 'shot_match_report.json').write_text(json.dumps(broken), encoding='utf-8')
         self.assertFalse(worker.validate_visual_match(self.root)[0])
-        # A genuine legacy + AI result retains the mixed contract and fails
-        # the legacy claim gate when no legacy certification was supplied.
         kept = copy.deepcopy(first['segments'][0])
         kept.pop('ai_selection', None)
         kept['selection_mode'] = 'rule'
@@ -1009,10 +1003,8 @@ class AIEditorTests(unittest.TestCase):
         self.assertEqual((request.lo_bound_us, request.hi_bound_us), (2_000_000, 4_000_000))
         self.assertEqual((request.evidence_start_us, request.evidence_end_us), (2_000_000, 3_000_000))
         self.assertTrue(timing_contract.solve_window(request).ok)
-        # Invalid origins cannot consume the original scene's safety guard.
         item["guard_source_start"] = 3
         self.assertEqual(engine._timing_request(clip, 2_000_000).lo_bound_us, 2_300_000)
-        # A reviewed subwindow still cannot include the original head waste.
         plan["window_reviews"]["narrow"]["review_window_us"] = {"start": 100_000, "end": 4_000_000}
         plan["window_reviews"]["narrow"]["evidence_intervals_us"] = [{"start": 100_000, "end": 1_000_000}]
         with self.assertRaises(editor.WindowFailure):
@@ -1501,7 +1493,6 @@ class AIEditorTests(unittest.TestCase):
         with mock.patch.object(vision_analyzer, "_run_volc_chat", return_value=(True, '{"ok":true}')) as provider, \
              mock.patch.dict("os.environ", {"JY_VISION_TRANSPORT": "volc_glm", "JY_VISION_TIMEOUT": "360.0"}):
             editor._call("prompt", output)
-            # Ensure the timeout passed to provider is an int parsed from the float string
             self.assertTrue(provider.called)
             kwargs = provider.call_args.kwargs
             self.assertIn("timeout", kwargs)

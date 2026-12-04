@@ -1,12 +1,3 @@
-"""剪映草稿写入安全：防止“草稿无法打开”再次发生。
-
-三条硬规则（对应事故复盘）：
-1. 剪映运行中绝不触碰已存在草稿：覆盖同名草稿可能让“旧版→新版工程结构”迁移中断，
-   也可能影响业务同学正在编辑的任务。无法确认时返回 BLOCKED，由用户自行回主页/退出。
-2. 写入后立即用独立路径重新解析校验：素材引用齐全、时间轴无重叠、媒体文件存在，
-   不通过即判定失败并保留现场，绝不上报成功。
-3. 同步草稿列表索引 root_meta_info.json：登记新草稿、清除指向已删草稿的坏条目。
-"""
 from __future__ import annotations
 
 import json
@@ -25,19 +16,12 @@ from ..runtime.platform_env import is_jianying_running
 @dataclass
 class PreWriteVerdict:
     ok: bool
-    status: str          # OK / BLOCKED / RELEASED
+    status: str
     message: str
     jianying_running: bool
 
 
 def drafts_root_access_issues(drafts_root: Path) -> list[str]:
-    """Verify the selected library is usable before expensive task stages.
-
-    This uses a short-lived probe in the library root, never in an existing
-    draft.  ``os.access`` alone is unreliable on Windows network/sandboxed
-    locations, while a create-and-remove probe gives the operator a useful
-    failure before TTS, media staging, or draft creation begins.
-    """
     root = Path(drafts_root)
     if not root.exists():
         return [f"剪映草稿目录不存在：{root}"]
@@ -55,14 +39,6 @@ def drafts_root_access_issues(drafts_root: Path) -> list[str]:
 
 
 def inspect_draft_format(draft_dir: Path) -> dict:
-    """Classify an existing JianYing draft without modifying it.
-
-    ``draft_info.json`` is the legacy/plain-text format used by the bundled
-    writer. Newer JianYing versions may migrate the project into
-    ``Timelines/**/project.json`` or replace the root JSON with encrypted
-    bytes. The latter cannot be safely generated or edited without JianYing's
-    private key store, so callers must stop before constructing a project.
-    """
     draft_dir = Path(draft_dir)
     if not draft_dir.exists():
         return {"kind": "missing", "path": str(draft_dir)}
@@ -76,7 +52,6 @@ def inspect_draft_format(draft_dir: Path) -> dict:
         return {"kind": "migrated", "path": str(draft_dir),
                 "timeline_projects": [str(p) for p in timeline_projects]}
     if not candidates:
-        # A newly allocated/empty folder is safe for the writer to populate.
         return {"kind": "empty", "path": str(draft_dir)}
 
     for p in candidates:
@@ -91,18 +66,11 @@ def inspect_draft_format(draft_dir: Path) -> dict:
             except (TypeError, ValueError):
                 continue
 
-    # Non-JSON root files with no migrated timeline are treated as encrypted
-    # or otherwise unreadable; do not overwrite them with a 5.9 draft.
     return {"kind": "encrypted", "path": str(draft_dir),
             "files": [str(p) for p in candidates]}
 
 
 def owns_reserved_dir(target: Path) -> bool:
-    """目标是本流程用 reserve_*_dir 预留、尚未写入任何内容的空目录。
-
-    归属由环境变量 ``JY_DRAFT_RESERVATION`` 与占位标记里的 token 对上，
-    或标记 pid 就是当前进程/父进程来确认；别人的空目录照样拦截。
-    """
     try:
         entries = [p.name for p in Path(target).iterdir()]
     except OSError:
@@ -122,7 +90,6 @@ def owns_reserved_dir(target: Path) -> bool:
 
 def pre_write_check(draft_name: str, drafts_root: Path, editor_root: Path, *,
                     force: bool = False, auto_release: bool = True) -> PreWriteVerdict:
-    """写入前占用检查，不操作剪映 UI 或业务草稿。"""
     running = is_jianying_running()
     target = drafts_root / draft_name
     exists = target.exists()
@@ -141,7 +108,6 @@ def pre_write_check(draft_name: str, drafts_root: Path, editor_root: Path, *,
         return PreWriteVerdict(True, "OK", "剪映未运行，可安全写入", False)
 
     if not exists:
-        # A unique draft name is isolated from the editor's existing work.
         return PreWriteVerdict(True, "OK", "新建独立草稿，不操作剪映当前任务", True)
 
     if owns_reserved_dir(target):
@@ -169,12 +135,6 @@ def _collect_material_ids(draft: dict) -> set[str]:
 
 
 def _text_from_material(material: dict) -> Optional[str]:
-    """Return the text from JyProject's structured text material.
-
-    JianYing stores subtitle text in a JSON ``content`` string. A legacy
-    hand-written ``text`` field is deliberately not accepted: it can make a
-    text track appear in JSON while rendering nothing in the editor.
-    """
     content = material.get("content")
     if isinstance(content, str):
         try:
@@ -189,18 +149,9 @@ def _text_from_material(material: dict) -> Optional[str]:
 
 def _subtitle_style_issues(material: dict, segment: dict, index: int,
                             expected_tracks: dict) -> list[str]:
-    """Validate the concrete JianYing JSON emitted by TextSegment.
-
-    Styling is stored inside the material's JSON ``content.styles`` while
-    position is stored on each timeline segment's ``clip.transform`` object.
-    Keep this check independent from the writer so a readable draft cannot be
-    reported as compliant when a later refactor drops one of the defaults.
-    """
     if not expected_tracks.get("subtitle_style_required"):
         return []
     issues: list[str] = []
-    # 兜底值必须与 core/text_ops.py 的 DEFAULT_SUBTITLE_* 同口径：调用方漏传时
-    # 若退回旧值 (-1000.0)，校验就会把「字幕被推出画布」判为合规。
     expected_size = float(expected_tracks.get("subtitle_font_size", 8.0))
     expected_bold = bool(expected_tracks.get("subtitle_bold", True))
     expected_x = float(expected_tracks.get("subtitle_transform_x", 0.0))
@@ -214,9 +165,6 @@ def _subtitle_style_issues(material: dict, segment: dict, index: int,
         if (material.get('line_max_width') != layout['max_line_width']
                 or material.get('force_apply_line_max_width') is not layout.get('force_apply_line_max_width', True)):
             issues.append(f'字幕第 {index} 条缺少安全区行宽限制')
-        # The material reader already strips outer whitespace. Apply the same
-        # display normalization to the expected layout, preserving words and
-        # internal line breaks exactly.
         if _text_from_material(material) != layout['text'].strip():
             issues.append(f'字幕第 {index} 条排版文本不符')
     content = material.get("content")
@@ -266,7 +214,6 @@ def _subtitle_style_issues(material: dict, segment: dict, index: int,
 
 
 def _expected_track_issues(draft: dict, expected_tracks: dict) -> list[str]:
-    """Validate the semantic tracks required by a generated manifest."""
     issues: list[str] = []
     tracks = draft.get("tracks", [])
     by_name = {str(t.get("name", "")): t for t in tracks if isinstance(t, dict)}
@@ -330,7 +277,7 @@ def _expected_track_issues(draft: dict, expected_tracks: dict) -> list[str]:
         for idx, segment in enumerate(subtitle_track.get("segments", []), 1):
             material = text_by_id.get(str(segment.get("material_id")))
             if not material:
-                continue  # missing reference is reported by the generic pass
+                continue
             if material.get("type") not in {"text", "subtitle"}:
                 issues.append(f"字幕第 {idx} 条素材类型不是标准 text/subtitle")
             if expected_tracks.get("native_subtitles_required") and material.get("type") != "subtitle":
@@ -361,13 +308,6 @@ def _expected_track_issues(draft: dict, expected_tracks: dict) -> list[str]:
 
 
 def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = None) -> list[str]:
-    """独立重新解析草稿，返回问题列表（空列表代表通过）。
-
-    ``expected_tracks`` is optional for compatibility with read-only diagnosis
-    callers. Build callers pass it to prevent a structurally readable draft
-    from being reported successful when narration, subtitles, or confirmed BGM
-    was silently omitted.
-    """
     issues: list[str] = []
     from ..runtime.draft_documents import is_native, documents
     if is_native(draft_dir):
@@ -394,8 +334,6 @@ def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = No
     if not raw.strip():
         return [f"draft_info.json 为空（写入中断或被占用）: {info}"]
     if not raw.lstrip().startswith("{"):
-        # 非明文 JSON：草稿已被剪映打开并迁移/加密（根文件变密文、工程转入
-        # Timelines/project.json），这是“已成功打开过”的正常状态，不是损坏。
         tl = draft_dir / "Timelines"
         migrated = list(tl.glob("**/project.json")) if tl.exists() else []
         if migrated:
@@ -409,9 +347,6 @@ def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = No
     if expected_tracks:
         issues.extend(_expected_track_issues(draft, expected_tracks))
 
-    # The sidecar is part of the on-disk draft contract. A placeholder sidecar
-    # can make the project appear in the library while JianYing refuses to
-    # open it, so fail closed before reporting SUCCESS.
     meta_path = draft_dir / "draft_meta_info.json"
     if not meta_path.exists():
         issues.append(f"缺少 draft_meta_info.json: {meta_path}")
@@ -436,7 +371,6 @@ def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = No
             mid = seg.get("material_id")
             if mid and mid not in material_ids:
                 issues.append(f"{tr.get('name')} 段 {seg.get('id','')[:8]} 引用缺失素材 {mid[:8]}")
-            # 文本段的占位 extra_ref 是库固有结构，跳过；其余类型必须可追溯
             if tr_type != "text":
                 for ref in seg.get("extra_material_refs", []):
                     if ref not in material_ids:
@@ -446,11 +380,10 @@ def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = No
                 start = int(trange["start"]); dur = int(trange["duration"])
             except (KeyError, TypeError, ValueError):
                 issues.append(f"{tr.get('name')} 段时间范围非法"); continue
-            if start < prev_end - 1:  # 同轨重叠（1us 容差）
+            if start < prev_end - 1:
                 issues.append(f"{tr.get('name')} 轨道片段重叠 @{start}")
             prev_end = start + dur
 
-    # 引用的媒体文件必须真实存在于草稿 media 目录
     media_dir = draft_dir / "media"
     for group in ("videos", "audios"):
         for mat in draft.get("materials", {}).get(group, []):
@@ -462,7 +395,6 @@ def post_write_validate(draft_dir: Path, *, expected_tracks: Optional[dict] = No
 
 
 def validate_audio_video_bounds(draft_dir: Path) -> list[str]:
-    """Ensure narration/BGM tracks cannot extend beyond the video timeline."""
     try:
         from ..runtime.draft_documents import timeline
         draft = timeline(draft_dir)
@@ -496,7 +428,6 @@ def _audio_video_bound_issues(draft):
 
 def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
                    remove_missing: bool = False) -> None:
-    """登记新草稿到列表索引，并清除指向已删除草稿的坏条目（加密/异常时安全跳过）。"""
     meta_path = drafts_root / "root_meta_info.json"
     if not meta_path.exists():
         return
@@ -512,7 +443,6 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
             kept = []
             for e in store:
                 fold = e.get("draft_fold_path", "")
-                # 仅清理“登记了路径但目录已不存在”的坏条目
                 if fold and not Path(fold).exists():
                     continue
                 kept.append(e)
@@ -520,7 +450,6 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
 
         draft_dir = drafts_root / draft_name
         store[:] = [e for e in store if e.get("draft_name") != draft_name]
-        # 以任意现存本地条目为模板，保证字段齐全
         template = next((json.loads(json.dumps(e)) for e in store if e.get("draft_fold_path")), {})
         entry = template or {}
         cover = draft_dir / "draft_cover.jpg"
@@ -541,4 +470,4 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
     try:
         locked_json_update(meta_path, mutate, indent=None)
     except Exception:
-        return  # 剪映可能加密存储或长期占用，交给其自身扫描重建，不强行改
+        return

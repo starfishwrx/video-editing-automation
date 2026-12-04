@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Build a deterministic manifest for the version declared by this package."""
 from __future__ import annotations
 
 import json
@@ -12,8 +11,8 @@ EXCLUDED_PARTS = {"__pycache__", ".pytest_cache", ".venv", ".uv-cache", ".git",
                   ".cache", "logs", ".jy_run"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".mp4", ".mov", ".m4v", ".wav", ".mp3",
                      ".ogg", ".m4a", ".aac", ".flac", ".zip"}
-EXCLUDED_PREFIXES = {("jianying-editor", "data"),  # 私有同步数据和临时链接。
-                     ("doubao-jianying-orchestrator", "bin")}  # 本机下载的媒体工具。
+EXCLUDED_PREFIXES = {("jianying-editor", "data"),
+                     ("doubao-jianying-orchestrator", "bin")}
 SOURCE_MEDIA_PREFIX = ("doubao-jianying-orchestrator", "orchestrator", "media")
 REQUIRED_RUNTIME_RESOURCES = tuple("jianying-editor/resources/catalogs/" + name for name in (
     "jianying_voice_catalog.csv", "tts_speakers.csv", "cloud_music_library.csv"))
@@ -29,8 +28,6 @@ def files() -> list[Path]:
     values = []
     for path in ROOT.rglob("*"):
         rel = path.relative_to(ROOT)
-        # The media feature contains source code. Other media directories are
-        # private task assets and must remain excluded, including nested ones.
         excluded_part = any(
             part in EXCLUDED_PARTS and not (
                 index == 2 and rel.parts[:3] == SOURCE_MEDIA_PREFIX

@@ -12,8 +12,6 @@ from utils.logging_utils import setup_logger
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(SKILL_ROOT)))
-# Keep runtime cache writable when the skill is extracted from a ZIP or run from
-# a read-only workspace; allow operators to choose a shared cache explicitly.
 CACHE_DIR = os.environ.get("JY_CLOUD_CACHE_DIR", os.path.join(SKILL_ROOT, ".cache", "cloud"))
 MAX_DOWNLOAD_BYTES = int(CONFIG.cloud_max_mb * 1024 * 1024)
 ALLOWED_SCHEMES = {"http", "https"}
@@ -91,10 +89,6 @@ class CloudManager:
         return assets
 
     def find_asset(self, query: str) -> Optional[dict]:
-        """
-        Find by ID or fuzzy name.
-        Rows without static URL are still usable because the runtime can resolve fresh URLs by ID.
-        """
         if query in self.assets:
             return self.assets[query]
 
@@ -269,8 +263,6 @@ class CloudManager:
         eid = asset["id"]
         safe_name = "".join([c for c in asset["name"] if c.isalnum() or c in (" ", "_")]).strip()
 
-        # Shipped indexes deliberately have no expiring URLs. A complete local
-        # file must remain reusable even when the URL service is unavailable.
         if not force:
             preferred = self._infer_extension(asset, url=asset.get("url") or "")
             extensions = dict.fromkeys((preferred, ".m4a", ".mp3", ".wav", ".ogg", ".mp4"))

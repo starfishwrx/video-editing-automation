@@ -1,4 +1,3 @@
-"""Shared editing result. No writer, probes, service calls or QC verdicts."""
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
@@ -165,7 +164,6 @@ class EditTimeline:
 
     @property
     def frame_count(self):
-        # Last picture covers the whole narration. No -shortest or synthetic tail frame.
         n = self.duration_us * self.canvas.fps_num
         d = US * self.canvas.fps_den
         return (n + d - 1) // d
@@ -305,7 +303,6 @@ class EditTimeline:
         cues = sorted(self.subtitles, key=lambda sub: sub.start_us)
         _require(all(a.start_us + a.duration_us <= b.start_us for a, b in zip(cues, cues[1:])),
                  "SUBTITLE_OVERLAP")
-        # Also reject non-JSON/non-finite evidence. These facts carry no acceptance authority.
         try:
             json.dumps(asdict(self), allow_nan=False)
         except (ValueError, TypeError) as exc:

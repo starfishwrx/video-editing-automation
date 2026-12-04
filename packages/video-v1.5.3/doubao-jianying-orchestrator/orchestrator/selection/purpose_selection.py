@@ -1,4 +1,3 @@
-"""Pure phase fitting and evidence-first allocation for directed observations."""
 from copy import deepcopy
 
 from .paper_retiming import plan_retiming
@@ -15,8 +14,6 @@ def fit(observation, shot, request):
         return {"ok": False, "reason": "EVIDENCE_UNKNOWN"}
     lo, hi = row["window_us"]["start"], row["window_us"]["end"]
     duration = request["segment_us"]
-    # Additional real source context may fill a short demonstration; it must
-    # already have been observed, and the actual output is reviewed afterwards.
     if hi - lo < duration:
         bound = row["reviewed_window_us"]
         left = min(lo - bound["start"], (duration - (hi - lo) + 1) // 2)
@@ -52,7 +49,6 @@ def fit(observation, shot, request):
 
 def eligible(candidates,used):
     feasible = [c for c in candidates if c.get("plan", {}).get("ok")]
-    # Replaying a source interval is never justified by a matching label.
     feasible = [c for c in feasible if not any(c["source"] == old["source"]
         and max(c["plan"]["source_start_us"], old["start"]) < min(c["plan"]["source_end_us"], old["end"])
         for old in used)]

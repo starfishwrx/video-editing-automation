@@ -1,4 +1,3 @@
-"""Fit verified experiment phases, preserving visible actions and results."""
 from fractions import Fraction
 import math
 
@@ -96,13 +95,9 @@ def windows(members,observations,result_frames,*,fps=30,allow_phase_speedup=Fals
 
 
 def _fit_accelerated_phases(clips,target_us,*,fps,max_speed):
-    """Compress reviewed phases while reserving visible output for each event."""
     phases=[(index,phase) for index,clip in enumerate(clips) for phase in clip['phase_intervals']]
     lengths=[phase['end']-phase['start'] for _,phase in phases]
     allocation=None
-    # For a reviewed hygiene group no business speed ceiling applies. Every
-    # physical phase still needs a positive, visible output duration. Derive
-    # a finite computational bound from that duration, not a fixed speed cap.
     calculated_cap = max(Fraction(length, phase['minimum_us'])
                          for length, (_, phase) in zip(lengths, phases))
     ceiling = Fraction(str(max_speed)) if max_speed is not None else calculated_cap
@@ -140,7 +135,6 @@ def _fit_accelerated_phases(clips,target_us,*,fps,max_speed):
 
 
 def fit_group(clips,target_us,*,fps=30,phase_boundary_us=None,max_speed=3.0,allow_phase_speedup=False):
-    """Fit without cutting footage, respecting the task and production speed caps."""
     if (max_speed is None and not allow_phase_speedup) or (max_speed is not None and
             (type(max_speed) not in (int, float) or not math.isfinite(max_speed)
              or max_speed < 1 or (not allow_phase_speedup and max_speed > 3))):

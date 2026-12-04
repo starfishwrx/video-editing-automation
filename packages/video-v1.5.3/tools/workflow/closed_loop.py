@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Windows video-tool closed-loop gates.
-
-This module is deliberately evidence-first.  It never upgrades a preview or an
-uncertified draft to a formal delivery and never edits the source task fields.
-It is called by the Windows worker after build/QC and can be run independently
-for a read-only audit.
-"""
 from __future__ import annotations
 
 import argparse
@@ -34,7 +27,6 @@ FAILURE_TASK_STATUS = "生成失败"
 
 def read_json(path: pathlib.Path) -> dict[str, Any]:
     try:
-        # PowerShell 5.1's UTF-8 writer adds a BOM; accept both producers.
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, TypeError):
         return {}
@@ -59,7 +51,6 @@ def safe_name(value: str) -> str:
 
 
 def lark_cli_executable() -> str:
-    """Resolve the Windows npm shim explicitly for scheduled-task sessions."""
     configured = os.environ.get("LARK_CLI_PATH", "").strip()
     candidates = [configured] if configured else []
     if os.name == "nt":
@@ -107,11 +98,6 @@ def package_check(draft: pathlib.Path) -> dict[str, Any]:
 
 
 def _catalog_source_check(draft: pathlib.Path) -> dict[str, Any]:
-    """Check literal timeline references; collected media is checked on NAS.
-
-    A catalog source can legitimately reference selected files outside the
-    draft. Never substitute a same-named local file for a missing reference.
-    """
     from tools.native_drafts import timeline
     graph = validate_draft_package(draft, video_extensions=VIDEO_EXTS)
     issues = list(graph.get("issues") or [])
@@ -246,12 +232,6 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
 
 
 def archive_parent(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib.Path) -> dict[str, Any]:
-    """Group shipped draft directories into one parent folder.
-
-    The operation is additive: it creates and verifies the new parent before
-    touching any old directory.  Replacement/deletion is a separate, explicit
-    post-verification step and is never inferred from a copy failure.
-    """
     audit_result = audit(task_path, done_path, policy_path)
     if not audit_result.get("eligible"):
         return {"ok": False, "status": "BLOCKED", "audit": audit_result}
@@ -333,7 +313,6 @@ def archive_parent(task_path: pathlib.Path, done_path: pathlib.Path, policy_path
 
 
 def _table_readback_cells(response: dict[str, Any], record_id: str) -> dict[str, Any]:
-    """Decode the existing lark-cli +record-get matrix without positional guesses."""
     data = response.get('data')
     if not isinstance(data, dict) or data.get('has_more'):
         return {}
@@ -347,15 +326,12 @@ def _table_readback_cells(response: dict[str, Any], record_id: str) -> dict[str,
 
 def _table_cell_matches(field: str, actual: Any, expected: Any) -> bool:
     if field == '草稿文件' and isinstance(actual, str):
-        # Lark text cells render a UNC path as a Markdown link. Require both
-        # label and target to identify the intended path, not just its label.
         match = re.fullmatch(r'\[([^\]]+)\]\(([^)]+)\)', actual)
         if match:
             target = match[2]
             if target.startswith('http://\\\\'):
                 target = target[7:]
             elif isinstance(expected, str) and expected.startswith('\\\\'):
-                # Base renders some UNC links as a percent-encoded HTTP URL.
                 try:
                     url = urlsplit(target)
                 except ValueError:
@@ -367,7 +343,6 @@ def _table_cell_matches(field: str, actual: Any, expected: Any) -> bool:
 
 
 def _catalog_order_conflict(cells: dict, task: dict, parent: str) -> list[str]:
-    """A completed cut belongs to one order and may have outlived that order's inputs."""
     changed = []
     expected = {"脚本文案": "script", "视频标题": "title", "配音名称": "voice"}
     for field, key in expected.items():
@@ -410,8 +385,6 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
         if title and title not in titles:
             titles.append(title)
     if not titles and task.get("catalog_draft"):
-        # Plain catalog drafts store the editor's music choice in the same
-        # prepared BGM receipt that passed the frozen-audio audit above.
         edl = read_json(pathlib.Path(task["catalog_draft"]["edl"]))
         receipt_path = (edl.get("provenance") or {}).get("bgm_receipt")
         if receipt_path:
@@ -478,7 +451,6 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
             receipt.update(status='TABLE_UPDATE_FAILED', next_action='retry_table_update')
             write_json(receipt_path, receipt)
             return receipt
-        # Persist ACK before any read so an interrupted recovery need not write twice.
         write_json(receipt_path, receipt)
     for field in patch:
         read_args.extend(['--field-id', field])
@@ -502,13 +474,11 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
             receipt.update(status='TABLE_READBACK_FAILED', mismatched_fields=list(patch))
         if attempt < 2:
             time.sleep(1)
-    # Do not retain provider output or exception text: either can echo credentials.
     write_json(receipt_path, receipt)
     return receipt
 
 
 def _failure_summary(done: dict[str, Any]) -> str:
-    """Collapse a terminal failure into a short operator-facing reason."""
     rows = done.get("failures") or []
     parts: list[str] = []
     if isinstance(rows, list):
@@ -527,11 +497,6 @@ def _failure_summary(done: dict[str, Any]) -> str:
 
 def failure_update(task_path: pathlib.Path, done_path: pathlib.Path,
                    policy_path: pathlib.Path) -> dict[str, Any]:
-    """Publish a failed/partial task without pretending it was delivered.
-
-    This is separate from the successful delivery gate: it only writes the
-    failure status and bounded feedback, never a draft path or success status.
-    """
     task = read_json(task_path)
     done = read_json(done_path)
     record_id = str(task.get("record_id") or done.get("record_id") or "").strip()
@@ -578,16 +543,12 @@ def failure_update(task_path: pathlib.Path, done_path: pathlib.Path,
         receipt["reason"] = "LARK_TABLE_ID_MISSING"
         write_json(done_path.parent / "failure_notification_receipt.json", receipt)
         return receipt
-    # An acknowledged delivery awaiting visibility is not a generation failure.
-    # Overwriting its status would make read-only ACK recovery impossible.
     delivery = read_json(done_path.parent / 'table_update_receipt.json')
     failures = done.get('failures') or []
     def pending_table_failure(row):
         if (not isinstance(row, dict) or row.get('phase') != 'closed_loop'
                 or row.get('type') != 'delivery_or_table_gate'):
             return False
-        # New workers preserve structured detail. Only legacy records need
-        # message parsing; malformed current detail must not use stale evidence.
         import ast
         try:
             detail = (row['detail'] if 'detail' in row
@@ -626,9 +587,6 @@ def failure_update(task_path: pathlib.Path, done_path: pathlib.Path,
         receipt['reason'] = str(exc)
         write_json(done_path.parent / 'failure_notification_receipt.json', receipt)
         return receipt
-    # Any intervening status write invalidates the earlier delivery ACK, even
-    # if this notification times out after the server applies it. Invalidate
-    # before the request so the next delivery retry may restore its own patch.
     if (delivery.get('write_acknowledged') is True
             and delivery.get('record_id') == record_id
             and delivery.get('target_identity') == target_identity):

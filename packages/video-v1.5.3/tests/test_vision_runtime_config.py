@@ -1,4 +1,3 @@
-"""Supported provider identity and invalid-configuration failure receipts."""
 from pathlib import Path
 import argparse
 import contextlib

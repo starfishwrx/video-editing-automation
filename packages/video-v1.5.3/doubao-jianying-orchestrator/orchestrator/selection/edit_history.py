@@ -1,4 +1,3 @@
-"""Actual source windows available to the editor for this product."""
 from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
@@ -111,8 +110,6 @@ def _placed_windows(manifest, path, sources):
             for index, window in enumerate(entry.get("windows") or []):
                 yield window, draft, state, index == 0
 
-    # Before product history, source windows were grouped by material pool.
-    # Legacy ledgers have no cut position, so opening use is unknown.
     pools = {p: path.parent.parent for p in path.parent.glob("shot_usage_*.json")}
     pools.update({p: root for p in pool_path.parent.glob("shot_usage_*.json")})
     pools[pool_path] = root
@@ -132,7 +129,6 @@ def _placed_windows(manifest, path, sources):
 
 
 def candidate_history(manifest, shots, *, openings=None):
-    """Map eligible prior windows to candidate IDs using half-open source time."""
     path = _path(manifest)
     if path is None:
         return {}

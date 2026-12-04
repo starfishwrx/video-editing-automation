@@ -315,7 +315,6 @@ def import_package(source: Path, destination: Path):
             write_json(safe_relative(stage, name), document)
         inspect(stage, reference_root=destination, require_local=True)
         receipt = {"status": "LOCAL_MEDIA_VERIFIED", "transport_version": VERSION, "source_manifest_sha256": digest(source / MANIFEST), "media_references": len(references), "visual_verified": False}
-        # The NAS manifest remains evidence, not a certificate for edited drafts.
         write_json(stage / "nas-import-receipt.json", receipt)
         os.rename(stage, destination)
         inspect(destination, require_local=True)

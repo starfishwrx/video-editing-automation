@@ -51,8 +51,6 @@ try {
         $temporary = $null
         try {
             if (-not (Test-Path -LiteralPath (Join-Path $Source 'nas-package.json'))) {
-                # Legacy readable bundles may be collected and certified first.
-                # Encrypted bundles stop here instead of patching stale records.
                 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('jy-nas-' + [guid]::NewGuid().ToString('N'))
                 $Source = Join-Path $temporary 'package'
                 & $python.Source @launcher -X utf8 $module export --source $originalSource --destination $Source
@@ -70,7 +68,6 @@ try {
             & $python.Source @launcher -X utf8 $module import --source $Source --destination $Destination
             if ($LASTEXITCODE -ne 0) { throw '取稿验证失败，没有覆盖本地编辑稿。' }
         } finally {
-            # Keep temporary evidence for diagnostics; no broad deletes.
         }
     }
     Write-Host ('文件检查完成，位置：' + $Destination)

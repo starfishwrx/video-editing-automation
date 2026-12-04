@@ -35,7 +35,6 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def append_once(path: Path, entries: list[dict]) -> dict:
-    """Serialize appends and deduplicate retries without rewriting old entries."""
     path = path.absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_name(path.name + '.lock')
@@ -59,7 +58,6 @@ def append_once(path: Path, entries: list[dict]) -> dict:
             additions.append(body)
             by_id[body['entry_id']] = body
         if additions:
-            # A crash can leave a partial last line; the next read fails closed.
             with path.open('a', encoding='utf-8', newline='\n') as stream:
                 for row in additions:
                     stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True,
@@ -126,7 +124,6 @@ def collect(task_dir: Path, ledger: Path) -> dict:
              'repair': resolution.get('repair', {}), 'evidence': refs, 'receipts': receipts,
              'review_status': 'needs_review', 'reviewed_by': '', 'approved': False,
              'regression_case': None, 'release': None}
-    # Identity excludes collection time so rerunning the collector is a no-op.
     entry['entry_id'] = pe.digest(entry)
     result = append_once(ledger, [entry])
     return {'status': 'FEEDBACK_CANDIDATE_COLLECTED', **result,
@@ -172,7 +169,6 @@ def transition(ledger: Path, entry_id: str, status: str, reviewer: str,
              'status': status, 'reviewer': reviewer.strip(), 'evidence': refs,
              'regression_case': regression_case.strip() or None, 'release': release.strip() or None}
     event['entry_id_state'] = pe.digest(event)
-    # append_once keys on entry_id, so state events use their own stable event identity.
     event['entry_id'] = event['entry_id_state']
     event['candidate_entry_id'] = entry_id
     result = append_once(ledger, [event])

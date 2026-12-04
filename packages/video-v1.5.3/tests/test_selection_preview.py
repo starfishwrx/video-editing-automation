@@ -1,4 +1,3 @@
-"""Diagnostic selection overrides must never alter the other timeline tracks."""
 import copy
 import json
 from pathlib import Path
@@ -120,8 +119,6 @@ class SelectionPreviewTests(unittest.TestCase):
              "segment_us": 5_000, "speed": 1},
             {"source": str(self.video), "source_start_us": 17_000, "source_end_us": 2_000_000,
              "segment_us": 1_983_000, "speed": 1}]
-        # The 5 ms protected tail crosses a round-to-frame boundary and would
-        # otherwise become a full 33.3 ms frame despite its shorter duration.
         self.assertEqual(round(.017 * 30) - round(.012 * 30), 1)
         path = self.root / "timeline.json"
         path.write_text(json.dumps(self.draft), encoding="utf-8")
@@ -190,9 +187,6 @@ class SelectionPreviewTests(unittest.TestCase):
                               "-pix_fmt", "rgb24", "-"], capture_output=True, check=True, timeout=20).stdout
         frame_size = 90 * 160 * 3
         self.assertEqual(len(raw), 60 * frame_size)
-        # Each native source frame has a unique constant RGB signature. Check
-        # all displayed frames against extracted source JPEG signatures, which
-        # catches fps-center resampling, reordering and a cloned result tail.
         extracted = next((output / "source_frame_map").glob("frames-*"))
         colours = []
         for sample in expected:
@@ -206,8 +200,6 @@ class SelectionPreviewTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg unavailable")
     def test_real_continuous_source_retiming_keeps_sentence_frames_and_final_result(self):
-        # Source time is continuous across six parts; only the process is 2x.
-        # The green result occurs at the very tail and must survive rendering.
         subprocess.run(["ffmpeg", "-hide_banner", "-v", "error", "-f", "lavfi", "-i",
             "color=c=red:s=90x160:d=3.2:r=30,drawbox=c=lime:t=fill:enable='gte(t,2.94)'",
             "-c:v", "libx264", "-threads", "1", "-y", str(self.video)],

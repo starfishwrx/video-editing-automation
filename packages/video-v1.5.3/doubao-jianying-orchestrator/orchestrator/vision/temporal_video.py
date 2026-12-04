@@ -1,4 +1,3 @@
-"""Explicit Qwen video input; no contact-sheet or transport fallback."""
 from __future__ import annotations
 
 import base64
@@ -15,7 +14,6 @@ PROTOCOL = "qwen-temporal-video-v1"
 
 
 def validate_milestones(value, duration_us):
-    """Bounds and schema only; plausible timestamps still need frame review."""
     if type(duration_us) is not int or duration_us <= 0 or not isinstance(value, dict):
         return False
     if (not isinstance(value.get("description"), str) or not value["description"].strip()
@@ -39,7 +37,6 @@ def validate_milestones(value, duration_us):
 
 
 def ground(video, question, output, *, duration_us, fps=10):
-    """Ask for bounded local-video milestones, without a target edit duration."""
     if type(duration_us) is not int or duration_us <= 0:
         raise ValueError("TEMPORAL_VIDEO_DURATION_INVALID")
     prompt = f"""只依据实际视频，定位需要的完整动作和清楚结果。问题：{question}
@@ -56,12 +53,6 @@ def ground(video, question, output, *, duration_us, fps=10):
 
 
 def review(video, prompt, output, *, fps=10, timeout=180, validator=None):
-    """Review the actual supplied MP4, retaining its own zero-based clock.
-
-    The caller owns preparation, original-source mapping and semantic validation.
-    Success means a valid response, never content acceptance. The service may
-    sample fewer frames; requested FPS is recorded rather than claimed observed.
-    """
     if type(fps) not in (int, float) or not math.isfinite(fps) or not .1 <= fps <= 10:
         raise ValueError("TEMPORAL_VIDEO_FPS_INVALID")
     if vision_analyzer._vision_transport() != "qwen":
@@ -89,8 +80,6 @@ def review(video, prompt, output, *, fps=10, timeout=180, validator=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     def valid(value):
         return isinstance(value, dict) and (validator is None or validator(value) is not False)
-    # The shared client owns account slots, deadlines, JSON validation and retry
-    # ledgers, including successful-response replay and bounded recovery.
     body = {"model": cfg["model"], "enable_thinking": False, "temperature": 0,
             "max_tokens": 5000, "messages": [{"role": "user", "content": [
                 {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," +

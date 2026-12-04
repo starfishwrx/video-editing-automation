@@ -1,8 +1,3 @@
-"""从模型回复里容错提取 JSON。
-
-兼容 ```json 围栏、裸数组/对象、JSON 后面跟中文说明、前面带一句开场白等格式。
-空回复单独抛 ``EmptyResponseError``，调用方据此按"可重试/待定"处理而不是判通过。
-"""
 from __future__ import annotations
 
 import json
@@ -14,7 +9,7 @@ _DECODER = json.JSONDecoder()
 
 
 class EmptyResponseError(ValueError):
-    """模型返回了空内容（0 字节或只有空白）。"""
+    pass
 
 
 def is_blank(text: Any) -> bool:
@@ -40,7 +35,6 @@ def _scan(text: str) -> list[Any]:
 
 
 def iter_json_values(text: Any) -> Iterator[Any]:
-    """依次产出文本里每个完整的顶层 JSON 对象/数组；有围栏时只看围栏内。"""
     raw = str(text or "").replace("\ufeff", "").strip()
     fenced: list[Any] = []
     for block in _FENCE.findall(raw):
@@ -59,7 +53,6 @@ def _structured(value: Any) -> bool:
 
 
 def extract_json(text: Any, *, accept: Optional[Callable[[Any], bool]] = None) -> Any:
-    """返回第一个满足 ``accept`` 的 JSON 值；默认要求对象或"元素都是对象/数组"的数组。"""
     if is_blank(text):
         raise EmptyResponseError("vision model returned an empty response")
     check = accept or _structured

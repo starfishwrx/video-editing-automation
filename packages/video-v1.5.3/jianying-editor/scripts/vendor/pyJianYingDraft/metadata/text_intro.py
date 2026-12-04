@@ -1,11 +1,6 @@
-"""文字入场动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class TextIntro(EffectEnum):
-    """文字入场动画, 默认时长为0.5秒"""
-
-    # 免费特效
     冲屏位移             = AnimationMeta("冲屏位移", False, 0.500, "7078181271393800711", "1643884", "fd73ffc26a3f02fa6d957a94b590623a")
     卡拉OK               = AnimationMeta("卡拉OK", False, 0.500, "6771294855785091588", "1558840", "46c913b531dcc84e23a2f56003d1daef")
     变色输入             = AnimationMeta("变色输入", False, 0.800, "7397306443147252233", "77035159", "e0e29d6ea015f0d1d38b4a852a1b6202")
@@ -74,7 +69,6 @@ class TextIntro(EffectEnum):
     随机弹跳             = AnimationMeta("随机弹跳", False, 0.500, "7021831463867781662", "1644321", "d49f117c117e7d6b4dcb53bbe9b5ed4a")
     随机飞入             = AnimationMeta("随机飞入", False, 0.500, "6872642542765085191", "1644309", "d9ad3796df2b0881ea144f8dfa44e0b1")
 
-    # 付费特效
     乱码故障             = AnimationMeta("乱码故障", True, 1.000, "7325648367747338802", "40877554", "00b40103690bfb45e0125592b6ec0f5c")
     二段缩放             = AnimationMeta("二段缩放", True, 0.900, "7238519092997526074", "14394713", "a4cba6840c1bf92bc73bb1bcacf7b76e")
     便利贴               = AnimationMeta("便利贴", True, 0.800, "7307207886843679283", "31819229", "4e9265ea4703be87feaf640d79b23f7c")

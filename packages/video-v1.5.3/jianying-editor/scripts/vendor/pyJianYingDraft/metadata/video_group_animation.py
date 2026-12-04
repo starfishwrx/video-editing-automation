@@ -1,11 +1,6 @@
-"""视频组合动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class GroupAnimationType(EffectEnum):
-    """视频组合动画类型"""
-
-    # 免费特效
     三分割               = AnimationMeta("三分割", False, 0.500, "6873360856541827591", "922958", "558aba214155c31df287c64d9dc2b8e2")
     三分割_II            = AnimationMeta("三分割 II", False, 0.500, "6873360923646497293", "922957", "d7baaf62e894ef166fe291bb84332165")
     上下分割             = AnimationMeta("上下分割", False, 0.500, "6875935836177699335", "931224", "496fa5c31da1899de0cb0165138cd73f")
@@ -114,7 +109,6 @@ class GroupAnimationType(EffectEnum):
     魔方                 = AnimationMeta("魔方", False, 0.500, "6870060995365048840", "1362938", "b104d21e0f1b7eb044946f6bf0be1133")
     魔方_II              = AnimationMeta("魔方 II", False, 0.500, "6870061049559650829", "1362940", "53bc750124a30d746adbf44151116fde")
 
-    # 付费特效
     分身                 = AnimationMeta("分身", True, 0.500, "6883761132645913096", "945872", "438dd3c43be7ac470cbcca81169f2cfc")
     分身_II              = AnimationMeta("分身 II", True, 0.500, "6883761226950644231", "945871", "7dbd67e473fbe25e024e0ccc91c48f29")
     动感摇晃I            = AnimationMeta("动感摇晃I", True, 0.500, "7173927429394666020", "6983415", "ceb6b5bf10aab23f1066481cefd5adfb")

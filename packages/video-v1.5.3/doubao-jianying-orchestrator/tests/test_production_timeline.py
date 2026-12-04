@@ -158,8 +158,6 @@ class ProductionTimelineTests(unittest.TestCase):
         self.assertFalse(qc["formal_delivery_allowed"])
         receipt = json.loads((report / "render/render_receipt.json").read_text(encoding="utf-8"))
         changed = replace(t, subtitles=(replace(t.subtitles[0], text="wrong subtitle"),))
-        # Deliberately bind the structurally wrong text to a matching revision receipt;
-        # the subtitle/narration check must still reject it.
         from orchestrator.media.timeline_render import timeline_identity
         changed.save(report / "render/timeline.json")
         receipt["timeline_identity"] = timeline_identity(changed)

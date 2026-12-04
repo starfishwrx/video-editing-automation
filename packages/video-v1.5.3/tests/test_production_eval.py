@@ -1,4 +1,3 @@
-"""Current Windows inputs, package and independent QC are the complete contract."""
 import copy
 from pathlib import Path
 import tempfile

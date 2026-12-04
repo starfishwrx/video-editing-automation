@@ -1,4 +1,3 @@
-"""Admit existing reports after checking their source and quality bindings."""
 from __future__ import annotations
 
 import argparse
@@ -140,8 +139,6 @@ def import_reviews(manifest, plan, path, frozen):
             if (source in allowed and Path(source).is_file() and contract.source_identity(source) == sig
                     and Path(review.get("sheet") or "").is_file() and review.get("review_window_us")
                     and review.get("observation") and hashes.get(source) == store.identity(source)):
-                # Historical plans with no bound manifest digest are retrieval
-                # hints. They never establish support for a new spoken claim.
                 reviewed = {**review,"source_sha256":hashes[source],"completed_dense_review":False}
                 store.remember_review(manifest,sentence,{"video":source},reviewed)
                 count += 1
@@ -149,7 +146,6 @@ def import_reviews(manifest, plan, path, frozen):
 
 
 def import_experiment(manifest, pair, path, frozen):
-    """Admit a historical joint review only with its actual request and frozen inputs."""
     from ..selection import experiment_contract
     from . import experiment_evidence, purpose_review
 
@@ -175,8 +171,6 @@ def import_experiment(manifest, pair, path, frozen):
     observation = json.loads(read(base.with_suffix(".json")))
     binding = json.loads(read(pair["input_binding"]["file"]["path"]))
     cfg = vision._qwen_settings() if vision._vision_transport() == "qwen" else vision._text_settings() or vision._volc_settings()
-    # The deployed paper-specific mirror equivalence overlay is unrelated to
-    # hygiene absorption. No other changed policy is accepted as equivalent.
     mirror_overlay = ("唯一对象等效例外：口播卖点为擦镜子/镜面时，清晰展示擦拭光滑反光玻璃面"
         "（窗玻璃、玻璃面板、烤箱/油烟机玻璃、镜面类表面）且可见擦拭后清洁效果的镜头可支持该卖点；"
         "看不到清洁效果、非光滑反光表面或其他卖点不适用此等效。\n")

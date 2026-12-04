@@ -102,7 +102,6 @@ class TemporalGroupTests(unittest.TestCase):
         from test_purpose_production import observed
         row=observed();row['time_sensitive']=True
         row['phases'][0].update(kind='setup',can_speed=True)
-        # Time-sensitive process + result stay 3s. Only the 1s setup compresses.
         result=fit(row,{'source_start':0,'source_end':5}, {'segment_us':3_500_000})
         self.assertTrue(result['ok']);self.assertEqual(result['protected_us'],3_000_000)
         self.assertEqual(result['maximum_speed'],2)

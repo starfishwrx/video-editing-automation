@@ -1,5 +1,3 @@
-"""Review camera returns and repeated ordinary displays on actual placed windows."""
-
 from __future__ import annotations
 
 import json
@@ -91,7 +89,6 @@ def find_repeats(groups, segments, directory, media, call, *, audit=None):
         others = [b for b in range(anchor + 1, len(groups)) if group["editable"] or groups[b]["editable"]]
         for offset in range(0, len(others), 4):
             batches.append((offset, anchor, others[offset : offset + 4]))
-    # First cover nearby cuts across the script, then longer returns.
     batches.sort(key=lambda item: (item[0], item[1]))
     total_pairs = sum(len(batch) for _, _, batch in batches)
     if len(batches) > 12:
@@ -157,7 +154,6 @@ def find_repeats(groups, segments, directory, media, call, *, audit=None):
 def options(group, menu, used, reviews, manifest):
     from . import shot_analyzer
 
-    """A reviewed parent can propose consecutive real-time cuts; each earns its own receipt."""
     for c in menu:
         sid = c["shot_id"]
         if sid in used or c.get("time_sensitive") or (c.get("usability") or {}).get("status") == "REJECTED":
@@ -170,7 +166,6 @@ def options(group, menu, used, reviews, manifest):
         tail = shot_analyzer._number(manifest.get("tail_trim_s"), shot_analyzer.DEFAULT_TAIL_TRIM_S)
         phase = contract.presentation.get(reviews[sid].get("presentation_observation"))
         if len(group["indices"]) > 1 and phase:
-            # Individually certified cuts cannot each carry the same full motion phase.
             continue
         first = max(bounds["start"], technical["original_scene_start_us"] + round(head * 1e6))
         last = min(bounds["end"], technical["original_scene_end_us"] - round(tail * 1e6))
@@ -196,7 +191,6 @@ def options(group, menu, used, reviews, manifest):
 
 def compare(groups, pair, target, choices, shots, directory, media, call):
     a, b, kind = pair
-    # Include immediate neighbours of the displaced shot to protect unlabelled cross-file continuity.
     ids = sorted({a, b, *[n for n in (target - 1, target + 1) if 0 <= n < len(groups)]})
     inputs = [(f"G{k}", group_cut(groups[k])) for k in ids]
     for j, c in enumerate(choices):
@@ -299,7 +293,6 @@ def fits_revised_layout(layout, changed, target, candidate, shot, directory, med
 
 
 def recall_displays(manifest, plan, group, shots, directory, editor, used, anchors):
-    """A bounded look outside the display pool when its remaining scenes all repeat the same setup."""
     indices = group["indices"]
     reviewed = {r["shot_id"] for r in plan["display_reviews"]}
     rejected = editor.qc_rejected_shots(manifest)
@@ -441,7 +434,6 @@ def replacement(manifest, analysis, plan, timing, group, candidate, shot, direct
 
 
 def refine(manifest, analysis, plan, timing, inventory, directory):
-    """Optional last selection pass. Commit only a whole, verified camera change."""
     from . import ai_editor as editor
 
     if not inventory or manifest.get("shot_notes_general"):
@@ -494,16 +486,12 @@ def refine(manifest, analysis, plan, timing, inventory, directory):
         attempted = set()
         comparisons = 0
         recalled = False
-        # When A recurs at B and C, changing A can leave the B-to-C return.
-        # Recheck those surviving pairs on their own pixels before lower-priority edits.
         pending = list(pairs)
         while pending:
             pair = pending.pop(0)
             a, b, kind = pair
             if a in changed or b in changed:
-                # The original pair no longer exists. Only compare other surviving pairs.
                 continue
-            # Prefer changing the ordinary group responsible for the most returns.
             targets = sorted(
                 (n for n in (b, a) if layout[n]["editable"] and n not in changed),
                 key=lambda n: -sum(n in (x, y) for x, y, _ in pairs),

@@ -1,4 +1,3 @@
-"""Joint visual review of pour and verification files from one experiment."""
 from pathlib import Path
 import json
 
@@ -13,7 +12,6 @@ PROTOCOL="weipin-same-experiment-pair-v1"
 
 
 def input_binding(manifest,members,sheet):
-    """Bind ordered sources, frame mapping and windows to the submitted pixels."""
     return {"task_id":manifest["task_id"],"rules":identity.rules_identity(manifest),
         "product":manifest["product"],"sheet_sha256":identity.file_sha256(sheet),
         "members":[{"part":m["part"],"samples_sha256":identity.digest(m["samples"]),
@@ -57,8 +55,6 @@ def review(manifest,first,second,first_window,second_window,output,*,ffmpeg="ffm
     sheet=output.with_suffix(".jpg");canvas.save(sheet,quality=95)
     binding=input_binding(manifest,members,sheet)
     binding_path=output.with_suffix(".binding.json");save(binding_path,binding)
-    # The observer never receives adjacency, filenames, old verdicts or a target
-    # narration duration. Pairing requires actual visual correspondence.
     prompt=policy(manifest)+"""联合核对两个源文件的画面：上半A为倒液吸收候选，下半B为纸巾按压验证候选。
 用户允许跨文件，重点是B是否验证A这次实验，不能换成别次实验。允许合理换机位与吸液后的状态扩散，
 不要求跨文件连续录像证明；但必须逐项看清商品、实验承载物/布置、巾体湿润状态和验证对应关系。

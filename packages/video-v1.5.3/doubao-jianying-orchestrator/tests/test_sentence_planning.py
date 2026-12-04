@@ -1,4 +1,3 @@
-"""Planning boundaries are shared by narration, notes and AI selection."""
 from pathlib import Path
 import sys
 import unittest

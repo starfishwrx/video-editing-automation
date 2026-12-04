@@ -1,8 +1,3 @@
-"""跨平台运行环境解析：定位 jianying-editor skill、ffmpeg、剪映草稿目录，检测剪映进程。
-
-零第三方依赖，同时支持 macOS 与 Windows。所有路径解析都遵循同一优先级：
-显式环境变量 > 相对本 Skill 的兄弟目录 > 各平台常见安装位置 > 兜底默认值。
-"""
 from __future__ import annotations
 
 import os
@@ -44,14 +39,11 @@ def _existing(*paths: Path) -> Optional[Path]:
 
 
 def find_jianying_editor_root() -> Path:
-    """定位 jianying-editor skill 根目录（其下应有 scripts/jy_wrapper.py）。"""
     candidates = []
     env = os.environ.get("JY_SKILL_ROOT")
     if env:
         candidates.append(Path(env).expanduser())
-    # 1) 同级 skills 目录下的兄弟 skill（部署后的默认布局）
     candidates.append(SKILLS_ROOT / "jianying-editor")
-    # 2) 各平台常见 skills 根
     home = Path.home()
     if IS_MAC:
         candidates += [
@@ -70,19 +62,16 @@ def find_jianying_editor_root() -> Path:
     found = _existing(*[c / "scripts" / "jy_wrapper.py" for c in candidates])
     if found:
         return found.parents[1]
-    # 找不到也返回首选候选，由上层抛出带安装指引的错误
     return candidates[0]
 
 
 def _skill_local_bin_dirs() -> list[Path]:
-    """随 Skill 走的免安装绿色 ffmpeg 目录（不安装、不写注册表，适合公司禁装环境）。"""
     dirs = [SKILL_DIR / "bin"]
     dirs.append(SKILL_DIR / "bin" / ("win" if IS_WIN else "mac"))
     return dirs
 
 
 def _jianying_install_roots() -> list[Path]:
-    """剪映/CapCut 安装根（其运行时捆绑 FFmpeg 组件，可免安装复用）。"""
     if not IS_WIN:
         return []
     home = Path.home()
@@ -95,8 +84,6 @@ def _jianying_install_roots() -> list[Path]:
         local / "JianyingPro", local / "JianyingPro" / "Apps",
         program / "CapCut", program_x86 / "CapCut",
         local / "CapCut", local / "CapCut" / "Apps",
-        # The managed Windows image installs versioned builds here. Keep this
-        # explicit and shallow: a recursive disk scan is too costly at startup.
         Path(r"D:\\JianyingPro"),
     ]
     if configured:
@@ -112,7 +99,6 @@ def _jianying_install_roots() -> list[Path]:
 
 
 def _windows_file_version(executable: Path) -> str | None:
-    """Read a Windows executable version without requiring PowerShell or psutil."""
     if not IS_WIN or not executable.exists():
         return None
     try:
@@ -129,7 +115,6 @@ def _windows_file_version(executable: Path) -> str | None:
         if not ctypes.windll.version.VerQueryValueW(buf, "\\", ctypes.byref(value), ctypes.byref(value_len)):
             return None
         fixed = ctypes.cast(value, ctypes.POINTER(ctypes.c_uint32 * 13)).contents
-        # VS_FIXEDFILEINFO: dwFileVersionMS/DWFileVersionLS are slots 4/5.
         ms, ls = fixed[4], fixed[5]
         return f"{ms >> 16}.{ms & 0xffff}.{ls >> 16}.{ls & 0xffff}"
     except Exception:
@@ -152,13 +137,10 @@ def _jianying_process_count() -> int:
 
 
 def jianying_installation_report() -> dict:
-    """Return observable Jianying binary/version/process facts without changing it."""
     candidates: list[Path] = []
     if IS_WIN:
         for root in _jianying_install_roots():
             candidates.extend([root / "JianyingPro.exe", root / "CapCut.exe"])
-            # Managed releases are laid out as <root>/<version>/JianyingPro.exe.
-            # Limit discovery to one level so every env check remains cheap.
             try:
                 for child in root.iterdir():
                     if child.is_dir():
@@ -187,12 +169,6 @@ def _sha256_file(path: Path) -> str | None:
 
 
 def package_installation_report() -> dict:
-    """Identify the running package and validate its lightweight integrity receipt.
-
-    The report is informational for direct source-tree execution. Installed Windows
-    packages are expected below a standard Doubao skills root; private Jianying
-    DeepAgents skills are deliberately never treated as this delivery package.
-    """
     metadata_path = SKILLS_ROOT / "SKILL_PACKAGE.json"
     metadata: dict = {}
     try:
@@ -210,12 +186,9 @@ def package_installation_report() -> dict:
     receipt = SKILLS_ROOT / "PACKAGE_CONTENTS.sha256"
     expected, actual = None, _sha256_file(metadata_path)
     try:
-        # The manifest contains UTF-8 paths (including the localized release
-        # documents), so ASCII decoding breaks environment checks on Windows.
         for line in receipt.read_text(encoding="utf-8-sig").splitlines():
             fields = line.split()
             if len(fields) >= 2:
-                # sha256sum -b style lines use a leading '*' on the path.
                 receipt_path = fields[-1].replace("\\", "/").lstrip("*")
                 if receipt_path.startswith("./"):
                     receipt_path = receipt_path[2:]
@@ -226,8 +199,6 @@ def package_installation_report() -> dict:
                 break
     except OSError:
         pass
-    # The receipt covers the immutable metadata file. Package SHA is supplied by
-    # the release report; this fast check catches an incomplete/mismatched folder.
     integrity = None if not expected else expected == actual
     return {
         "root": str(SKILLS_ROOT),
@@ -243,7 +214,6 @@ def package_installation_report() -> dict:
 
 
 def _find_bundled_exe(tool: str) -> Optional[Path]:
-    """在剪映安装目录内（限深、找到即停、跳过缓存大目录）搜索捆绑的 ffmpeg/ffprobe。"""
     target = _exe(tool).lower()
     skip = {"cache", "caches", "logs", "log", "crash", "temp", "tmp", "$recycle.bin",
             "gpucache", "code cache"}
@@ -265,11 +235,6 @@ def _find_bundled_exe(tool: str) -> Optional[Path]:
 
 
 def find_ffmpeg_detailed() -> dict:
-    """按优先级定位 ffmpeg/ffprobe，返回路径与命中来源（对“公司禁装 ffmpeg”友好）。
-
-    优先级：环境变量 FFMPEG_BIN/FFPROBE_BIN > Skill 自带 bin（绿色免安装）
-            > 剪映安装目录捆绑复用 > 系统 PATH > 包管理器常见目录。
-    """
     if IS_MAC:
         common = [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), Path("/usr/bin")]
     else:
@@ -285,22 +250,22 @@ def find_ffmpeg_detailed() -> dict:
 
     def locate_one(tool: str, env_key: str):
         exe = _exe(tool)
-        ev = os.environ.get(env_key)  # 1) 显式环境变量，可指向单个可执行文件
+        ev = os.environ.get(env_key)
         if ev:
             p = Path(ev).expanduser()
             if p.exists():
                 return p, f"env:{env_key}"
-        for d in _skill_local_bin_dirs():  # 2) Skill 自带绿色 bin
+        for d in _skill_local_bin_dirs():
             p = d / exe
             if p.exists():
                 return p, "skill_bin(绿色免安装)"
-        bundled = _find_bundled_exe(tool)  # 3) 复用剪映捆绑
+        bundled = _find_bundled_exe(tool)
         if bundled:
             return bundled, "jianying_bundled(复用剪映自带)"
-        w = shutil.which(tool)  # 4) PATH
+        w = shutil.which(tool)
         if w:
             return Path(w), "PATH"
-        for d in common:  # 5) 常见安装目录
+        for d in common:
             p = d / exe
             if p.exists():
                 return p, "common_dir"
@@ -313,20 +278,11 @@ def find_ffmpeg_detailed() -> dict:
 
 
 def find_ffmpeg() -> tuple[Optional[Path], Optional[Path]]:
-    """返回 (ffmpeg, ffprobe) 路径；兼容旧调用。"""
     d = find_ffmpeg_detailed()
     return d["ffmpeg"], d["ffprobe"]
 
 
 def _windows_custom_drafts_root() -> Optional[Path]:
-    """Return JianYing's configured custom draft library, if one is active.
-
-    The Windows client stores a user-selected library outside ``LOCALAPPDATA``
-    in this registry value.  Writing to the default location when this value is
-    set produces a structurally valid draft that the active client never sees.
-    Querying one known value is intentionally cheap and does not modify the
-    client configuration.
-    """
     if not IS_WIN:
         return None
     try:
@@ -352,7 +308,6 @@ def _windows_custom_drafts_root() -> Optional[Path]:
 
 
 def find_drafts_root_detail(editor_root: Optional[Path] = None) -> tuple[Path, str]:
-    """Locate the active JianYing draft root and report why it was selected."""
     for env_key in ("JY_DRAFTS_ROOT", "JY_PROJECTS_ROOT"):
         env = os.environ.get(env_key, "").strip()
         if env:
@@ -390,12 +345,10 @@ def find_drafts_root_detail(editor_root: Optional[Path] = None) -> tuple[Path, s
 
 
 def find_drafts_root(editor_root: Optional[Path] = None) -> Path:
-    """Compatibility wrapper returning only the active JianYing draft root."""
     return find_drafts_root_detail(editor_root)[0]
 
 
 def inspect_draft_storage(root: Path) -> dict:
-    """Report observable draft-storage signals without treating key presence as failure."""
     root = Path(root)
     key_store = root / "crypto_key_store.dat"
     plain_count = 0
@@ -434,7 +387,6 @@ def inspect_draft_storage(root: Path) -> dict:
 
 
 def _drafts_root_access_issues(root: Path) -> list[str]:
-    """Check that the selected draft library can accept a short-lived probe."""
     root = Path(root)
     if not root.exists():
         return [f"剪映草稿目录不存在：{root}"]
@@ -452,12 +404,10 @@ def _drafts_root_access_issues(root: Path) -> list[str]:
 
 
 def is_jianying_running() -> bool:
-    """检测剪映桌面端进程是否在运行（不区分是否打开具体草稿）。"""
     return _jianying_process_count() > 0
 
 
 def bootstrap_path(ffmpeg_dir: Optional[Path]) -> None:
-    """把 ffmpeg 所在目录注入当前进程 PATH（跨平台幂等）。"""
     if not ffmpeg_dir:
         return
     target = str(ffmpeg_dir)
@@ -468,21 +418,16 @@ def bootstrap_path(ffmpeg_dir: Optional[Path]) -> None:
 
 
 def check_python_deps() -> dict:
-    """体检编排主链所需的 Python 包，分“必需/建议/可选”（跨平台）。"""
     import importlib.util
-    # 必需：缺了主链无法运行
     required = {
-        "pymediainfo": "pymediainfo",      # pyJianYingDraft 主链强依赖
-        "websockets": "websockets",        # SAMI 在线 TTS
+        "pymediainfo": "pymediainfo",
+        "websockets": "websockets",
     }
-    # 建议：缺了仍可跑，但失去兜底/便利（SAMI 失败回退、云曲库下载等）
     recommended = {
-        "edge_tts": "edge-tts",            # SAMI 失败时的 TTS 兜底
-        "requests": "requests",            # 云曲库在线下载（用本地 BGM 可不需要）
-        "psutil": "psutil",                # 进程/系统辅助
+        "edge_tts": "edge-tts",
+        "requests": "requests",
+        "psutil": "psutil",
     }
-    # pyJianYingDraft imports uiautomation on Windows when constructing a draft.
-    # Keep it Windows-only so macOS deployments do not gain an unnecessary dependency.
     required_win = {"uiautomation": "uiautomation"} if IS_WIN else {}
     optional_win = {}
 
@@ -510,7 +455,6 @@ def check_python_deps() -> dict:
 
 
 def _environment_report_uncached() -> dict:
-    """一次性汇总运行环境，供编排前自检与排障。"""
     editor_root = find_jianying_editor_root()
     ff_info = find_ffmpeg_detailed()
     ffmpeg, ffprobe = ff_info["ffmpeg"], ff_info["ffprobe"]
@@ -565,7 +509,6 @@ def clear_environment_cache() -> None:
 
 
 def environment_report(*, refresh: bool = False) -> dict:
-    """一次性汇总运行环境；同一进程重复调用复用结果。"""
     global _ENV_CACHE
     with _ENV_CACHE_LOCK:
         if _ENV_CACHE is None or refresh:

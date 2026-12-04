@@ -1,4 +1,3 @@
-"""Read real stream facts, including exact PCM narration length."""
 from fractions import Fraction
 import json
 from pathlib import Path

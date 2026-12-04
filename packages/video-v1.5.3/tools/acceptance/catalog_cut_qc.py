@@ -1,9 +1,3 @@
-"""Independent, current-timeline QC for catalog-derived Jianying drafts.
-
-The verdict is visual QC only.  It is not a receipt for adoption, Windows
-acceptance, NAS delivery, or a replacement for the normal delivery gate.
-Only referenced media is read; no material catalog or source pool is scanned.
-"""
 from __future__ import annotations
 
 import base64
@@ -82,8 +76,6 @@ def _read(path: Path) -> dict:
 
 
 def _read_response(path: Path) -> dict:
-    # The shared client validates this exact final JSON even when the provider
-    # surrounds it with prose and/or Markdown fences; retain the raw response.
     value = vision_client._final_json(path.read_text(encoding="utf-8-sig"))
     if not isinstance(value, dict):
         raise ValueError("JSON_OBJECT_REQUIRED")
@@ -134,8 +126,6 @@ def _text(material: dict) -> str:
 
 
 def _default_visual(segment: dict, material: dict, speeds: dict) -> None:
-    # Unsupported compositing is rejected: observing uncropped input is not
-    # equivalent to observing the actual output in those cases.
     if segment.get("reverse") or segment.get("visible") is False or segment.get("common_keyframes") or segment.get("keyframe_refs"):
         raise ValueError("UNSUPPORTED_VIDEO_ANIMATION_OR_REVERSE")
     clip = segment.get("clip") or {}
@@ -191,7 +181,6 @@ def _load_current(draft: Path, task: dict) -> dict:
     for left, right in zip(cuts, cuts[1:]):
         if abs(right["start"] - left["end"]) > 50_000:
             raise ValueError("VIDEO_GAP_OR_OVERLAP")
-    # Bind every audio track's actual reference as well as the entire timeline.
     for track in audios:
         for segment in track["segments"]:
             material = by_type["audios"].get(str(segment.get("material_id")))
@@ -245,7 +234,6 @@ def _windows(cuts: list[dict], start: int, end: int) -> list[dict]:
 
 
 def _lexical_role(text: str) -> str:
-    """Conservative backstop for explicit actions, not a group classifier."""
     if _nominal_product_intro(text):
         return "other"
     if re.search(r"反渗|回渗|回流|纸巾.{0,8}(?:按压|擦拭)", text):
@@ -256,15 +244,11 @@ def _lexical_role(text: str) -> str:
 
 
 def _nominal_product_intro(text: str) -> bool:
-    # A trademark/series followed by a product type is not an experiment;
-    # a separate performance predicate still restores the normal group rule.
     return (bool(re.search(r"(?:瞬吸|秒吸)(?:型|款|系列|的)?(?:卫生巾|卫生裤|姨妈巾|安睡裤)", text))
             and not re.search(r"(?:吸收|吸水)(?:很|的|得|速度|能力|力|快|强)|吸得|一吸到底|倒液|倒水|反渗|回流", text))
 
 
 def _composition_intro(text: str) -> bool:
-    # A separate material/structure introduction is not an experimental
-    # bridge. A performance predicate in the same sentence remains eligible.
     named = re.search(r"(?:添加|加入|含有|采用|独创)[^，。；;]{0,20}(?:因子|芯片|晶体|吸收芯|吸水芯)", text)
     performance = re.search(r"(?:吸收|吸水)(?:很|的|得|速度|能力|力|快|强)|吸得|能吸|一吸到底|倒液|倒水|反渗|回流", text)
     return bool(named and not performance)
@@ -283,8 +267,6 @@ def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
         if (_nominal_product_intro(sentence.get("text", ""))
                 or (_composition_intro(sentence.get("text", "")) and not continued)):
             role = "other"
-        # A clear functional statement cannot disappear because the text-only
-        # classifier called it an introduction; use it as a minimum coverage.
         if explicit in {"absorption", "rewet"}:
             role = explicit
         if role == "other":
@@ -292,7 +274,6 @@ def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
                 result.append([i for i, _ in current])
             current = []
         else:
-            # A new absorption after a rewet passage starts another experiment.
             if role == "absorption" and any(r == "rewet" for _, r in current):
                 result.append([i for i, _ in current]); current = []
             current.append((sentence["index"], role))
@@ -303,8 +284,6 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str) -> dict:
     sentences = [current["sentences"][i - 1] for i in indices]
     start, end = sentences[0]["start"], sentences[-1]["end"]
     windows = _windows(current["cuts"], start, end)
-    # Content and window coordinates bind reuse; unrelated edits do not erase
-    # already reviewed sentences or spend another request.
     return {"schema": SCHEMA, "model": MODEL, "kind": kind,
             "script_sha256": current["script_sha256"], "product": str(task.get("product") or ""),
             "indices": indices, "texts": [s["text"] for s in sentences],
@@ -407,14 +386,11 @@ def _source_seek(item: dict, factor: float) -> tuple[float, float]:
     start, end = item["source_start"] / 1e6, item["source_end"] / 1e6
     if not 0 <= start < end <= duration + .001:
         raise ValueError("SOURCE_WINDOW_OUTSIDE_MEDIA")
-    # At an arbitrary split, the preceding source frame remains displayed
-    # until the next PTS. Seek to that frame, then shift to the real cut start.
     seek = math.floor(start * rate + 1e-7) / rate
     return seek, (start - seek) * factor
 
 
 def _validate_render(scope: dict, video: Path) -> dict:
-    """Decode every referenced window and ensure neither it nor the cut truncates."""
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
     if not ffmpeg:
         raise ValueError("FFMPEG_MISSING")
@@ -460,8 +436,6 @@ def _ensure_render(scope: dict, directory: Path, video: Path) -> dict:
             return proof
         raise ValueError("CUT_RENDER_VALIDATION_CHANGED")
     if video.is_file():
-        # Older unproven proxies sought to the next frame at fractional
-        # source offsets. Do not certify those as an aligned reconstruction.
         for item in scope["windows"]:
             factor = (item["target_end"] - item["target_start"]) / (item["source_end"] - item["source_start"])
             if abs(_source_seek(item, factor)[1]) > 1e-6:
@@ -599,8 +573,6 @@ def _semantic_plan(cache_root: Path, current: dict) -> dict:
 
 
 def _uses_weipin_groups(task: dict) -> bool:
-    # Paper still needs visible evidence for performance claims at sentence
-    # review. The sanitary-pad pour/press/lift protocol does not fit paper.
     return rulepack.detect_category(task)[0] != "zhipin"
 
 
@@ -644,15 +616,10 @@ def _sentence_status(value: dict, scope: dict | None = None, partial: dict | Non
         observation = value["observed"]
         if _partial_applicable(value, scope) and isinstance(partial, dict) and partial.get("verdict") == "visible":
             return "PASS"
-        # The hygiene contract treats a spoken number of seconds as a
-        # qualitative speed expression, not a stopwatch threshold. Reuse the
-        # original observation; do not claim that the stated number was proven.
         if (status == "FAIL" and re.search(r"(?:\d+|[一二三四五六七八九十]+)秒.{0,6}(?:瞬吸|秒吸|吸收)", text)
                 and re.search(r"倒|倾倒", observation) and re.search(r"吸收|渗入|渗透", observation)
                 and not re.search(r"(?:没有|未见|无法|看不出).{0,8}(?:吸收|渗入|渗透)", observation)):
             return "PASS"
-        # An abstract performance label cannot prove a specific named
-        # structure when the model itself says the structure is uncovered.
         named = [term for term in ("晶体", "芯片", "因子", "吸收芯", "吸水芯") if term in text]
         uncovered = " ".join(value["uncovered_selling_points"])
         generic = all(re.match(r"^(?:吸收|吸水)(?:性能|效果|能力)", p) for p in value["supported_selling_points"])
@@ -731,8 +698,6 @@ def _phase_pass(value: dict, texts: list[str]) -> bool:
 
 
 def _phase_candidate(value: dict) -> bool:
-    # Video timestamps are only a coarse locator and may overlap; actual
-    # event order and duration are decided from the separate dense frames.
     return (value.get("verdict") == "complete" and value.get("same_experiment") is True
             and {p["kind"] for p in value.get("phases", [])} == set(PHASES))
 
@@ -855,8 +820,6 @@ def _dense_pass(value: dict, earlier: dict, texts: list[str]) -> bool:
         return False
     if value["tissue_outcome"] == "stained" and re.search(r"不反渗|不回渗|不回流|干干?净净|干干?爽爽", "".join(texts)):
         return False
-    # Ten sampled frames per second: three adjacent frames cover 300 ms and
-    # five adjacent frames cover 500 ms, including the last frame interval.
     for absorb in _runs(checks["absorb"], 3):
         for result in _runs(checks["result"], 5):
             if any(p <= absorb[0] <= press < lift <= result[0]
@@ -876,7 +839,6 @@ def _frame_valid(value: Any) -> bool:
 
 
 def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[dict]]:
-    """Present bounded actual frames for clips rejected by video duration limits."""
     from PIL import Image, ImageDraw
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
     if not ffmpeg:
@@ -889,8 +851,6 @@ def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[
     sheet = Image.new("RGB", (cols * 360, rows * 660), "white")
     draw = ImageDraw.Draw(sheet)
     items = []
-    # Decode this already-rendered cut once at its 10 fps. Retain and label
-    # its real frame indices; short clips can repeat a frame in the sheet.
     probe = _probe_video(video)
     expected_count = probe["frames"]
     with tempfile.TemporaryDirectory(dir=directory) as temp:
@@ -938,7 +898,6 @@ def _short_prompt(scope: dict, frames: list[dict], *, legacy: bool = False) -> s
 
 
 def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, validator) -> tuple[dict, str, list[dict]]:
-    # A prior successful video request must be replayed even for a short clip.
     suffix = _proxy_suffix(video)
     video_name, short_name = "video-review" + suffix, "short-review" + suffix
     ledger_path = directory / f"{video_name}.call.json"
@@ -1012,14 +971,10 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         try:
             verified_render = _ensure_render(scope, directory, video)
         except ValueError:
-            # A pre-fix 10fps proxy can omit a real 30fps cut. Preserve it and
-            # its request ledger; only an unreviewed unit may use a new proxy.
             if not video.is_file():
                 raise
             video = directory / "actual-cut-aligned.mp4"
             verified_render = _ensure_render(scope, directory, video)
-    # A failure and a pass are both terminal for identical content. A caller
-    # cannot turn a failed cut into a pass by repeatedly asking the model.
     if reuse_result:
         saved = _read(result_path)
         if scope["kind"] == "sentence" and "review" in saved:
@@ -1072,8 +1027,6 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
             except ValueError as exc:
                 if str(exc) not in {"QWEN_REQUEST_FAILED:INVALID_JSON", "QWEN_REQUEST_FAILED:SCHEMA_INVALID"}:
                     raise
-                # The five-image request exhausted its format budget. Keep its
-                # failed ledger, then ask distinct, bounded stage questions.
                 ledger = _read(directory / f"{dense_name}.call.json")
                 history = ledger.get("history") or []
                 if (ledger.get("attempts") != 2 or len(history) != 2
@@ -1090,8 +1043,6 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
 
 
 def _review(scope: dict, cache_root: Path) -> dict:
-    # The same record can have two imported versions running concurrently.
-    # Lock the whole unit, including rendering, not just the network request.
     from orchestrator.runtime.file_safety import file_lock
     cache_root.mkdir(parents=True, exist_ok=True)
     with file_lock(cache_root / (_digest(scope) + ".unit.lock"), timeout=600):
@@ -1216,8 +1167,6 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
         video_hash = _file_hash(video)
         if video_hash != unit["video_sha256"]:
             return False
-        # The earlier proof is reusable only within this locked review and only
-        # after hashing the video again. Every independent verification probes it.
         probe = (verified_render["output"] if verified_render and verified_render.get("video_sha256") == video_hash
                  else _probe_video(video))
         if not _render_proof_valid(scope, video, _read(video.with_suffix(".render.json")), output=probe):
@@ -1331,11 +1280,6 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
 
 
 def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
-    """Review actual draft windows with direct Qwen; return a JSON-serializable report.
-
-    Unit results (including fails) are shared across draft versions in the task
-    root's catalog_cut_cache. Calls are limited by the shared vision client.
-    """
     draft, report_dir = Path(draft), Path(report_dir)
     report_dir.mkdir(parents=True, exist_ok=True)
     current = _load_current(draft, task)
@@ -1358,7 +1302,6 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
     for result, verified in zip(results, valid, strict=True):
         if not verified:
             result.update(status="UNCERTIFIED", error="LOCAL_EVIDENCE_VERIFICATION_FAILED")
-    # Detect source/timeline changes during the model calls before returning.
     after = _load_current(draft, task)
     if after != current:
         raise ValueError("DRAFT_OR_REFERENCED_SOURCE_CHANGED_DURING_QC")
@@ -1374,7 +1317,6 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
 
 
 def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Path | str) -> str:
-    """Re-read current draft and all request/media evidence without network calls."""
     try:
         current = _load_current(Path(draft), task)
         if (report.get("schema") != SCHEMA or report.get("model") != MODEL

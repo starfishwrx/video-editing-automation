@@ -1,4 +1,3 @@
-"""Explicit task-level acceptance and authorized delivery coordination."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,7 +25,6 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
                          qc_reports: list[dict], delivery_receipts: list[dict] | None = None, *,
                          context: DeliveryContext, read_json, evaluate, validate_package,
                          ship, run, verify_shared, tree_identity) -> dict:
-    """Evaluate first, then ship hash-verified copies and write back the table."""
     done_path = task_dir / "done.json"
     existing_done = read_json(done_path)
     provisional = dict(existing_done)
@@ -100,8 +98,6 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
                 return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "DISTRIBUTION_READBACK_MISSING", "draft": name}
             if target_identity['sha256'] != receipt.get('transformed_tree_sha256'):
                 return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "DISTRIBUTION_READBACK_DRIFT", "draft": name}
-            # A legacy hash receipt may certify equally broken copies. Resume
-            # must recheck the shared files too, rather than trust old flags.
             try:
                 reference_root = target.parent.parent / name
                 verify_shared(target, reference_root)
@@ -139,8 +135,6 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
         return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "DISTRIBUTION_RECEIPT_COUNT_MISMATCH"}
     if not context.closed_loop_tool.is_file() or not context.closed_loop_policy.is_file():
         return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "context.closed_loop_tool_OR_POLICY_MISSING"}
-    # The closed-loop tool needs an eligible input, but the authoritative
-    # done.json must remain pending until archive and table update succeed.
     candidate_path = task_dir / "closed_loop_candidate.json"
     candidate = dict(provisional, status='OK', local_only_drafts=[])
     candidate_path.write_text(json.dumps(candidate, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -148,9 +142,6 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
     delivery_env = dict(os.environ, JY_EVAL_RUNTIME_ROOT=str(context.runtime_root),
                         JY_DRAFT_ROOT=str(context.draft_root))
     delivery_started = True
-    # archive-parent re-reads every shipped byte over the NAS share (audit readback,
-    # package check, tree identity). Headless drafts with upright-normalized media are
-    # several GB, so a fixed 300 s budget cannot cover the verification it must perform.
     archive_timeout = float(os.environ.get("JY_ARCHIVE_PARENT_TIMEOUT_S", "1200"))
     archive = run(common[:2] + ["archive-parent"] + common[2:], cwd=str(context.workflow_root), env=delivery_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=archive_timeout)
     if archive.returncode != 0:
@@ -158,8 +149,6 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
     update_timeout = float(os.environ.get("JY_TABLE_UPDATE_TIMEOUT_S", "1200"))
     update = run(common[:2] + ["table-update"] + common[2:], cwd=str(context.workflow_root), env=delivery_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=update_timeout)
     if update.returncode != 0:
-        # Diagnostics are bounded, but recovery evidence must survive long BGM
-        # titles and paths. Parse this invocation's stdout, never an older file.
         try:
             table_receipt = json.loads(update.stdout)
         except (ValueError, TypeError):

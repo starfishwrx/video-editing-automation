@@ -1,4 +1,3 @@
-"""Prepare task-selected music for both working render and native draft export."""
 import hashlib
 import json
 import math
@@ -12,7 +11,7 @@ from ..runtime.file_safety import file_lock
 
 
 class _UnusableTrack(TimelineError):
-    """A particular candidate is unusable; tool/configuration errors stay terminal."""
+    pass
 
 
 def _render_source(source, out, *, duration_us, ffmpeg, ffprobe, target_lufs, fade_in, fade_out, start):
@@ -69,8 +68,6 @@ def prepare_task_bgm(spec, *, script, task_id, batch_id, state_dir, output_dir,
         raise TimelineError("TASK_BGM_LEVEL_OR_FADE_INVALID")
     state = Path(state_dir)
     identity = {"task_id": task_id, "script_sha256": hashlib.sha256(script.encode()).hexdigest()}
-    # Hold the task lock until the candidate has been fully processed and its
-    # choice confirmed. A concurrent failed attempt cannot replace a success.
     task_key = hashlib.sha256(bgm_selector._stable_json(identity).encode("utf-8")).hexdigest()
     if not spec.get("path") and not spec.get("music_id"):
         with file_lock(state / (".prepare-" + task_key), timeout=1200):

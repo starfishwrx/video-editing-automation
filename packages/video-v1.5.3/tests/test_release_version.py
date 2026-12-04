@@ -1,4 +1,3 @@
-"""A package version upgrade must not regenerate the previous release identity."""
 from contextlib import redirect_stdout
 import importlib.util
 import io

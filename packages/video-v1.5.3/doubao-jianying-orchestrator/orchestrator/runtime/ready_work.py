@@ -1,17 +1,9 @@
-"""Bounded preparation-to-consumer handoff; no request owns a media slot."""
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 
 def iter_ready(jobs, prepare, consume, *, prep_workers, api_workers, on_error,
                pass_prepared=False, followup=None):
-    """Yield completed (job, result) pairs without a whole-round barrier.
-
-    At most prep_workers + api_workers jobs are admitted at once. Preparation
-    errors never reach consume; completion order does not define editorial order.
-    The consumer retains responsibility for shared account slots and deadlines.
-    A completed step can enqueue its own successor under the same limits.
-    """
     if prep_workers < 1 or api_workers < 1:
         raise ValueError("worker counts must be positive")
     jobs = iter(jobs)

@@ -1,8 +1,3 @@
-"""Native path relocation for formal delivery and authorized version recovery.
-
-This is transport only. The normal finalizer must pass its existing four gates
-before calling ship_one. No QC result is created or promoted here.
-"""
 import os
 from pathlib import Path
 import uuid
@@ -59,7 +54,6 @@ def ship(source, staging, *, share=None):
     else:
         backend.relocate(source, staging, target)
         stage_source, expected = staging, tree_identity(staging)
-    # Refuse either conflicting destination before publishing either tree.
     for destination in (target, distribution):
         if destination.exists() and tree_identity(destination) != expected:
             raise RuntimeError('DELIVERY_TARGET_IDENTITY_CONFLICT')

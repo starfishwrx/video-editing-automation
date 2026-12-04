@@ -1,9 +1,3 @@
-"""Adopt one selected catalog timeline into the normal Windows delivery chain.
-
-This route never enumerates a product directory or reuses a preview verdict.
-The selected draft is evaluated as a new, frozen formal run.  Importing an
-external draft uses the same non-overwriting transport as ordinary delivery.
-"""
 from __future__ import annotations
 
 import json
@@ -26,14 +20,11 @@ from tools.acceptance import evaluation as pe
 from tools.acceptance.catalog_cut_qc import SCHEMA as QC_VERSION
 
 
-# One process may check several drafts at once. Bound its total media work,
-# and never reuse a result across checks or without reading the current file.
 _MEDIA_WORKERS = 4
 _MEDIA_SLOTS = threading.BoundedSemaphore(_MEDIA_WORKERS)
 
 
 def _ordered_media_results(fn, items):
-    """Run bounded media work concurrently, yielding results in input order."""
     def run(item):
         with _MEDIA_SLOTS:
             return fn(item)
@@ -54,8 +45,6 @@ def _ordered_media_results(fn, items):
                 continue
             pending.append(pool.submit(run, item))
     finally:
-        # Checks only read the selected files. Report the first error promptly
-        # even if another in-flight decoder is waiting for its own timeout.
         pool.shutdown(wait=False, cancel_futures=True)
 
 
@@ -124,7 +113,6 @@ def _media_probe(path: Path, kind: str, ffprobe: str) -> int:
 
 
 def selected_inputs(task: dict) -> list[Path]:
-    """The sole input inventory: EDL and media explicitly used by that EDL."""
     _, edl, data = spec(task)
     paths = [edl]
     paths.extend(_absolute_file(row.get("source"), "SHOT_SOURCE") for row in data["shots"])
@@ -174,8 +162,6 @@ def _audio_identity(task: dict, edl: dict) -> None:
     if timing.get("schema") == "verified-narration-binding-v1":
         _verify_narration_binding(task, timing, full_audio, preset)
     else:
-        # Original per-sentence WAV receipts can be checked without relying on
-        # an intermediate assertion about the concatenation.
         with wave.open(str(full_audio), "rb") as stream:
             expected_audio = stream.readframes(stream.getnframes())
             params = (stream.getnchannels(), stream.getsampwidth(), stream.getframerate())
@@ -190,8 +176,6 @@ def _audio_identity(task: dict, edl: dict) -> None:
                 actual_parts.append(stream.readframes(stream.getnframes()))
         if b"".join(actual_parts) != expected_audio:
             raise ValueError("CATALOG_NARRATION_SEGMENT_CONTENT_MISMATCH")
-    # WAV audio used by this route is a continuous TTS track with at most one
-    # video frame of padding, not merely a matching filename or voice label.
     with wave.open(str(voice), "rb") as actual, wave.open(str(full_audio), "rb") as expected:
         if ((actual.getnchannels(), actual.getsampwidth(), actual.getframerate(), actual.getcomptype()) !=
                 (expected.getnchannels(), expected.getsampwidth(), expected.getframerate(), expected.getcomptype())
@@ -225,7 +209,6 @@ def _audio_identity(task: dict, edl: dict) -> None:
 
 
 def _verify_narration_binding(task: dict, timing: dict, full_audio: Path, preset) -> None:
-    """Recompute each cached TTS identity and compare decoded PCM to the mix."""
     from orchestrator.audio import voice_tts
     if str(timing.get("task_id") or "") != str(task.get("task_id") or task.get("record_id") or ""):
         raise ValueError("CATALOG_NARRATION_TASK_MISMATCH")
@@ -272,16 +255,10 @@ def _verify_narration_binding(task: dict, timing: dict, full_audio: Path, preset
 
 
 def _same_file(left: Path, right: Path) -> bool:
-    # A portable import changes literal paths.  Compare the exact bytes, never
-    # substitute a similarly named file.
     return left == right or pe.file_hash(left) == pe.file_hash(right)
 
 
 def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dict:
-    """Read the actual draft, source windows, audio, subtitles and package.
-
-    This is a structural/media check, not visual approval or desktop playback.
-    """
     from tools.native_drafts import timeline as read_timeline
     from tools.acceptance.task_review import validate_draft_package
     from orchestrator.quality.draft_safety import post_write_validate
@@ -329,8 +306,6 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
         dur = _integer(row, "duration_us", positive=True)
         if target != {"start": start, "duration": dur} or source != {"start": begin, "duration": length}:
             raise ValueError("CATALOG_DRAFT_TIMELINE_MISMATCH")
-        # Preserve the resolved path's spelling: a Windows directory can be
-        # case-sensitive even though Path equality normally folds case.
         key = (str(original), kind)
         probes[key] = None
         windows.append((key, begin + length))

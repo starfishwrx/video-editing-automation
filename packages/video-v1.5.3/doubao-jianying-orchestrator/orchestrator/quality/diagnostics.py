@@ -1,4 +1,3 @@
-"""Read-only draft/import diagnostics."""
 from __future__ import annotations
 
 import shutil
@@ -11,7 +10,6 @@ from ..runtime.platform_env import environment_report, is_jianying_running
 
 
 def _agency_facts(draft_path: Path) -> dict:
-    """Extract only observable agency metadata; tolerate private/encrypted drafts."""
     paths = [draft_path / "draft_agency_info.json", draft_path / "agency_info.json"]
     raw = None
     for path in paths:

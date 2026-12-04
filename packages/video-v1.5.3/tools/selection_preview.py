@@ -52,14 +52,11 @@ def resolve_media(raw: str, draft_root: Path) -> Path:
             if candidate.is_file():
                 return candidate.resolve()
         except OSError:
-            # A stale mapped drive can be inaccessible after draft migration.
-            # Only an existing package reference can replace it.
             continue
     raise ValueError("MEDIA_MISSING:" + str(raw))
 
 
 def video_rows(draft: dict, draft_root: Path, overrides: dict | None = None) -> list[dict]:
-    """Flatten one baseline video track, preserving its absolute time slots."""
     index = materials(draft)
     segments = sorted((segment for track in draft.get("tracks", []) if track.get("type") == "video"
                        for segment in track.get("segments", [])),
@@ -129,7 +126,6 @@ def _action_modules():
 
 def _validated_frame_map(spec: dict | None, rows: list[dict], fps: int,
                          *, ffprobe="ffprobe") -> dict | None:
-    """Recompute the source-time proof from real PTS before consuming a map."""
     if spec is None:
         return None
     if not isinstance(spec, dict):
@@ -252,7 +248,6 @@ def _audio_rows(draft: dict, draft_root: Path) -> list[dict]:
 
 
 def contact_sheets(video: Path, output: Path, *, ffmpeg="ffmpeg", fps=4) -> list[str]:
-    """Extract the complete rendered sequence, not only selected hero frames."""
     from PIL import Image, ImageDraw, ImageFont
     frames = output / "frames"
     frames.mkdir()
@@ -291,8 +286,6 @@ def render(draft_path: Path, output: Path, *, overrides: dict | None = None,
     draft = read(draft_path)
     rows = video_rows(draft, draft_root, overrides)
     audio = _audio_rows(draft, draft_root)
-    # A sub-frame protected result cannot be represented faithfully. Reject it
-    # before rendering rather than silently dropping or extending that action.
     if any(row["segment_us"] * fps < US for row in rows):
         raise ValueError("PART_SHORTER_THAN_OUTPUT_FRAME")
     mapped = _validated_frame_map(source_frame_map, rows, fps, ffprobe=ffprobe)

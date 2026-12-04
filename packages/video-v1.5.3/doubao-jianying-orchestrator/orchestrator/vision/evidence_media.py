@@ -1,4 +1,3 @@
-"""Import a product's verified historical media preparation into the selected cache."""
 import json
 import os
 import shutil
@@ -55,8 +54,6 @@ def seed(manifest, analysis, destination, frozen):
         if persistent:
             evidence_store.preparation(sha, contract.digest(policy), path, preserve_existing=True)
     for sig in eligible.values():
-        # Legacy scene preparation uses this default protocol. Nondefault settings
-        # keep their own key and can be produced normally when needed.
         source = sig["path"]
         if (source not in allowed or contract.source_identity(source) != sig
                 or hashes.get(source) != evidence_store.identity(source)):
@@ -71,8 +68,6 @@ def seed(manifest, analysis, destination, frozen):
                 if current.get("source_sha256") == hashes[source]:
                     register(hashes[source], path)
                     continue
-                # A weak legacy entry cannot establish a content binding. Recheck
-                # its actual representative pixels against the verified report.
                 prior = material_cache._read(base/"prepared.json")
                 if prior and prior["identity"] == current["identity"]:
                     def frame_hashes(entry):

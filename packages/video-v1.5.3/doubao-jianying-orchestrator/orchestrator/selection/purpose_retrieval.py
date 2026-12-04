@@ -1,5 +1,3 @@
-"""Validate text-only recall hints; none of these hints certify a selling point."""
-
 MODES = {'direct_demonstration', 'feature_presentation', 'general_product', 'uncertain'}
 
 
@@ -17,7 +15,6 @@ def catalog(shots, scans):
             'end_us': round(shot['source_end'] * 1e6),
             'hints': [{k: h[k] for k in ('index', 'start_us', 'end_us')}
                 for h in scan.get('hints', [])]})
-    # Catalogue file order must not become a hidden preference for early IDs.
     return sorted(result, key=lambda s: (s['description'], s['start_us'], s['end_us'], s['shot_id']))
 
 
@@ -38,7 +35,6 @@ def _candidate(c, request, known, seen):
         raise ValueError('PURPOSE_RECALL_DESCRIPTION_ANCHOR_REQUIRED')
     a, b = c.get('start_us'), c.get('end_us')
     if not request['require_action'] and not request['require_result'] and type(a) is int:
-        # Fixed sentence arithmetic belongs to the program, not the LLM.
         b = a + request['segment_us']
     bounds = known[sid]
     if (type(a) is not int or type(b) is not int
@@ -76,7 +72,6 @@ def validate(data, requests, entries, *, limit=6, rejected=None):
 
 
 def allocate(requests, rankings, entries, *, wave_size=3):
-    """Diversify generic introductions without replacing a feature's own ranking."""
     from collections import Counter
     from .opening_hook import is_packaging_hook, packaging_recall_priority
     result = {}; reservations = Counter()
@@ -97,8 +92,6 @@ def allocate(requests, rankings, entries, *, wave_size=3):
                                             else '通用介绍同商品补充召回；必须实际复核，不是卖点证据'),
                         'start_us':e['start_us'],'end_us':e['start_us']+request['segment_us'],
                         'generic_reservoir':not hook})
-            # Keep purpose ahead of diversity and apply it before either wave's
-            # limit, including when allocate() is called again by select().
             pool = [c for _,c in sorted(enumerate(pool),key=lambda pair:(
                 packaging_recall_priority(descriptions[pair[1]['shot_id']]) if hook else 0,
                 reservations[pair[1]['shot_id']],pair[0]))]

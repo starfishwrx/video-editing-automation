@@ -1,4 +1,3 @@
-"""Media-only preflight; draft/export installation is a later boundary."""
 from pathlib import Path
 import os
 import shutil

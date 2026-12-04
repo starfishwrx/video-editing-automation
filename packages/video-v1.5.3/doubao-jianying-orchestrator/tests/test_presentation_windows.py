@@ -1,4 +1,3 @@
-"""Actual window behavior: useful onset/landing survive every placement path."""
 import copy
 import json
 import sys
@@ -503,9 +502,9 @@ class PresentationWindowTests(unittest.TestCase):
         self.assertEqual(parent['presentation_observation'], phase())
         self.assertEqual(parent['evidence_intervals_us'], self.review['evidence_intervals_us'])
         focused = editor._presentation_focus(shot, parent['review_window_us'])
-        self.assertLess(focused['end'], 4_000_000)  # Later action never shares this look.
+        self.assertLess(focused['end'], 4_000_000)
         self.assertLessEqual(focused['start'], 400_000)
-        self.assertGreater(focused['end'], 1_400_000)  # Landing context remains observable.
+        self.assertGreater(focused['end'], 1_400_000)
         self.assertEqual(editor._presentation_focus(self.shot, parent['review_window_us']), parent['review_window_us'])
 
     def test_dense_crop_may_refine_readability_without_changing_onset_or_reveal(self):

@@ -1,8 +1,3 @@
-"""Original script captions timed by the final TTS narration, without ASR.
-
-Each TTS sentence already has known text and a measured audio duration. A
-sentence spanning several visual cuts receives one continuous subtitle cue.
-"""
 from __future__ import annotations
 
 import json
@@ -55,7 +50,6 @@ def _resolve_audio(clip: Any, overrides: dict) -> Path:
 
 def build_captions(manifest: dict, clips: list, report_dir: Path, *,
                    audio_overrides: dict | None = None, probe: Callable | None = None) -> dict:
-    """Use real post-tempo/trim audio lengths, never character-weighted timings."""
     report_dir = Path(report_dir)
     cues, sources = [], []
     try:

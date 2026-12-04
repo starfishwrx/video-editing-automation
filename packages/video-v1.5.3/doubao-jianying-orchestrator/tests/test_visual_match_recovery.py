@@ -1,4 +1,3 @@
-"""Cached visual observations can outlive their temporary frame artifacts."""
 import tempfile
 import unittest
 from pathlib import Path

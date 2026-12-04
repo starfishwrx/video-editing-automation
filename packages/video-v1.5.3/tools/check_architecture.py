@@ -1,4 +1,3 @@
-"""Check feature boundaries offline, without importing the video runtime."""
 from __future__ import annotations
 
 import ast
@@ -12,7 +11,6 @@ ROOT_MODULES = {"__init__", "_compat", "paths"}
 
 
 def imports(tree: ast.AST, package: str):
-    """Include local imports inside functions; lazy edges still cross boundaries."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
@@ -21,7 +19,6 @@ def imports(tree: ast.AST, package: str):
             if node.level:
                 name = importlib.util.resolve_name("." * node.level + name, package)
             yield name
-            # `from orchestrator import cli` is also an edge to cli.
             yield from (name + "." + alias.name for alias in node.names)
 
 
@@ -75,7 +72,6 @@ def check(root: Path = ROOT, *, tools_root: Path | None = None) -> list[str]:
             issues.append(f"MODULE_MISSING:{name}")
             continue
         tree = ast.parse(facade.read_text(encoding="utf-8"))
-        # Documentation is free to change; executable facade shape is fixed.
         if ast.get_docstring(tree) is not None:
             tree.body.pop(0)
         if ast.dump(tree) != ast.dump(ast.parse(_wrapper(name, target))):

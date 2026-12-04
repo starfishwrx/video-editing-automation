@@ -1,4 +1,3 @@
-"""Pre-TTS segmentation preserves content and never invents word timing."""
 from pathlib import Path
 import sys
 import unittest

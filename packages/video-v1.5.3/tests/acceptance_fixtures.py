@@ -1,4 +1,3 @@
-"""Synthetic on-disk evidence for acceptance tests; never real visual approval."""
 from __future__ import annotations
 
 import json
@@ -18,7 +17,6 @@ def write(path: Path, value: dict) -> None:
 
 
 def ensure_video_draft(draft: Path) -> None:
-    """Give structural fixtures a real referenced file without replacing audio."""
     (draft / "media").mkdir(parents=True, exist_ok=True)
     path = draft / "draft_info.json"
     payload = pe.read(path) if path.is_file() else {}
@@ -45,7 +43,6 @@ def ensure_video_draft(draft: Path) -> None:
 
 
 def qc_report(draft: Path, status: str = "PASS") -> dict:
-    """Bind a complete synthetic response to every referenced video source."""
     ensure_video_draft(draft)
     payload = pe.read(draft / "draft_info.json")
     used = {str(segment.get("material_id") or "") for track in payload.get("tracks", [])
@@ -92,7 +89,6 @@ def make_policy(path: Path) -> Path:
 
 def make_acceptance(task_dir: Path, draft_root: Path, names: list[str], task: dict,
                     mode: str = "enforce") -> dict:
-    """Run actual current-output validation against a synthetic Windows runtime."""
     task_dir.mkdir(parents=True, exist_ok=True)
     task = dict(task)
     task.setdefault("delivery_mode", "formal")
@@ -126,7 +122,6 @@ def make_acceptance(task_dir: Path, draft_root: Path, names: list[str], task: di
 
 
 def make_distribution(acceptance: dict, draft_root: Path, names: list[str], share: Path) -> list[dict]:
-    """Copy real local fixture files and verify their literal shared references."""
     receipts = []
     contract = acceptance["contract"]
     for name in names:

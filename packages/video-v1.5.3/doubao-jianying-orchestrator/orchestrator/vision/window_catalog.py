@@ -1,4 +1,3 @@
-"""Observe source footage at ingest and publish a portable, copy-independent edit table."""
 import json
 from pathlib import Path
 
@@ -122,7 +121,6 @@ def _observe(shot, cache, model):
             if lo < 0 or hi <= lo:
                 raise ValueError("CATALOG_SOURCE_WINDOW_INVALID")
             facts, unknown = [], []
-            # Bound the sampling interval on long takes. Adjacent sheets share context.
             step = 6_000_000
             for n, left in enumerate(range(lo, hi, step)):
                 right = min(left + step + 1_000_000, hi)
@@ -145,7 +143,6 @@ def _observe(shot, cache, model):
 
 
 def publish(analysis, directory, material_input):
-    """A failed/incomplete ingest replaces the current report with an explicit pending table."""
     rows, pending = [], list(analysis.get("issues") or [])
     if not analysis.get("shots"):
         pending.extend(analysis.get("pending_items") or [{"type": "CATALOG_NO_SHOTS"}])

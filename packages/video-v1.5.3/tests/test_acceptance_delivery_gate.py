@@ -1,4 +1,3 @@
-"""No preview, stale QC or failed evidence may reach distribution side effects."""
 from __future__ import annotations
 
 import importlib
@@ -308,8 +307,6 @@ class FinalizationContextTests(unittest.TestCase):
                 task_dir, drafts = root / "work/record", root / "drafts"
                 fixture = make_acceptance(task_dir, drafts, ["draft"], {
                     "record_id": "record", "script": "Synthetic script", "delivery_mode": "formal"})
-                # BGM display titles are metadata, not filesystem basenames.
-                # A long license-bearing title must not break ACK recovery.
                 share, title = root / "share", "Track"
                 if long_receipt:
                     title = "Licensed instrumental / " + "long credit and attribution; " * 80

@@ -1,4 +1,3 @@
-"""Compatibility entrypoint; maintained implementation: tools.acceptance.evaluation."""
 from pathlib import Path
 import sys
 

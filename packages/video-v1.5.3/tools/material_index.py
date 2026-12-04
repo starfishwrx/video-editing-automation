@@ -1,8 +1,3 @@
-"""One-time visual segment ledger and deterministic category/SKU selection.
-
-Consumes existing visual-analysis facts, not narration-derived guesses. The
-Feishu ledger is the human-review authority; this JSON cache is replaceable.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -68,7 +63,6 @@ def make_segment(source: Path, start: float, end: float, *, category: str,
 
 
 def review_identity(row: dict) -> str:
-    """Human approval binds all immutable visual facts, not just the file."""
     return digest(immutable_facts(row))
 
 
@@ -149,7 +143,6 @@ def select(rows: list[dict], *, category: str, sku: str, tags: list[str],
 
 
 def archive(row: dict, root: Path) -> dict:
-    """Copy only. Never remove or move a material used by a running task."""
     for field in ('category', 'sku'):
         value = row.get(field, '')
         if not value or value == '待确认' or any(ch in value for ch in '/\\<>:"|?*') or value in {'.', '..'}:
@@ -165,7 +158,6 @@ def archive(row: dict, root: Path) -> dict:
     if file_hash(target) != row['source_sha256']:
         raise ValueError('ARCHIVE_HASH_MISMATCH')
     value = dict(row, archive_path=str(target.absolute()))
-    # Archiving is not a new visual fact and preserves existing approvals.
     if row.get('reviewed_facts_sha256') == review_identity(row):
         value['reviewed_facts_sha256'] = review_identity(value)
     return value
@@ -183,7 +175,6 @@ def feishu_cells(row: dict) -> dict:
 
 
 def shot_analysis(rows: list[dict]) -> dict:
-    """Use the existing semantic matcher and visual rule engine, unchanged."""
     return {'shots': [dict(row.get('visual_facts', {}), **{'shot_id': row['material_id'], 'video': row['source_path'],
                        'source_start': row['start'], 'source_end': row['end'],
                        'duration': row['end'] - row['start'], 'description': ','.join(row['tags']),
