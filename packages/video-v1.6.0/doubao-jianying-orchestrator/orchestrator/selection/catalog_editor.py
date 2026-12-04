@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
 
-from .. import ai_editor_contract as contract
+from .. import ai_editor_contract as contract, rulepack
 from ..runtime.file_safety import atomic_write_text
-from ..policy import sentence_visuals
+from ..policy import continuity, sentence_visuals
 from ..vision import window_catalog
 from . import ai_editor, catalog_planning, edit_history, shot_analyzer, shot_notes, timing_contract
 
@@ -518,7 +518,7 @@ def _repair_options(index, options, selected, evidence, manifest):
     accepted.sort(key=lambda option: option["full_window_us"] is None)
     return accepted, occupied
 
-def _repair_prompt(line, options, evidence, selected, failure, previous, occupied):
+def _repair_prompt(line, options, evidence, selected, failure, previous, occupied, manifest=None):
     ids = {fid for option in options for fid in option["facts"]}
     facts = {fid: {key: fact.get(key) for key in
                    ("view", "before", "action", "after", "continuity", "label", "limits",
@@ -527,7 +527,8 @@ def _repair_prompt(line, options, evidence, selected, failure, previous, occupie
     compact_options = [{"id": option["id"], "facts": option["facts"], "shot": option["shot"],
                         "min_audio_us": option["min_audio_us"], "full_window_us": option["full_window_us"]}
                        for option in options]
-    return (DIRECTIONS + "\n只修复本句，保留其他句已选的事实和真实源窗；相邻信息仅供校对上下文。"
+    directions = "\n".join([DIRECTIONS, *rulepack.weipin_match_rules(manifest or {})])
+    return (directions + "\n只修复本句，保留其他句已选的事实和真实源窗；相邻信息仅供校对上下文。"
             "有本句完整可用候选时必须尽力选择贴切展示：卖点无证据则用illustration且claim_indices为空，保留全部未支持卖点；仅无完整候选时才留gap。不得使用已占用的重复原片窗口。"
             "只返回 JSON {\"rows\":[单个本句决定]}。\n" +
             _json({"line": {**line, "numbered_claims": [{"index": n, "text": claim} for n, claim in enumerate(line["claims"], 1)]}, "failure": failure, "previous": previous,
@@ -658,7 +659,8 @@ def _repair_pair(indices, by_index, options, evidence, selected, manifest, ident
                "required_fact_ids": sorted(required), "facts": facts,
                "options": {i: offered[i] for i in (left, right)}, "feasible_pairs": pairs,
                "occupied_windows": occupied}
-    prompt = (DIRECTIONS + "\n只修复两个相邻句的重复源窗。先从feasible_pairs中选择一个pair_id；"
+    directions = "\n".join([DIRECTIONS, *rulepack.weipin_match_rules(manifest)])
+    prompt = (directions + "\n只修复两个相邻句的重复源窗。先从feasible_pairs中选择一个pair_id；"
               "每个pair_id的左右窗口已通过不重叠检查，并共同保留原先选中的全部事实。"
               "两句只需填写claim_indices、context_evidence和理由；程序按pair_id绑定窗口及真实句长。"
               "先比较左右各句在自身时长内能看见什么。left_facts_in_original_line与right_facts_in_original_line列出仍在原句的旧事实。"
@@ -748,7 +750,7 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             if any(code in error for code in ("CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED",
                                                "CATALOG_POINTS_MISSING")):
                 available = [option for option in available if option["full_window_us"] is not None]
-            prompt = _repair_prompt(line, available, evidence, selected, error, previous, occupied)
+            prompt = _repair_prompt(line, available, evidence, selected, error, previous, occupied, manifest)
             try:
                 serial = repair_counts.get(index, 0)
                 repair_counts[index] = serial + 1
@@ -968,7 +970,7 @@ def _replace_repeated_displays(review, repeats, lines, original, options, eviden
         film = [catalog_review._placed({**row, "segment": selected[row["index"]]})
                 for row in review if row["segment"]]
         failure = {"visual_repetition": issues, "placed_film": film}
-        prompt = _repair_prompt(line, available, evidence, selected, failure, None, occupied)
+        prompt = _repair_prompt(line, available, evidence, selected, failure, None, occupied, manifest)
         try:
             answer = ai_editor._call(prompt, calls / f"replace-display-{index}.json")
             rows = answer["rows"]
@@ -1023,8 +1025,12 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                   "catalog_id": table["catalog_id"], "ok": False}
         atomic_write_text(directory / "state.json", _json(marker))
         calls = directory / contract.digest([ai_editor._editor_model(), table["catalog_id"]])[:16]
+        visual_rules = rulepack.weipin_match_rules(manifest)
+        consider_groups = bool(visual_rules and len(lines) >= 2)
+        grouping = (continuity.EDITORIAL_GROUPS + "在同一 JSON 内同时保留 lines 与 groups。") if consider_groups else ""
         brief = ai_editor._call("只读原稿及画面备注，逐句确定类型和必须对照的卖点原词。"
-                                + BRIEF_RULES + "\n" + _json(lines), calls / "script.json")
+                                + "\n".join([BRIEF_RULES, *visual_rules, grouping, _json(lines)]),
+                                calls / "script.json")
         outline = _brief_lines(brief, lines, calls)
         for line, entry in zip(lines, outline):
             line.update(kind=entry["kind"], claims=entry["claims"])
@@ -1047,6 +1053,18 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                    "rejected_shots": {k: sorted(v) for k,v in ai_editor.qc_rejected_shots(manifest).items()},
                    "tail_pad_s": manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD)}
         context["general_notes"] = manifest.get("shot_notes_general")
+        if consider_groups:
+            try:
+                ordinary_groups = continuity.editorial_groups(brief, len(lines))
+            except ValueError:
+                retry = ai_editor._call(continuity.EDITORIAL_GROUPS + "\n" + _json(lines), calls / "script-groups.json")
+                ordinary_groups = continuity.editorial_groups(retry, len(lines))
+            context["continuity_groups"] = ordinary_groups
+            for group in ordinary_groups:
+                for index in group["indices"]:
+                    lines[index - 1]["continuity_group"] = group
+        if visual_rules:
+            context["visual_rules"] = visual_rules
         context["revision_feedback"] = manifest.get("ai_refill_feedback") or manifest.get("revision_feedback")
         marker["phase"] = "selection_edit"
         atomic_write_text(directory / "state.json", _json(marker))
@@ -1054,8 +1072,15 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         eligible_inventory = catalog_planning.filter_menu(inventory, feasible)
         menu = catalog_planning.preserve_labels(_menu(eligible_inventory, context, calls), eligible_inventory)
         shared_options, sentence_options = catalog_planning.share(catalog_planning.available(feasible, menu))
+        if consider_groups:
+            frame = timing_contract.frame_us(manifest.get("fps") or 30)
+            context["continuity_options"] = [
+                {"indices": group["indices"], "ordered_option_ids": catalog_planning.continuing_options(
+                        group["indices"], sentence_options, frame)} for group in ordinary_groups]
         compact = catalog_planning.compact_menu(menu)
-        prompt = (DIRECTIONS + "\n冻结句子无需输出。事实字典的键为事实ID；每个候选只出现一次，"
+        prompt = (DIRECTIONS + "\n先读continuity_groups。对同一动作优先查看continuity_options里的原片前后相接组合，"
+                  "检查各句可见事实与阶段再采用。没有合适组合时可自然换角，各段需推进组意。同源重复回放不算衔接。"
+                  "\n冻结句子无需输出。事实字典的键为事实ID；每个候选只出现一次，"
                   "full_windows每项是[句号,原片入点微秒,原片出点微秒]；part_only列出仅可作多镜一部分的句号。"
                   "\n" + _json({"context": context, "catalog": compact, "options": shared_options}))
         identity = {"model": ai_editor._editor_model(), "catalog_id": table["catalog_id"],
@@ -1103,7 +1128,8 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                           material_gap_count=len(unresolved))
             return result
         atomic_write_text(directory / "state.json", _json({**marker, "ok": True}))
-        result.update(ok=True, segments=segments, manifest={**manifest, "segments": segments,
+        group_metadata = {"editorial_groups": ordinary_groups} if consider_groups else {}
+        result.update(ok=True, segments=segments, manifest={**manifest, **group_metadata, "segments": segments,
                       "selection_mode": "ai_editor", "catalog_id": table["catalog_id"],
                       "temporary_shot_ids": [s["temporary_shot_id"] for s in segments]})
     except (ValueError, KeyError, OSError, TypeError, RuntimeError, AttributeError, IndexError) as exc:

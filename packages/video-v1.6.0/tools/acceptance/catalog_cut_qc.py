@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from functools import lru_cache
@@ -24,7 +25,9 @@ if str(_ORCHESTRATOR) not in sys.path:
 
 from orchestrator.runtime import draft_documents
 from orchestrator import rulepack
+from orchestrator.policy import sentence_visuals
 from orchestrator.vision import vision_client
+from . import catalog_continuity
 
 SCHEMA = "catalog-cut-qc-v2"
 MODEL = "qwen3.8-flash"
@@ -258,7 +261,8 @@ def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
     result, current = [], []
     for position, (sentence, model_role) in enumerate([*zip(sentences, roles, strict=True), ({}, {"role": "other"})]):
         role = model_role["role"]
-        explicit = _lexical_role(sentence.get("text", ""))
+        spoken = sentence.get("text", "")
+        explicit = _lexical_role(spoken)
         current_windows = sentence.get("windows") or []
         next_windows = sentences[position + 1].get("windows") or [] if position + 1 < len(sentences) else []
         continued = (bool(current_windows and next_windows)
@@ -269,6 +273,12 @@ def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
             role = "other"
         if explicit in {"absorption", "rewet"}:
             role = explicit
+        elif role == "absorption" and re.search(r"量大(?:的姐妹|的女生|那几天|的那几天)", spoken):
+            role = "bridge"
+        if (current and current[-1][1] == "rewet" and role in {"absorption", "rewet", "bridge"}
+                and re.search(r"干干?爽爽?|不(?:会)?[黏粘]腻", spoken)
+                and not re.search(r"倒水|倒液|倒入|再吸|重新", spoken)):
+            role = "rewet"
         if role == "other":
             if any(r in {"absorption", "rewet"} for _, r in current):
                 result.append([i for i, _ in current])
@@ -280,14 +290,78 @@ def _groups(sentences: list[dict], roles: list[dict]) -> list[list[int]]:
     return result
 
 
-def _scope(task: dict, current: dict, indices: list[int], kind: str) -> dict:
+def _contextual_target(task: dict, spoken: str) -> str:
+    rules = rulepack.for_manifest(task)
+    terms = {term for topic in rules.get("sentence_topics", []) for term in topic.get("text_keywords", [])
+             if term in spoken}
+    if not terms:
+        return ""
+    guidance = [rule for rule in rulepack.prompt_rules(task) if any(term in rule for term in terms)]
+    return ("按前后文区分只提商品款名、人群背景与专门介绍产品特点。只报商品名或泛指人群时可用同款展示。"
+            "原话在讲具体特点时，本句须实际呈现有关部位和动作。只采用符合本句意思的规则。\n"
+            + "\n".join(guidance))
+
+
+def _purchase_cue(text: str) -> bool:
+    return bool(re.fullmatch(r"(?:还?没试过的|喜欢的|需要的|想要的)?(?:姐妹们?|朋友们?)?(?:都|可以)?"
+                             r"(?:闭眼冲|赶紧冲|快入手|赶紧囤|快来囤|下单)(?:货|吧|啦|了|呀|啊)?[！!。]?", text.strip()))
+
+
+def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequence[dict] = ()) -> dict:
     sentences = [current["sentences"][i - 1] for i in indices]
     start, end = sentences[0]["start"], sentences[-1]["end"]
+    if kind == "group" and indices[-1] < len(current["sentences"]):
+        following = current["sentences"][indices[-1]]
+        if following["start"] == end and _purchase_cue(following["text"]):
+            # A held result can straddle the closing CTA. Stop at the first cut
+            # and still review the CTA itself in its own unmodified interval.
+            continuing = next((cut for cut in current["cuts"] if cut["start"] < end < cut["end"]), None)
+            if continuing:
+                end = min(continuing["end"], following["end"])
     windows = _windows(current["cuts"], start, end)
-    return {"schema": SCHEMA, "model": MODEL, "kind": kind,
+    scope = {"schema": SCHEMA, "model": MODEL, "kind": kind,
             "script_sha256": current["script_sha256"], "product": str(task.get("product") or ""),
             "indices": indices, "texts": [s["text"] for s in sentences],
             "start": start, "end": end, "windows": windows}
+    if (kind == "sentence" and roles and "visual_targets" in roles[indices[0] - 1]
+            and rulepack.detect_category(task)[0] == rulepack.CATEGORY_WEIPIN):
+        role = roles[indices[0] - 1]
+        spoken = sentences[0]["text"]
+        scope["visual_targets"] = role["visual_targets"]
+        scope["visual_target_protocol"] = "weipin-cut-targets-v2"
+        # An explicit performance cue still owns its stage when the role planner
+        # describes the overall experiment but omits this line's target.
+        explicit = _lexical_role(spoken)
+        if not scope["visual_targets"] and explicit in {"absorption", "rewet"}:
+            show = ("同次实验中液体倒入并发生吸收的对应阶段" if explicit == "absorption"
+                    else "同次实验中纸巾接触、提起或显示接触面结果的对应阶段")
+            scope["visual_targets"] = [{"claim": spoken, "show": show}]
+        elif not scope["visual_targets"] and re.search(r"防尘|防潮", spoken):
+            scope["visual_targets"] = [{"claim": spoken, "show": "能辨认单片内包的完整封口和密封边。"
+                                        "仅展示包装结构，防尘防潮性能需要独立试验才能实证。"}]
+        elif not scope["visual_targets"] and (goal := _contextual_target(task, spoken)):
+            scope["visual_targets"] = [{"claim": spoken, "show": goal}]
+            scope["neighbor_texts"] = [row["text"] for row in
+                                       current["sentences"][max(0, indices[0] - 2):indices[0] + 1]]
+        approved = sentence_visuals.approved(task, indices[0], sentences[0]["text"])
+        if approved:
+            scope["approved_visual"] = approved
+            scope["visual_targets"] = [{"claim": approved["text"], "show": approved["show"]}]
+            scope["visual_target_protocol"] = "weipin-approved-visual-v1"
+            if _rapid_release(scope):
+                scope["visual_target_protocol"] = "weipin-approved-release-frames-v2"
+        elif (re.search(r"黏腻|粘腻|干爽", spoken)
+              and any("纸" in target["show"] and re.search(r"延续|紧接|保持|结果", target["show"])
+                      for target in scope["visual_targets"])):
+            group = next((g for g in _groups(current["sentences"], roles)
+                          if len(g) > 1 and g[-1] == indices[0]), None)
+            if group:
+                start = current["sentences"][group[0] - 1]["start"]
+                scope["result_continuation"] = {"group_indices": group, "sampling": "numbered-actual-frames",
+                                                "start_s": (scope["start"] - start) / 1e6,
+                                                "end_s": (scope["end"] - start) / 1e6}
+                scope.update(start=start, windows=_windows(current["cuts"], start, end))
+    return scope
 
 
 def _render(scope: dict, output: Path) -> None:
@@ -540,34 +614,62 @@ def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str
     return _read_response(response_path)
 
 
-def _roles_valid(value: Any, sentences: list[dict]) -> bool:
+def _targets_valid(targets: Any, spoken: str) -> bool:
+    if not isinstance(targets, list):
+        return False
+    clauses = set()
+    for target in targets:
+        if not isinstance(target, dict) or set(target) != {"claim", "show"}:
+            return False
+        claim, show = target["claim"], target["show"]
+        if (not isinstance(claim, str) or not claim.strip() or claim not in spoken or claim in clauses
+                or not isinstance(show, str) or not show.strip()):
+            return False
+        clauses.add(claim)
+    return True
+
+
+def _roles_valid(value: Any, sentences: list[dict], visual_rules: Sequence[str] = ()) -> bool:
     if not isinstance(value, dict) or not isinstance(value.get("roles"), list):
         return False
     rows = value["roles"]
     return (len(rows) == len(sentences) and all(isinstance(r, dict) for r in rows)
             and [r.get("index") for r in rows] == [s["index"] for s in sentences]
+            and (not visual_rules or all(_targets_valid(r.get("visual_targets"), s["text"])
+                                         for r, s in zip(rows, sentences)))
             and all(r.get("role") in {"absorption", "rewet", "bridge", "other"}
                     and isinstance(r.get("reason"), str) and r["reason"].strip() for r in rows))
 
 
-def _role_prompt(sentences: list[dict]) -> str:
-    return ROLE_PROMPT.format(sentences=json.dumps([{"index": s["index"], "text": s["text"]}
-                                                    for s in sentences], ensure_ascii=False))
+def _role_prompt(sentences: list[dict], visual_rules: Sequence[str] = ()) -> str:
+    prompt = ROLE_PROMPT.format(sentences=json.dumps([{"index": s["index"], "text": s["text"]}
+                                                       for s in sentences], ensure_ascii=False))
+    if visual_rules:
+        prompt += ("\n按全文语境和以下卫品剪辑规则，在每个 role 内另填 visual_targets 数组。"
+                   "每个目标含 claim（该句连续原词）和 show（本句时间内应该看见的部位、动作或结果）。"
+                   "明确说薄、透气、摸面层、腿口或防漏结构都有可拍的对象，即使句式是个人体验。"
+                   "多项可独立呈现的卖点要分开。可用的替代画面写在同一项 show 中。"
+                   "吸水实验按原句分配阶段；相邻句各自只需出现当前阶段。"
+                   "品牌名中的款名、泛泛感受、普通衔接或促销写空数组，原句明确说出的数量或动作另列。"
+                   "目标只说明应拍什么，不是素材已拍到什么。\n" + "\n".join(visual_rules))
+    return prompt
 
 
-def _plan_directory(cache_root: Path, current: dict) -> Path:
+def _plan_directory(cache_root: Path, current: dict, visual_rules: Sequence[str] = ()) -> Path:
     identity = {"schema": SCHEMA, "model": MODEL, "script_sha256": current["script_sha256"],
                 "sentences": [{"index": s["index"], "text": s["text"]} for s in current["sentences"]]}
+    if visual_rules:
+        identity["visual_plan_prompt"] = _role_prompt(current["sentences"], visual_rules)
     return cache_root / ("roles-" + _digest(identity))
 
 
-def _semantic_plan(cache_root: Path, current: dict) -> dict:
-    directory = _plan_directory(cache_root, current)
+def _semantic_plan(cache_root: Path, current: dict, visual_rules: Sequence[str] = ()) -> dict:
+    directory = _plan_directory(cache_root, current, visual_rules)
     directory.mkdir(parents=True, exist_ok=True)
     sentences = current["sentences"]
-    result = _call(directory, "roles", None, _role_prompt(sentences), "text",
-                   lambda value: _roles_valid(value, sentences))
-    if not _roles_valid(result, sentences):
+    result = _call(directory, "roles", None, _role_prompt(sentences, visual_rules), "text",
+                   lambda value: _roles_valid(value, sentences, visual_rules))
+    if not _roles_valid(result, sentences, visual_rules):
         raise ValueError("INVALID_GROUP_ROLE_RESPONSE")
     return {"roles": result["roles"], "groups": _groups(sentences, result["roles"])}
 
@@ -576,7 +678,35 @@ def _uses_weipin_groups(task: dict) -> bool:
     return rulepack.detect_category(task)[0] != "zhipin"
 
 
-def _sentence_valid(value: Any) -> bool:
+def _verified_roles(cache_root: Path, current: dict, task: dict, report: dict) -> list[dict]:
+    if not _uses_weipin_groups(task):
+        if report.get("group_roles") != [] or report.get("group_coverage") != []:
+            raise ValueError("UNEXPECTED_GROUP_PLAN")
+        return []
+    rules = rulepack.weipin_match_rules(task)
+    plan = _verify_call(_plan_directory(cache_root, current, rules), "roles",
+                        expected_prompt=_role_prompt(current["sentences"], rules),
+                        expected_media=None, expected_kind="text")
+    if (not _roles_valid(plan, current["sentences"], rules) or report.get("group_roles") != plan["roles"]
+            or report.get("group_coverage") != _groups(current["sentences"], plan["roles"])):
+        raise ValueError("GROUP_OR_VISUAL_PLAN_CHANGED")
+    return plan["roles"]
+
+
+def _sentence_valid(value: Any, scope: dict | None = None) -> bool:
+    targets = (scope or {}).get("visual_targets")
+    focus = (scope or {}).get("result_continuation")
+    if focus and isinstance(value, dict) and value.get("verdict") == "pass":
+        times = [value.get(k) for k in ("press_s", "lift_s", "target_result_s")]
+        if (not all(type(t) in (int, float) and math.isfinite(t) for t in times)
+                or not 0 <= times[0] < times[1] < times[2] <= focus["end_s"]
+                or times[2] < focus["start_s"] or value.get("same_tissue") is not True):
+            return False
+    if targets:
+        matched = value.get("matched_visual_targets") if isinstance(value, dict) else None
+        if (not isinstance(matched, list) or any(type(x) is not int or not 1 <= x <= len(targets) for x in matched)
+                or len(matched) != len(set(matched))):
+            return False
     return (isinstance(value, dict) and value.get("verdict") in {"pass", "fail", "uncertain"}
             and value.get("kind") in {"experience", "cta", "display", "claim", "numeric"}
             and value.get("evidence") in {"display", "readable_label", "visible_action", "none"}
@@ -608,8 +738,50 @@ def _partial_valid(value: Any, frames: list[dict]) -> bool:
 
 def _sentence_status(value: dict, scope: dict | None = None, partial: dict | None = None) -> str:
     status = {"pass": "PASS", "fail": "FAIL", "uncertain": "UNCERTIFIED"}[value["verdict"]]
+    visible_result = False
+    if scope and scope.get("visual_targets"):
+        if not _sentence_valid(value, scope):
+            return "UNCERTIFIED"
+        if status == "PASS" and value["matched_visual_targets"]:
+            goals = [scope["visual_targets"][index - 1]["show"] for index in value["matched_visual_targets"]]
+            either_opening = (r"腰(?:围|口|头|部)?\s*(?:[/／]|或[者是]?)\s*腿(?:口|部)"
+                              r"|腿(?:口|部)\s*(?:[/／]|或[者是]?)\s*腰(?:围|口|头|部)?")
+            if (re.search(either_opening, value["observed"])
+                    and all(("腿" in goal or "腰" in goal) and not re.search(either_opening, goal) for goal in goals)):
+                return "UNCERTIFIED"
+        spoken = "".join(scope["texts"])
+        purchase = (value["kind"] == "cta" and _purchase_cue(spoken)
+                    and any("展示" in target["show"] or "陈列" in target["show"] for target in scope["visual_targets"]))
+        if status == "PASS" and value["matched_visual_targets"] and value["supported_selling_points"]:
+            observation = value["observed"]
+            visible_result = (_lexical_role(spoken) == "rewet" and re.search(r"纸巾|纸面|卫生纸|接触面", observation)
+                              and any("纸" in goal and re.search(r"干|结果|无染色", goal) for goal in goals)
+                              and re.search(r"提起后|已提起|举起|悬空|手持|拿起|展开", observation)
+                              and re.search(r"干净|干燥|干爽|洁白|白色|无染色", observation)
+                              and not re.search(r"(?:未|没|看不到|看不清|无法)[^。；]{0,8}(?:提起|提离|结果|接触面|纸面)"
+                                                r"|纸(?:巾|面)[^。]{0,5}(?:沾有|出现|留下)(?:蓝|色|液)", observation))
+        introduction = ("neighbor_texts" in scope and value["kind"] == "display"
+                        and scope.get("product") and scope["product"] in spoken
+                        and all(target["claim"] == spoken for target in scope["visual_targets"])
+                        and re.search(r"这(?:款|个)|准备了|爱上|给.{0,5}买", spoken)
+                        and not re.search(r"(?:设计|面层|摸|实验|能力|防漏|不勒|磨腿|不闷)", spoken))
+        incidental = ((purchase or introduction)
+                      and not value["supported_selling_points"] and not value["uncovered_selling_points"])
+        if (not value["matched_visual_targets"] or value["evidence"] == "none"
+                or value["evidence"] == "display" and not (incidental or visible_result)):
+            if status == "PASS":
+                return "FAIL"
+            # A second, frame-bound review can establish qualitative absorption
+            # even when the first review correctly rejects the numeric claim.
+            if (scope.get("approved_visual")
+                    or not any(_lexical_role(target["show"]) == "absorption" for target in scope["visual_targets"])):
+                return status
+        if (scope.get("approved_visual") and status == "PASS" and not value["supported_selling_points"]
+                and value["uncovered_selling_points"]):
+            return status
     if status == "PASS" and value["kind"] in {"claim", "numeric"}:
-        if value["evidence"] in {"none", "display"} or not value["supported_selling_points"]:
+        if (value["evidence"] == "none" or value["evidence"] == "display" and not visible_result
+                or not value["supported_selling_points"]):
             return "FAIL"
     if scope:
         text = "".join(scope["texts"])
@@ -636,6 +808,15 @@ def _rule_adjustment(value: dict, scope: dict, partial: dict | None = None) -> d
         text, reason = "".join(scope["texts"]), value["reason"]
         supported = " ".join(value["supported_selling_points"])
         uncovered = list(value["uncovered_selling_points"])
+        if (scope.get("approved_visual") or {}).get("mode") == "display":
+            for amount in re.findall(r"(?:\d+(?:\.\d+)?|[一二三四五六七八九十百]+)(?:斤|倍|秒)", text):
+                if not any(amount in item for item in uncovered):
+                    uncovered.append(amount + "未获实测证实")
+        if (scope.get("visual_targets") and re.search(r"防尘|防潮", text)
+                and not re.search(r"测试|试验|实验", value["observed"])):
+            for effect in re.findall(r"防尘|防潮", text):
+                if not any(effect in item for item in uncovered):
+                    uncovered.append(effect + "效果未获实测证实")
         for term in ("晶体", "芯片", "因子", "吸收芯", "吸水芯"):
             absent = (term in text and term not in supported
                       and re.search(r"(?:无法|不能|未能|未见|看不到|未明确)[^。；;]{0,24}" + re.escape(term)
@@ -646,7 +827,13 @@ def _rule_adjustment(value: dict, scope: dict, partial: dict | None = None) -> d
             return {"contract": "shot-selling-point-value:record-uncovered-claims", "raw_verdict": raw,
                     "uncovered_selling_points": uncovered, "observation": value["observed"]}
         return None
+    if decided in {"UNCERTIFIED", "FAIL"} and scope.get("visual_targets"):
+        return {"contract": "weipin-cut-targets", "raw_verdict": raw, "targets": scope["visual_targets"],
+                "observation": value["observed"]}
     if decided == "PASS":
+        if scope.get("approved_visual"):
+            return {"contract": "approved-visual", "raw_verdict": raw,
+                    "observation": value["observed"], "uncovered": value["uncovered_selling_points"]}
         if partial is not None:
             return {"contract": "shot-selling-point-value:one-visible-selling-point", "raw_verdict": raw,
                     "supported": "实际帧可见液体吸收", "uncovered": "具体倍数未证明",
@@ -802,6 +989,26 @@ def _staged_review(directory: Path, video: Path, mapping: dict, previous: dict) 
             "tissue_outcome": rows[-1]["tissue_outcome"], "checks": rows}, names
 
 
+def _overlap_stage_prompt(kind: str, mapping: dict) -> str:
+    return (_stage_prompt(kind, mapping) +
+            "\n这是相位帧号冲突后的独立复看。lift 仅列纸巾正在从接触位置移动并离开巾体的帧；"
+            "纸巾已经离开后静止展示的帧只属于 result，不能同时当作 lift。press 只列纸巾"
+            "确实接触并按压巾体的帧；遮挡、动作不清或无法辨别时留空，不要为凑数量猜测。")
+
+
+def _overlap_stage_review(directory: Path, video: Path, mapping: dict, previous: dict) -> tuple[dict, list[str]]:
+    suffix = _proxy_suffix(video)
+    rows, names = [], []
+    for kind in PHASES:
+        name = f"overlap-stage-{kind}{suffix}"
+        sheet = directory / f"dense{suffix}-{kind}.jpg"
+        row = _call(directory, name, sheet, _overlap_stage_prompt(kind, mapping), "image",
+                    lambda v, k=kind: _stage_valid(v, k, mapping), json_mode=True)
+        rows.append(row); names.append(name)
+    return {"same_experiment": previous["same_experiment"],
+            "tissue_outcome": rows[-1]["tissue_outcome"], "checks": rows}, names
+
+
 def _runs(values: list[int], minimum: int) -> list[list[int]]:
     groups = []
     for value in values:
@@ -812,7 +1019,7 @@ def _runs(values: list[int], minimum: int) -> list[list[int]]:
     return [g for g in groups if len(g) >= minimum]
 
 
-def _dense_pass(value: dict, earlier: dict, texts: list[str]) -> bool:
+def _dense_pass_legacy(value: dict, earlier: dict, texts: list[str]) -> bool:
     checks = {row["kind"]: row["frames"] for row in value["checks"]}
     if (not value["same_experiment"] or value["tissue_outcome"] == "uncertain"
             or earlier.get("tissue_outcome") not in {"uncertain", value["tissue_outcome"]}
@@ -828,6 +1035,51 @@ def _dense_pass(value: dict, earlier: dict, texts: list[str]) -> bool:
     return False
 
 
+def _dense_pass(value: dict, earlier: dict, texts: list[str]) -> bool:
+    """Require separately observed, ordered contact, lifting and result frames."""
+    if not _dense_pass_legacy(value, earlier, texts):
+        return False
+    checks = {row["kind"]: row["frames"] for row in value["checks"]}
+    result_indices = set(checks["result"])
+    for absorb in _runs(checks["absorb"], 3):
+        for n in range(len(absorb) - 2):
+            absorbed = absorb[n:n + 3]
+            if len([p for p in checks["pour"] if p <= absorbed[0]]) < 2:
+                continue
+            for result in _runs(checks["result"], 5):
+                lifts = [f for f in checks["lift"] if f < result[0] and f not in result_indices]
+                for i in range(len(lifts) - 1):
+                    first_lift, second_lift = lifts[i:i + 2]
+                    # One transition frame may show both contact and the start of
+                    # lifting, but there must be an earlier contact frame and
+                    # two lifting frames before the separate result run.
+                    presses = [f for f in checks["press"] if absorbed[-1] < f < second_lift
+                               and f not in result_indices]
+                    if (second_lift not in checks["press"]
+                            and len(presses) >= 2 and any(p < first_lift for p in presses)
+                            and first_lift < second_lift < result[0]):
+                        return True
+    return False
+
+
+def _dense_overlap_conflict(value: dict, earlier: dict, texts: list[str]) -> bool:
+    checks = {row["kind"]: set(row["frames"]) for row in value["checks"]}
+    return (not _dense_pass(value, earlier, texts)
+            and bool(checks["press"] & checks["lift"] or checks["lift"] & checks["result"]))
+
+
+def _attach_overlap_review(scope: dict, directory: Path, video: Path, result: dict) -> dict:
+    initial = result["frame_review"]
+    if not _dense_overlap_conflict(initial, result["review"], scope["texts"]):
+        return result
+    revised, names = _overlap_stage_review(directory, video, result["dense_mapping"], initial)
+    result["initial_frame_review"] = initial
+    result["frame_review"] = revised
+    result["calls"] = [*result["calls"], *names]
+    result["status"] = "PASS" if _dense_pass(revised, result["review"], scope["texts"]) else "UNCERTIFIED"
+    return result
+
+
 def _frame_valid(value: Any) -> bool:
     if not isinstance(value, dict) or value.get("tissue_outcome") not in {"clean", "stained", "uncertain"}:
         return False
@@ -838,12 +1090,23 @@ def _frame_valid(value: Any) -> bool:
                     and r["observation"].strip() for r in rows if isinstance(r, dict)))
 
 
+def _rapid_release(scope: dict) -> bool:
+    approval = scope.get("approved_visual") or {}
+    return approval.get("mode") == "display" and bool(re.search(r"松手|松开|回弹|回缩", approval.get("show", "")))
+
+
+def _sheet_count(scope: dict) -> int:
+    if _rapid_release(scope) or scope.get("result_continuation"):
+        return 24
+    return 12 if scope["kind"] == "sentence" else 20
+
+
 def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[dict]]:
     from PIL import Image, ImageDraw
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
     if not ffmpeg:
         raise ValueError("FFMPEG_MISSING")
-    count = 12 if scope["kind"] == "sentence" else 20
+    count = _sheet_count(scope)
     suffix = _proxy_suffix(video)
     prefix = f"short-frame{suffix}-"
     cols = 4
@@ -875,7 +1138,9 @@ def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[
         img.thumbnail((360, 640))
         x, y = (i % cols) * 360, (i // cols) * 660
         sheet.paste(img, (x + (360-img.width)//2, y + 20))
-        draw.text((x + 4, y + 3), f"F{i+1:02d} {t:.2f}s", fill="black")
+        focus = scope.get("result_continuation")
+        marker = (" TARGET" if t >= focus["start_s"] else " PRIOR") if focus else ""
+        draw.text((x + 4, y + 3), f"F{i+1:02d} {t:.2f}s{marker}", fill="black")
         items.append({"number": i+1, "frame_index": frame_index, "frame_count": len(raw_frames),
                       "time_s": round(t, 6), "file": path.name, "sha256": _file_hash(path)})
     output = directory / f"short-sheet{suffix}.jpg"
@@ -885,16 +1150,88 @@ def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[
     return output, items
 
 
+def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
+    if focus := scope.get("result_continuation"):
+        return ("按成片播放顺序看这一段同一实验。前文仅用于辨认是否为受压后提起的同一张纸。"
+                "请独立判断：在最后指定的目标句时段，还能清楚看见该纸的干净接触面或可辨认的测试结果吗？"
+                "本句若延续清楚的结果即可承接，不需要重做按压。只有前句看得见、换包装、"
+                "另取白纸、纸面染色或来历不清均不能按干爽结果通过。不要把隔纸按压写成裸手触碰。"
+                "实拍只支持观察到的纸面状态，穿着体感并未实测。"
+                + "\n目标句：" + " / ".join(scope["texts"]) + "\n目标句在本视频内相对秒数："
+                + json.dumps(focus, ensure_ascii=False) + "\n原先拟定的画面目标："
+                + json.dumps(scope["visual_targets"], ensure_ascii=False)
+                + '\n返回 JSON：{"verdict":"pass|fail|uncertain","kind":"experience","observed":"目标句内可见的对象与状态",'
+                  '"reason":"解释与前文物体和实际动作的关联","evidence":"visible_action|display|none",'
+                  '"supported_selling_points":[],"uncovered_selling_points":[],"matched_visual_targets":[],'
+                  '"same_tissue":true,"press_s":0.0,"lift_s":0.0,"target_result_s":0.0}。'
+                  "时间均填真实观察秒数，提起时间必须早于目标句中引用的结果；看不清填 null。"
+                  "matched_visual_targets 填在目标句内实际呈现的目标序号（从1开始），支持项只列真实出现的纸面或巾体状态。")
+    if scope.get("approved_visual"):
+        approval = scope["approved_visual"]
+        return ("你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面。"
+                "这句有已确认的画面要求，判定对象是该要求中的部位和动作。逐一核对完整动作和部位，"
+                "例如区分撑开与松手后回弹。看清给 pass 和 matched_visual_targets=[1]，"
+                "有缺失给 fail，无法辨认给 uncertain，后两者填 []。不要从产品或文案猜测。"
+                "支持项只写实际可见的动作或标示，原句中缺少实测的数值写入未覆盖项。"
+                "目测弹性只能支持展示弹性。\n商品：" + scope["product"] + "\n原句：" + approval["text"]
+                + "\n要验的画面：" + approval["show"]
+                + '\n输出JSON：{"verdict":"pass|fail|uncertain","kind":"claim","observed":"实拍动作次序和部位",'
+                  '"reason":"与要求逐项对照","evidence":"visible_action|readable_label|display|none",'
+                  '"supported_selling_points":[],"matched_visual_targets":[],"uncovered_selling_points":[]}')
+    prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(
+        text=" / ".join(scope["texts"]), product=scope["product"])
+    if scope.get("visual_targets"):
+        prompt = prompt.replace('"uncovered_selling_points":[', '"matched_visual_targets":[],"uncovered_selling_points":[')
+        prompt += ("\n本句有看画面前从口播确定的目标。先描述本句实际出现的部位、动作与结果，"
+                   "再核对下列目标。手碰外袋不能承接抚摸接触面，先看清产品内外及手碰到哪一侧。"
+                   "腰口和腿口要从开口轮廓、侧缝和裤体位置区分；只捏一段松紧边且无法定位就填 uncertain。"
+                   "光源在旁边不等于光穿过材料，包装印字只适用于要求读标的目标。"
+                   "不要用前后句的动作或整组实验的通过补足当前句。"
+                   "matched_visual_targets 填本句实际呈现的目标整数序号，例如 [1]，未呈现则填 []。"
+                   "目标指定的静态部位、摆放数量或特写清晰可辨也用 visible_action；"
+                   "只见与目标无关的陈列、错误部位或动作时填空数组，"
+                   "verdict 为 fail 或 uncertain。没有量测的重量、倍数等按原词列入 uncovered_selling_points。"
+                   "\n" + json.dumps([dict(index=i, **target) for i, target in
+                                      enumerate(scope["visual_targets"], 1)], ensure_ascii=False))
+        if "neighbor_texts" in scope:
+            prompt += "\n前后文仅供判断本句意思：" + json.dumps(scope["neighbor_texts"], ensure_ascii=False)
+    return prompt
+
+
 def _short_prompt(scope: dict, frames: list[dict], *, legacy: bool = False) -> str:
     text = " / ".join(scope["texts"])
     if scope["kind"] == "sentence":
-        prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(text=text, product=scope["product"])
+        prompt = _sentence_prompt(scope, legacy=legacy)
         prompt = prompt.replace("视频只包含该句在当前剪映时间线实际播放的画面", "图片按时间顺序展示该句在当前剪映时间线实际播放画面的抽样帧")
+    elif scope["kind"] == "continuity":
+        prompt = catalog_continuity.prompt(scope).replace("按正常速度看这整段实际成片", "按时间顺序看整段实际成片的采样画面")
     else:
         prompt = GROUP_PROMPT.format(text=text)
         prompt = prompt.replace("视频是以下相邻句在当前剪映时间线实际播放的合成画面", "图片按时间顺序展示以下相邻句在当前剪映时间线实际播放画面的抽样帧")
         prompt = prompt.replace("仅依据视频", "仅依据这些有秒数标注的实际帧")
+    if _rapid_release(scope):
+        prompt += "连续对照双手与同一腰口边缘的位置。写出先撑开和随后手指放开、织物回缩分别在哪些帧可见。全程仅拉住不能算已展示松手。"
+    if focus := scope.get("result_continuation"):
+        choices = [frame["time_s"] for frame in frames if focus["start_s"] <= frame["time_s"] <= focus["end_s"]]
+        prompt += ("这是按时间顺序排列的实际输出帧。PRIOR 格只供辨认前面动作；在 TARGET 格判断结果。"
+                   "press_s 填纸巾受压时刻，lift_s 填随后纸巾已经离开裤体、可以辨认的时刻。"
+                   "target_result_s 必须选仍能辨认测试结果的一张 TARGET 格所印的秒数，不能填帧号。候选秒数："
+                   + json.dumps(choices))
     return prompt + "\n图片按从左到右、从上到下排序；帧号与时间：" + json.dumps(frames, ensure_ascii=False)
+
+
+def _result_frames_match(scope: dict, review: dict, frames: list[dict]) -> bool:
+    focus = scope.get("result_continuation")
+    if not focus or review.get("verdict") != "pass":
+        return True
+    # The contact sheet prints seconds to two decimals. The cited timestamps
+    # must identify real samples, including a result inside the target cue.
+    for field in ("press_s", "lift_s", "target_result_s"):
+        if not any(abs(frame["time_s"] - review[field]) <= .0051
+                   and (field != "target_result_s" or focus["start_s"] <= frame["time_s"] <= focus["end_s"])
+                   for frame in frames):
+            return False
+    return True
 
 
 def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, validator) -> tuple[dict, str, list[dict]]:
@@ -905,13 +1242,13 @@ def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, vali
     request_path = directory / f"{video_name}.request.json"
     if request_path.is_file() and scope["kind"] == "sentence":
         prior = _read(request_path).get("prompt")
-        legacy = SENTENCE_PROMPT_LEGACY.format(text=" / ".join(scope["texts"]), product=scope["product"])
+        legacy = _sentence_prompt(scope, legacy=True)
         if prior in {legacy, prompt}:
             prompt = prior
     previously_invalid = (ledger.get("status") == "failed"
                           and (ledger.get("last_result") or {}).get("error_code") == "INVALID_REQUEST")
     probe = _probe_video(video)
-    short = probe["frames"] / probe["fps"] < 1.9
+    short = probe["frames"] / probe["fps"] < 1.9 or _rapid_release(scope) or bool(scope.get("result_continuation"))
     if previously_invalid and not short:
         raise ValueError("QWEN_REQUEST_FAILED:INVALID_REQUEST")
     if ledger.get("status") == "success" or not (short or previously_invalid):
@@ -928,7 +1265,8 @@ def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, vali
         legacy = _short_prompt(scope, frames, legacy=True)
         if prior in {legacy, short_prompt}:
             short_prompt = prior
-    result = _call(directory, short_name, sheet, short_prompt, "image", validator)
+    result = _call(directory, short_name, sheet, short_prompt, "image",
+                   lambda value: validator(value) and _result_frames_match(scope, value, frames))
     return result, short_name, frames
 
 
@@ -982,8 +1320,31 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
             adjustment = _rule_adjustment(saved["review"], scope, saved.get("partial_review"))
             if adjustment is not None:
                 saved["rule_adjustment"] = adjustment
-        if saved.get("scope") != scope or not _verify_unit(saved, cache_root, verified_render=verified_render):
+            else:
+                saved.pop("rule_adjustment", None)
+        elif scope["kind"] == "continuity" and catalog_continuity.valid(saved.get("review"), scope):
+            repeated = catalog_continuity.replayed_motion(video, scope, _probe_video(video)["fps"])
+            saved["repeated_motion"] = repeated
+            saved["status"] = catalog_continuity.status(saved["review"], scope, repeated)
+        if saved.get("scope") != scope or not _verify_unit(
+                saved, cache_root, verified_render=verified_render,
+                allow_legacy_dense_status=scope["kind"] == "group"):
             raise ValueError("CACHED_UNIT_INVALID")
+        if scope["kind"] == "group" and saved.get("dense_mapping") and saved.get("frame_review"):
+            suffix = _proxy_suffix(video)
+            initial_tails = (["dense-review" + suffix],
+                             ["dense-review" + suffix, *[f"stage-{kind}{suffix}" for kind in PHASES]])
+            if ((saved.get("calls") or [])[1:] in initial_tails
+                    and _dense_overlap_conflict(saved["frame_review"], saved["review"], scope["texts"])):
+                _keep_bytes(directory / "pre-overlap.unit.json", result_path.read_bytes())
+                saved = _attach_overlap_review(scope, directory, video, saved)
+                _write(result_path, saved)
+                return saved
+            current = "PASS" if _dense_pass(saved["frame_review"], saved["review"], scope["texts"]) else "UNCERTIFIED"
+            if saved.get("status") != current:
+                _keep_bytes(directory / ("prior-status-" + _digest(saved) + ".unit.json"), result_path.read_bytes())
+                saved["status"] = current
+                _write(result_path, saved)
         needs_dense = (scope["kind"] == "group" and saved.get("status") == "UNCERTIFIED"
                        and _phase_candidate(saved.get("review") or {})
                        and not any(str(n).startswith("dense-review") for n in (saved.get("calls") or [])))
@@ -993,13 +1354,16 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
                 _keep_bytes(directory / "pre-partial.unit.json", result_path.read_bytes())
                 saved = _attach_partial(scope, directory, video, saved)
                 _write(result_path, saved)
+            elif scope["kind"] == "continuity" and saved != existing:
+                _write(result_path, saved)
             return saved
     text = " / ".join(scope["texts"])
     duration = (scope["end"] - scope["start"]) / 1e6
     if scope["kind"] == "sentence":
-        prompt = SENTENCE_PROMPT.format(text=text, product=scope["product"])
-        response, name, short_frames = _video_or_short(scope, directory, video, prompt, _sentence_valid)
-        if not _sentence_valid(response):
+        prompt = _sentence_prompt(scope)
+        response, name, short_frames = _video_or_short(scope, directory, video, prompt,
+                                                      lambda value: _sentence_valid(value, scope))
+        if not _sentence_valid(response, scope):
             raise ValueError("INVALID_SENTENCE_RESPONSE")
         status = _sentence_status(response, scope)
         result = {"scope": scope, "key": key, "status": status, "review": response,
@@ -1008,6 +1372,16 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         if adjustment is not None:
             result["rule_adjustment"] = adjustment
         result = _attach_partial(scope, directory, video, result)
+    elif scope["kind"] == "continuity":
+        prompt = catalog_continuity.prompt(scope)
+        response, name, frames = _video_or_short(scope, directory, video, prompt,
+                                                 lambda v: catalog_continuity.valid(v, scope))
+        if not catalog_continuity.valid(response, scope):
+            raise ValueError("INVALID_CONTINUITY_REVIEW")
+        repeated = catalog_continuity.replayed_motion(video, scope, _probe_video(video)["fps"])
+        result = {"scope": scope, "key": key, "status": catalog_continuity.status(response, scope, repeated),
+                  "review": response, "repeated_motion": repeated,
+                  "video_sha256": _file_hash(video), "video_file": video.name, "calls": [name], "short_frames": frames}
     else:
         prompt = GROUP_PROMPT.format(text=text)
         response, name, short_frames = _video_or_short(scope, directory, video, prompt, lambda x: _group_valid(x, duration))
@@ -1038,6 +1412,11 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         result = {"scope": scope, "key": key, "status": status, "review": response,
                   "frame_review": frame_review, "frames": frames, "video_sha256": _file_hash(video), "video_file": video.name,
                   "calls": calls, "short_frames": short_frames, "dense_mapping": dense_mapping}
+        if frame_review is not None and _dense_overlap_conflict(frame_review, response, scope["texts"]):
+            # Preserve the original, bound answer before any bounded follow-up.
+            _write(result_path, result)
+            _keep_bytes(directory / "pre-overlap.unit.json", result_path.read_bytes())
+            result = _attach_overlap_review(scope, directory, video, result)
     _write(result_path, result)
     return result
 
@@ -1153,7 +1532,8 @@ def _short_frames_valid(frames: Any, directory: Path, video: Path, count: int = 
         return False
 
 
-def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None = None) -> bool:
+def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None = None,
+                 allow_legacy_dense_status: bool = False) -> bool:
     try:
         scope = unit["scope"]
         key = _digest(scope)
@@ -1171,8 +1551,12 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
                  else _probe_video(video))
         if not _render_proof_valid(scope, video, _read(video.with_suffix(".render.json")), output=probe):
             return False
-        prompt = (SENTENCE_PROMPT.format(text=" / ".join(scope["texts"]), product=scope["product"])
-                  if scope["kind"] == "sentence" else GROUP_PROMPT.format(text=" / ".join(scope["texts"])))
+        if scope["kind"] == "sentence":
+            prompt = _sentence_prompt(scope)
+        elif scope["kind"] == "continuity":
+            prompt = catalog_continuity.prompt(scope)
+        else:
+            prompt = GROUP_PROMPT.format(text=" / ".join(scope["texts"]))
         calls = unit["calls"]
         suffix = _proxy_suffix(video)
         if not calls or calls[0] not in {"video-review" + suffix, "short-review" + suffix}:
@@ -1180,7 +1564,7 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
         name = calls[0]
         if name.startswith("short-review"):
             short_frames = unit.get("short_frames")
-            count = 12 if scope["kind"] == "sentence" else 20
+            count = _sheet_count(scope)
             if not _short_frames_valid(short_frames, directory, video, count, probe=probe):
                 return False
             prompt = _short_prompt(scope, short_frames)
@@ -1191,15 +1575,21 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
                                   expected_media=f"short-sheet{suffix}.jpg", expected_kind="image")
         else:
             request_prompt = _read(directory / f"{name}.request.json").get("prompt")
-            if (scope["kind"] == "sentence" and request_prompt == SENTENCE_PROMPT_LEGACY.format(
-                    text=" / ".join(scope["texts"]), product=scope["product"])):
+            if scope["kind"] == "sentence" and request_prompt == _sentence_prompt(scope, legacy=True):
                 prompt = request_prompt
             review = _verify_call(directory, name, expected_prompt=prompt,
                                   expected_media=video_name, expected_kind="video")
         if review != unit["review"]:
             return False
+        if scope.get("result_continuation") and not _result_frames_match(scope, review, unit.get("short_frames") or []):
+            return False
+        if scope["kind"] == "continuity":
+            repeated = catalog_continuity.replayed_motion(video, scope, probe["fps"])
+            return (calls == [name] and catalog_continuity.valid(review, scope)
+                    and unit.get("repeated_motion", []) == repeated
+                    and unit["status"] == catalog_continuity.status(review, scope, repeated))
         if scope["kind"] == "sentence":
-            if not _sentence_valid(review):
+            if not _sentence_valid(review, scope):
                 return False
             partial = unit.get("partial_review")
             partial_name = "partial-review" + suffix
@@ -1227,12 +1617,15 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
                 return False
             prompt = DENSE_PROMPT.format(mapping=json.dumps(mapping, ensure_ascii=False))
             files = [f"dense{suffix}-{kind}.jpg" for kind in PHASES]
-            if unit["calls"] == [name, dense_name]:
+            stage_names = [f"stage-{kind}{suffix}" for kind in PHASES]
+            overlap_names = [f"overlap-stage-{kind}{suffix}" for kind in PHASES]
+            direct_calls = [name, dense_name]
+            staged_calls = [*direct_calls, *stage_names]
+            has_overlap = unit["calls"] in (direct_calls + overlap_names, staged_calls + overlap_names)
+            if unit["calls"] in (direct_calls, direct_calls + overlap_names):
                 dense = _verify_multi(directory, dense_name, prompt=prompt, files=files)
-            else:
-                stage_names = [f"stage-{kind}{suffix}" for kind in PHASES]
-                if (unit["calls"] != [name, dense_name, *stage_names]
-                        or not _verify_failed_multi(directory, dense_name, prompt=prompt, files=files)):
+            elif unit["calls"] in (staged_calls, staged_calls + overlap_names):
+                if not _verify_failed_multi(directory, dense_name, prompt=prompt, files=files):
                     return False
                 checks = []
                 for kind, stage_name in zip(PHASES, stage_names, strict=True):
@@ -1243,9 +1636,30 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
                     checks.append(row)
                 dense = {"same_experiment": review["same_experiment"],
                          "tissue_outcome": checks[-1]["tissue_outcome"], "checks": checks}
+            else:
+                return False
+            if has_overlap:
+                initial = dense
+                if (initial != unit.get("initial_frame_review") or not _dense_valid(initial, mapping)
+                        or not _dense_overlap_conflict(initial, review, scope["texts"])):
+                    return False
+                checks = []
+                for kind in PHASES:
+                    stage_name = f"overlap-stage-{kind}{suffix}"
+                    row = _verify_call(directory, stage_name, expected_prompt=_overlap_stage_prompt(kind, mapping),
+                                       expected_media=f"dense{suffix}-{kind}.jpg", expected_kind="image")
+                    if not _stage_valid(row, kind, mapping):
+                        return False
+                    checks.append(row)
+                dense = {"same_experiment": initial["same_experiment"],
+                         "tissue_outcome": checks[-1]["tissue_outcome"], "checks": checks}
             if dense != unit.get("frame_review") or not _dense_valid(dense, mapping):
                 return False
-            return unit["status"] == ("PASS" if _dense_pass(dense, review, scope["texts"]) else "UNCERTIFIED")
+            current_status = "PASS" if _dense_pass(dense, review, scope["texts"]) else "UNCERTIFIED"
+            return (unit["status"] == current_status or
+                    allow_legacy_dense_status and (
+                        unit["status"] == "PASS" and _dense_pass_legacy(dense, review, scope["texts"])
+                        or unit["status"] == "UNCERTIFIED" and has_overlap))
         if _phase_pass(review, scope["texts"]):
             frame_prompt = FRAME_PROMPT.format(mapping=json.dumps(unit["frames"], ensure_ascii=False))
             frame_review = _verify_call(directory, "frame-review", expected_prompt=frame_prompt,
@@ -1285,11 +1699,13 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
     current = _load_current(draft, task)
     _settings()
     cache_root = report_dir.parent.parent / "catalog_cut_cache"
-    plan = (_semantic_plan(cache_root, current) if _uses_weipin_groups(task)
+    plan = (_semantic_plan(cache_root, current, rulepack.weipin_match_rules(task)) if _uses_weipin_groups(task)
             else {"roles": [], "groups": []})
     groups = plan["groups"]
-    scopes = [_scope(task, current, [s["index"]], "sentence") for s in current["sentences"]]
+    ordinary = catalog_continuity.planned(task, current, groups, cache_root)
+    scopes = [_scope(task, current, [s["index"]], "sentence", plan["roles"]) for s in current["sentences"]]
     scopes += [_scope(task, current, indices, "group") for indices in groups]
+    scopes += catalog_continuity.scopes(task, current, ordinary, plan["roles"])
     workers = max(1, min(8, int(os.environ.get("JY_CATALOG_QC_WORKERS", "4"))))
     def run(scope):
         try:
@@ -1313,6 +1729,7 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
             "script_sha256": current["script_sha256"], "timeline_sha256": current["timeline_sha256"],
             "sources": current["sources"], "track_counts": current["track_counts"],
             "sentences": sentence_results, "groups": group_results,
+            "continuity_plan": ordinary, "continuity_checks": [r for r in results if r["scope"]["kind"] == "continuity"],
             "group_coverage": groups, "group_roles": plan["roles"], "formal_delivery_authorized": False}
 
 
@@ -1327,24 +1744,20 @@ def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Pa
                 or report.get("track_counts") != current["track_counts"]):
             return "UNCERTIFIED"
         cache_root = Path(report_dir).parent.parent / "catalog_cut_cache"
-        if _uses_weipin_groups(task):
-            plan_result = _verify_call(_plan_directory(cache_root, current), "roles",
-                                       expected_prompt=_role_prompt(current["sentences"]),
-                                       expected_media=None, expected_kind="text")
-            if (not _roles_valid(plan_result, current["sentences"])
-                    or report.get("group_roles") != plan_result["roles"]
-                    or report.get("group_coverage") != _groups(current["sentences"], plan_result["roles"])):
-                return "UNCERTIFIED"
-        elif report.get("group_roles") != [] or report.get("group_coverage") != []:
-            return "UNCERTIFIED"
-        scopes = [_scope(task, current, [s["index"]], "sentence") for s in current["sentences"]]
+        roles = _verified_roles(cache_root, current, task, report)
+        scopes = [_scope(task, current, [s["index"]], "sentence", roles) for s in current["sentences"]]
         group_scopes = [_scope(task, current, x, "group") for x in report["group_coverage"]]
+        ordinary = catalog_continuity.planned(task, current, report["group_coverage"], cache_root, verify=True)
+        joint = report.get("continuity_checks", [])
+        if (report.get("continuity_plan", []) != ordinary or not isinstance(joint, list)
+                or [r.get("scope") for r in joint] != catalog_continuity.scopes(task, current, ordinary, roles)):
+            return "UNCERTIFIED"
         sentences, groups = report.get("sentences"), report.get("groups")
         if (not isinstance(sentences, list) or not isinstance(groups, list)
                 or [r.get("scope") for r in sentences] != scopes
                 or [r.get("scope") for r in groups] != group_scopes):
             return "UNCERTIFIED"
-        results = sentences + groups
+        results = sentences + groups + joint
         try:
             workers = max(1, min(8, int(os.environ.get("JY_CATALOG_QC_WORKERS", "4"))))
         except ValueError:

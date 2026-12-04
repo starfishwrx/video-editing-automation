@@ -289,6 +289,167 @@ class CatalogCutQcTests(unittest.TestCase):
         response["supported_selling_points"] = []
         self.assertEqual(qc._sentence_status(response), "FAIL")
 
+    def test_experience_cannot_pass_a_missing_or_ambiguous_feature(self):
+        target = {"claim": "不会磨腿", "show": "看清腿口接触边缘"}
+        scope = {"visual_targets": [target], "texts": ["不会磨腿"], "product": "安睡裤"}
+        response = {"verdict": "pass", "kind": "experience", "observed": "手捏一条松紧边",
+                    "reason": "展示同款", "evidence": "display", "supported_selling_points": [],
+                    "uncovered_selling_points": ["不会磨腿"], "matched_visual_targets": []}
+        self.assertEqual(qc._sentence_status(response, scope), "FAIL")
+        response.update(matched_visual_targets=[1], evidence="visible_action", observed="手拉腰围/腿部松紧带")
+        self.assertEqual(qc._sentence_status(response, scope), "UNCERTIFIED")
+        either = {"visual_targets": [{"claim": "弹力很大", "show": "拉伸腰围或腿口的松紧带"}], "texts": ["弹力很大"]}
+        self.assertEqual(qc._sentence_status(response, either), "PASS")
+        response.update(observed="手指沿完整腿口接触边轻抚")
+        self.assertEqual(qc._sentence_status(response, scope), "PASS")
+        for matches in ([True], [2], [1, 1], None):
+            self.assertFalse(qc._sentence_valid({**response, "matched_visual_targets": matches}, scope))
+
+    def test_purchase_display_requires_a_matched_visual_and_no_product_claim(self):
+        scope = {"texts": ["闭眼冲了"], "visual_targets": [{"claim": "闭眼冲了", "show": "整箱展示"}]}
+        response = {"verdict": "pass", "kind": "cta", "observed": "从整箱拿起一包", "reason": "同款整箱展示",
+                    "evidence": "display", "supported_selling_points": [], "uncovered_selling_points": [],
+                    "matched_visual_targets": [1]}
+        self.assertEqual(qc._sentence_status(response, scope), "PASS")
+        self.assertEqual(qc._sentence_status({**response, "matched_visual_targets": []}, scope), "FAIL")
+        scope["texts"] = ["面层很柔软"]
+        self.assertEqual(qc._sentence_status(response, scope), "FAIL")
+        scope.update(texts=["一点也不会磨腿"], neighbor_texts=["柔软亲肤", "一点也不会磨腿"],
+                     visual_targets=[{"claim": "一点也不会磨腿", "show": "腿口接触边"}])
+        self.assertEqual(qc._sentence_status({**response, "kind": "display", "observed": "仅显示商品外包装"}, scope), "FAIL")
+
+    def test_tissue_result_can_be_held_after_lift(self):
+        scope = {"texts": ["不反渗"], "visual_targets": [{"claim": "不反渗", "show": "展示按压后的干纸巾"}]}
+        result = {"verdict": "pass", "kind": "claim", "observed": "提起后展开洁白纸巾", "reason": "结果可见",
+                  "evidence": "display", "supported_selling_points": ["不反渗"], "uncovered_selling_points": [],
+                  "matched_visual_targets": [1]}
+        self.assertEqual(qc._sentence_status(result, scope), "PASS")
+        self.assertEqual(qc._sentence_status({**result, "observed": "展示蓝白色商品纸盒"}, scope), "FAIL")
+        self.assertEqual(qc._sentence_status({**result, "observed": "手持白色纸巾盖在裤体上，尚未提起，看不到纸面结果"}, scope), "FAIL")
+
+    def test_goal_plan_binds_claims_without_using_the_selected_picture(self):
+        task = {"category": "卫品", "product": "安睡裤", "script": "吸收力很强穿着不闷"}
+        current = {"script_sha256": "script", "cuts": [{"start": 0, "end": 2000000, "source_start": 0,
+                   "source_end": 2000000, "path": "source", "sha256": "source"}],
+                   "sentences": [{"index": 1, "text": "吸收力很强", "start": 0, "end": 1000000},
+                                 {"index": 2, "text": "穿着不闷", "start": 1000000, "end": 2000000}]}
+        roles = [{"index": 1, "role": "absorption", "reason": "吸收", "visual_targets": []},
+                 {"index": 2, "role": "other", "reason": "体验", "visual_targets": []}]
+        rules = qc.rulepack.weipin_match_rules(task)
+        self.assertTrue(qc._roles_valid({"roles": roles}, current["sentences"], rules))
+        missing = [{k: v for k, v in role.items() if k != "visual_targets"} for role in roles]
+        self.assertFalse(qc._roles_valid({"roles": missing}, current["sentences"], rules))
+        self.assertFalse(qc._targets_valid([{"claim": "别的产品", "show": "提起包装"}], "穿着不闷"))
+        self.assertNotEqual(qc._plan_directory(self.root, current), qc._plan_directory(self.root, current, rules))
+        for i, expected in ((1, "吸收"), (2, "孔洞")):
+            scope = qc._scope(task, current, [i], "sentence", roles)
+            self.assertIn(expected, scope["visual_targets"][0]["show"])
+            self.assertIn("matched_visual_targets", qc._sentence_prompt(scope))
+            self.assertIn(expected, qc._short_prompt(scope, []))
+
+    def test_display_approval_records_unmeasured_quantity(self):
+        scope = {"texts": ["穿到170斤不成问题"], "approved_visual": {"mode": "display"},
+                 "visual_targets": [{"claim": "穿到170斤不成问题", "show": "腰头回弹"}]}
+        review = {"verdict": "pass", "kind": "experience", "observed": "手松开腰头后回弹",
+                  "reason": "拉伸和回弹可见", "evidence": "visible_action", "matched_visual_targets": [1],
+                  "supported_selling_points": ["穿到170斤不成问题"], "uncovered_selling_points": []}
+        self.assertEqual(qc._rule_adjustment(review, scope)["uncovered_selling_points"], ["170斤未获实测证实"])
+
+    def test_continuity_is_bound_to_the_ordered_cuts_and_each_spoken_cue(self):
+        from orchestrator.policy import continuity
+        from tools.acceptance import catalog_continuity as joint
+        plan = [{"indices": [1, 2], "action": "举起面层后继续透光"}]
+        self.assertEqual(continuity.editorial_groups({"groups": plan}, 2), plan)
+        with self.assertRaises(ValueError):
+            continuity.editorial_groups({"groups": [{"indices": [1, 3], "action": "跳句"}]}, 3)
+        cut = {"start": 0, "end": 1000000, "source_start": 0, "source_end": 1000000, "path": "a", "sha256": "a"}
+        current = {"sentences": [{"index": 1, "start": 0, "end": 1000000, "text": "它很薄"},
+                                 {"index": 2, "start": 1000000, "end": 2000000, "text": "也透气"}],
+                   "script_sha256": "script", "cuts": [cut, dict(cut, start=1000000, end=2000000)]}
+        scope, = joint.scopes({}, current, plan)
+        answer = {"flow": "continues", "transition": "继续举灯", "members": [
+            {"index": 1, "fit": "yes", "at_s": .3, "observed": "拿起裤体"},
+            {"index": 2, "fit": "yes", "at_s": 1.4, "observed": "光透过面层"}]}
+        self.assertTrue(joint.valid(answer, scope))
+        self.assertEqual(joint.status(answer, scope), "FAIL")
+        current["cuts"][1].update(source_start=1000000, source_end=2000000)
+        scope, = joint.scopes({}, current, plan)
+        self.assertEqual(joint.status(answer, scope), "PASS")
+        answer["members"][1]["at_s"] = .4
+        self.assertFalse(joint.valid(answer, scope))
+
+    def test_text_planned_groups_exclude_the_experiment_and_replay_the_same_plan(self):
+        from tools.acceptance import catalog_continuity as joint
+        current = {"sentences": [{"index": i, "text": text} for i, text in enumerate(
+            ("打开外袋", "拿出独立小包", "倒水", "压纸看结果"), 1)]}
+        task = {"category": "卫品", "product": "萌睡裤"}
+        plan = [{"indices": [1, 2], "action": "外袋到内包"}, {"indices": [3, 4], "action": "倒水到压纸"}]
+        with mock.patch.object(qc, "_call", return_value={"groups": plan}) as create:
+            self.assertEqual(joint.planned(task, current, [[3, 4]], self.root), plan[:1])
+        with mock.patch.object(qc, "_verify_call", return_value={"groups": plan}) as verify:
+            self.assertEqual(joint.planned(task, current, [[3, 4]], self.root, verify=True), plan[:1])
+        self.assertEqual(create.call_args.args[0], verify.call_args.args[0])
+        self.assertEqual(create.call_args.args[3], verify.call_args.kwargs["expected_prompt"])
+        self.assertIn("json", create.call_args.args[3].lower())
+
+    def test_confirmed_rapid_release_uses_denser_actual_frames(self):
+        scope = {"kind": "sentence", "approved_visual": {"mode": "display", "show": "撑开腰口后松手回弹"}}
+        self.assertEqual(qc._sheet_count(scope), 24)
+        scope["approved_visual"]["show"] = "捏住腰口"
+        self.assertEqual(qc._sheet_count(scope), 12)
+
+    def test_result_continuation_requires_the_same_tissue_still_visible_inside_the_target(self):
+        task = {"category": "卫品", "product": "萌睡裤"}
+        texts = ["吸收力强", "不会反渗", "不会黏腻"]
+        cuts = [{"start": 0, "end": 3_000_000, "source_start": 0, "source_end": 3_000_000, "path": "x", "sha256": "f"}]
+        current = {"script_sha256": "script", "cuts": cuts, "sentences": [
+            {"index": i, "text": s, "start": (i-1)*1_000_000, "end": i*1_000_000} for i, s in enumerate(texts, 1)]}
+        roles = [{"role": role, "visual_targets": [{"claim": s, "show": goal}]} for role, s, goal in zip(
+            ("absorption", "rewet", "rewet"), texts, ("倒液", "纸巾按压", "延续纸巾干爽的结果画面"))]
+        scope = qc._scope(task, current, [3], "sentence", roles)
+        self.assertEqual(scope["result_continuation"], {"group_indices": [1, 2, 3], "sampling": "numbered-actual-frames",
+                                                        "start_s": 2., "end_s": 3.})
+        answer = {"verdict":"pass", "kind":"experience", "observed":"手持已提起的干净白色纸巾", "reason":"仍有测试纸面",
+                  "evidence":"visible_action", "supported_selling_points":["纸面干净"], "uncovered_selling_points":["穿着体感"],
+                  "matched_visual_targets":[1], "same_tissue":True, "press_s":.7, "lift_s":1.35, "target_result_s":2.4}
+        self.assertTrue(qc._sentence_valid(answer, scope))
+        self.assertFalse(qc._sentence_valid({**answer, "target_result_s": 1.8}, scope))
+        self.assertFalse(qc._sentence_valid({**answer, "same_tissue": False}, scope))
+        frames = [{"time_s": t} for t in (.701, 1.35, 2.4)]
+        self.assertTrue(qc._result_frames_match(scope, answer, frames))
+        self.assertFalse(qc._result_frames_match(scope, {**answer, "target_result_s": 2.5}, frames))
+
+    def test_reencoded_movement_is_distinct_from_a_static_result(self):
+        from PIL import Image
+        from tools.acceptance import catalog_continuity as joint
+        moving = [Image.new("L", (32, 48), 45) for _ in range(12)]
+        for i, frame in enumerate(moving):
+            frame.paste(180, (i, 8, i + 12, 38))
+        slowed_copy = [image.copy() for image in moving[2:] for _ in range(2)]
+        match = joint._matching_motion(moving + slowed_copy, (0, 12), (12, 32), 2)
+        self.assertTrue(match)
+        self.assertTrue(all(a < b for a, b in zip(match["second_frames"], match["second_frames"][1:])))
+        static = [moving[4]] * 32
+        self.assertIsNone(joint._matching_motion(static, (0, 12), (12, 32), 2))
+
+    def test_rewet_result_continues_same_group_and_audience_does_not_start_an_experiment(self):
+        sentences = [{"index": i, "text": text} for i, text in enumerate(
+            ("吸收能力超强", "还不会反渗", "吸收完是很干爽的那种", "不会黏腻", "全方位防侧漏设计",
+             "量大的姐妹也不用担心", "快来囤货"), 1)]
+        roles = [{"role": x} for x in ("absorption", "rewet", "absorption", "absorption", "other", "absorption", "other")]
+        self.assertEqual(qc._groups(sentences, roles), [[1, 2, 3, 4]])
+
+    def test_group_follows_the_same_result_shot_only_into_a_closing_cta(self):
+        cut = {"start": 0, "end": 1300, "source_start": 0, "source_end": 1300, "path": "a", "sha256": "a"}
+        next_cut = dict(cut, start=1300, end=1900, source_end=600, path="b", sha256="b")
+        current = {"sentences": [{"index": 1, "start": 0, "end": 1000, "text": "吸收能力强"},
+                                 {"index": 2, "start": 1000, "end": 1900, "text": "闭眼冲了"}],
+                   "cuts": [cut, next_cut], "script_sha256": "script"}
+        self.assertEqual(qc._scope({}, current, [1], "group")["end"], 1300)
+        self.assertEqual(qc._scope({}, current, [1], "sentence")["end"], 1000)
+        current["sentences"][1]["text"] = "很柔软"
+        self.assertEqual(qc._scope({}, current, [1], "group")["end"], 1000)
+
     def test_group_needs_all_phases_order_and_tissue_result(self):
         phases = [{"kind": k, "start_s": a, "end_s": b, "observation": "合成测试"}
                   for k, a, b in [("pour", 0., .5), ("absorb", .5, 1.), ("press", 1., 1.5),
@@ -356,6 +517,11 @@ class CatalogCutQcTests(unittest.TestCase):
         self.assertTrue(qc._partial_valid(partial, frames))
         self.assertEqual(qc._sentence_status(response, scope, partial), "PASS")
         self.assertEqual(qc._rule_adjustment(response, scope, partial)["uncovered"], "具体倍数未证明")
+        response["matched_visual_targets"] = []
+        scope["visual_targets"] = [{"claim": "吸收力", "show": "倒液后发生吸收"}]
+        self.assertEqual(qc._sentence_status(response, scope, partial), "PASS")
+        scope["visual_targets"] = [{"claim": "倍数", "show": "包装上的可读标签"}]
+        self.assertEqual(qc._sentence_status(response, scope, partial), "FAIL")
         partial["after_frame"] = 13
         self.assertFalse(qc._partial_valid(partial, frames))
 

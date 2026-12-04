@@ -372,6 +372,12 @@ def prompt_rules(manifest: dict[str, Any] | None, kind: str = "match") -> list[s
     return [text for text in map(_rule_text, rules.get(f"{kind}_prompt_rules") or []) if text]
 
 
+def weipin_match_rules(manifest: dict[str, Any]) -> list[str]:
+    if detect_category(manifest)[0] == CATEGORY_WEIPIN:
+        return prompt_rules(manifest)
+    return []
+
+
 def keyed_analysis_rules(manifest: dict[str, Any] | None) -> list[str]:
     rules = for_manifest(manifest).get("analysis_prompt_rules") or []
     return [str(r) for r in rules if not isinstance(r, dict) and str(r or "")]
