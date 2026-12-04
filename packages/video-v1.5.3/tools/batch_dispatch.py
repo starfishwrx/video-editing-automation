@@ -58,13 +58,18 @@ def product_key(task: dict) -> str:
     except ValueError:
         fields = {}  # The task preflight will report the invalid manifest.
     identity = {key: fields.get(key) for key in ("product", "product_key", "product_id", "brand", "sku", "category")}
-    from orchestrator import rulepack
-    if not rulepack.normalize_category(identity.get("category")):
+    from orchestrator import ai_editor_contract, rulepack
+    mode = ai_editor_contract.selection_mode(task_runtime_overrides(task))
+    identity["selection_mode"] = mode
+    if mode != "ai_editor" and not rulepack.normalize_category(identity.get("category")):
         # Group by the inferred category and its textual basis. The source
         # inventory/directory is already part of the product key below.
         identity["category_inference"] = rulepack.detect_category({**fields,
             "full_script": str(task.get("script") or ""),
             "draft_name": str(task.get("title") or task.get("record_id") or "")})
+    catalog_file = task.get("material_catalog_file") or manifest.get("material_catalog_file")
+    if catalog_file:
+        identity["material_catalog_file"] = str(Path(catalog_file).expanduser().resolve()).casefold()
     identity["material_dir"] = str(Path(str(task.get("material_dir") or ".")).resolve()).casefold()
     # The first source can determine the category; order also changes stable
     # candidate numbering, so reversed inventories cannot share preparation.
@@ -72,7 +77,7 @@ def product_key(task: dict) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def formal_delivery_count(receipt: dict) -> int:
+def formal_delivery_count(receipt: dict, task: dict | None = None) -> int:
     """Count verified *draft* deliveries, not exported MP4s (legacy API name)."""
     if receipt.get("distribution_status") != "SHIPPED_VERIFIED":
         return 0
@@ -81,8 +86,15 @@ def formal_delivery_count(receipt: dict) -> int:
         if not isinstance(row, dict) or row.get("status") != "PASS" or not row.get("report"):
             continue
         report = _read(Path(row["report"]))
-        if (report_status(report) == "PASS" and report.get("draft")
-                and report_matches_draft(report, Path(report["draft"]))):
+        if task and "catalog_draft" in task:
+            from tools.workflow import catalog_intake
+            draft = Path(str(report.get("draft") or ""))
+            passed_report = bool(report.get("draft")) and catalog_intake.qc_status(
+                report, draft=draft, task=task, report_dir=Path(row["report"]).parent) == "PASS"
+        else:
+            passed_report = (report_status(report) == "PASS" and report.get("draft")
+                             and report_matches_draft(report, Path(report["draft"])))
+        if passed_report:
             passed.add(str(row.get("draft")))
     delivered = {str(row.get("draft_name")) for row in receipt.get("distribution_receipts", [])
                  if isinstance(row, dict) and row.get("draft_name")
@@ -100,8 +112,15 @@ def _qc_pending(task: dict, work: Path) -> bool:
         for name in done["drafts"]:
             row = reports.get(name) or {}
             report = _read(Path(row["report"])) if row.get("report") else {}
-            if (row.get("status") != "PASS" or report_status(report) != "PASS"
-                    or not report.get("draft") or not report_matches_draft(report, Path(report["draft"]))):
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                current = (catalog_intake.qc_status(report, draft=Path(report["draft"]), task=task,
+                            report_dir=Path(row["report"]).parent)
+                           if report.get("draft") and row.get("report") else "UNCERTIFIED")
+            else:
+                current = (report_status(report) if report.get("draft") and
+                           report_matches_draft(report, Path(report["draft"])) else "UNCERTIFIED")
+            if row.get("status") != "PASS" or current != "PASS":
                 return True
     if any(row.get("status") not in {"PASS", "PASS_WITH_GAPS", "PASS_WITH_DEGRADED"}
            for row in done.get("qc_reports", []) if isinstance(row, dict)):
@@ -214,12 +233,17 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
         if "base" not in environment_cache:
             environment_cache["base"] = environment_report(refresh=True)
         base = environment_cache["base"]
-    report = _production_environment_report(base, manifest, require_vision=True)
+    check = manifest if check_narration else {k: v for k, v in manifest.items() if k != "material_catalog_file"}
+    report = _production_environment_report(base, check, require_vision=True)
     selected_media = (report.get("draft_backend_check") or {}).get("media_tools") or base
     for name in ("ffmpeg", "ffprobe"):
         facts[name] = selected_media.get(name)
     if report.get("ready") and check_narration:
         try:
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                catalog_intake.selected_inputs(task)
+                return {"ready": True, "reason": None, "runtime": facts}
             segments = fixed_narration_segments(task)
             if segments:
                 validate_explicit_audio(segments, ROOT, ffprobe=str(facts.get("ffprobe") or "ffprobe"))
@@ -242,13 +266,25 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
 def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
     """Validate hot caches or prepare a cold product through the canonical CLI."""
     import batch_worker
+    from orchestrator.vision import window_catalog
+    overrides = task_runtime_overrides(task)
+    if overrides.get("material_catalog_file"):
+        path = Path(overrides["material_catalog_file"]).expanduser().resolve()
+        window_catalog.validate(_read(path))
+        return str(path)
     sources = batch_worker.task_video_files(task)
     if not sources:
         raise ValueError("MATERIAL_PREP_NO_SOURCES")
     manifest = dict(task.get("manifest") or {})
+    manifest.update(task_runtime_overrides(task))
     manifest.update(material_sources=sources, full_script=str(task.get("script") or "").strip(),
                     draft_name=str(task.get("title") or task.get("record_id") or "").strip(),
                     **task_product_fields(task))
+    from orchestrator import ai_editor_contract
+    from orchestrator.vision import material_catalog
+    mode = ai_editor_contract.selection_mode(manifest)
+    if mode == "ai_editor":
+        manifest = {**material_catalog.inputs(manifest), "selection_mode": mode}
     product_dir.mkdir(parents=True, exist_ok=True)
     path = product_dir / "manifest.json"
     atomic_write_text(path, json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -256,9 +292,19 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
         "--input", str(path), "--report-dir", str(product_dir)], cwd=str(SKILL),
         env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=max(1, float(env["JY_TASK_DEADLINE_EPOCH"]) - time.time()) + 30)
+    if mode == "ai_editor" and (product_dir / window_catalog.FILENAME).is_file():
+        output = product_dir / window_catalog.FILENAME
+        table = _read(output)
+        try:
+            window_catalog.validate(table)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("MATERIAL_PREP_INCOMPLETE: " + str(exc) + " " + str(table.get("pending_items", [])[:3])) from exc
+        if proc.returncode:
+            raise RuntimeError("MATERIAL_PREP_INCOMPLETE: ingest command failed")
+        return str(output)
     output = product_dir / "shot_candidates.json"
     payload = _read(output)
-    if proc.returncode or not payload.get("material_cache", {}).get("ready"):
+    if mode == "ai_editor" or proc.returncode or not payload.get("material_cache", {}).get("ready"):
         from tools.queueing.contracts import is_reusable_analysis_row
         from orchestrator.vision.vision_analyzer import logged_pool_exclusions
         excluded = logged_pool_exclusions(payload)
@@ -281,11 +327,16 @@ def prepare_product(task: dict, product_dir: Path, env: dict) -> str:
 def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     env = dict(env, JY_FIRST_PASS_COHORT=str(task.get("_dispatch_first_pass_cohort") or ""),
                JY_FIRST_PASS_RECORD=task["record_id"])
+    if task.get("_dispatch_history_root"):
+        env["JY_EDIT_HISTORY_ROOT"] = task["_dispatch_history_root"]
+    if task.get("_dispatch_edit_batch"):
+        env["JY_EDIT_BATCH_ID"] = task["_dispatch_edit_batch"]
     task = {key: value for key, value in task.items() if not key.startswith("_dispatch_")}
     task_dir = work / task["record_id"]
     task_dir.mkdir(parents=True, exist_ok=True)
-    path = task_dir / "task.json"
-    prior_deliveries = formal_delivery_count(_read(task_dir / "done.json"))
+    # A proposed catalog revision must not overwrite the currently frozen task.
+    path = task_dir / ("catalog_candidate.json" if "catalog_draft" in task and stage == "build" else "task.json")
+    prior_deliveries = formal_delivery_count(_read(task_dir / "done.json"), task)
     if stage in {"qc", "delivery"}:
         if not path.is_file():
             raise ValueError("TASK_SNAPSHOT_REQUIRED_FOR_RESUME")
@@ -302,7 +353,7 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
         timeout=max(1, float(env["JY_TASK_DEADLINE_EPOCH"]) - time.time()) + 30)
     atomic_write_text(task_dir / "dispatch_worker.log", (proc.stdout or "") + "\n" + (proc.stderr or ""))
     receipt = _read(task_dir / "done.json")
-    deliveries = max(0, formal_delivery_count(receipt) - prior_deliveries) if proc.returncode == 0 else 0
+    deliveries = max(0, formal_delivery_count(receipt, task) - prior_deliveries) if proc.returncode == 0 else 0
     preflight_only = (receipt.get("status") == "ERROR" and any(
         isinstance(row, dict) and row.get("preflight_only") is True for row in receipt.get("failures") or []))
     return {"record_id": task["record_id"], "stage": stage, "rc": proc.returncode,
@@ -345,6 +396,10 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
              dry_run: bool = False, resume_stage: str | None = None,
              on_task_start: Callable | None = None) -> list[dict]:
     from tools import first_pass
+    batch = first_pass.queue_identity(tasks)
+    tasks = [{**task, "_dispatch_edit_batch": task.get("_dispatch_edit_batch") or batch,
+              "_dispatch_history_root": task.get("_dispatch_history_root") or str(work.resolve())}
+             for task in tasks]
     routes = {}
     for task in tasks:
         destination = first_pass.revision_work_root(task, work)
@@ -371,7 +426,15 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
             task["_dispatch_admitted_clock"] = started_clock
             task["_dispatch_wait_origin"] = "supervisor_admission"
             unique.append(task)
-    pending = [(task, "build" if task.get("force_rebuild") else resume_stage if resume_stage in {"qc", "delivery"} else
+    def is_catalog_revision(task):
+        if resume_stage or "catalog_draft" not in task:
+            return False
+        from tools.workflow.catalog_intake import revision_allowed
+        task_dir = work / task["record_id"]
+        return revision_allowed(task, task_dir, _read(task_dir / "done.json"))
+
+    pending = [(task, "build" if task.get("force_rebuild") or is_catalog_revision(task)
+                else resume_stage if resume_stage in {"qc", "delivery"} else
                 "qc" if not resume_stage and _qc_pending(task, work) else "build") for task in unique]
     pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)  # stable FIFO
     if dry_run:
@@ -416,7 +479,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     and not (previous.get("first_pass_cohort_id") == saved.get("cohort") and previous.get("terminal_state") == "DELIVERED")):
                 retained_cohort = saved.get("cohort")
             if (not retained_cohort and not task.get("force_rebuild") and not resume_stage
-                    and previous.get("terminal_state") == "DELIVERED" and formal_delivery_count(previous) >= max(1, int(task.get("count") or 1))):
+                    and previous.get("terminal_state") == "DELIVERED" and formal_delivery_count(previous, task) >= max(1, int(task.get("count") or 1))):
                 continue
             cohort = retained_cohort or run_file.stem
             task["_dispatch_first_pass_cohort"] = cohort
@@ -506,12 +569,13 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     requested_stage = task.get("_dispatch_resume_stage") or resume_stage
                     if not requested_stage:
                         previous = _read(task_work / task["record_id"] / "done.json")
-                        if not task.get("force_rebuild") and formal_delivery_count(previous) >= max(1, int(task.get("count") or 1)):
+                        if not task.get("force_rebuild") and formal_delivery_count(previous, task) >= max(1, int(task.get("count") or 1)):
                             pending.remove((task, stage))
                             record({"record_id": task["record_id"], "status": "ALREADY_DELIVERED",
                                     "stage": "complete", "formal_deliveries": 0})
                             continue
-                    if stage not in {"qc", "delivery"} and task["record_id"] not in preflight_results:
+                    if (stage not in {"qc", "delivery"} and task["record_id"] not in preflight_results
+                            and "catalog_draft" not in task):
                         voice_error = _voice_error(task)
                         audio_error = voice_error or _bgm_error(task)
                         if audio_error:
@@ -543,7 +607,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                                 "error": "ENVIRONMENT_PRECHECK_FAILED: " + str(checked.get("reason") or "NOT_READY"),
                                 "retryable": True, "formal_deliveries": 0})
                         continue
-                    if stage in {"qc", "delivery"} or rid in frozen_builds:
+                    if stage in {"qc", "delivery"} or rid in frozen_builds or "catalog_draft" in task:
                         if sum(kind == "task" for kind, *_ in futures.values()) >= policy.task_workers:
                             continue
                     elif key in failed:
@@ -641,7 +705,10 @@ def main(argv=None) -> int:
         with slot("production_task", policy.task_workers, slot_dir=Path(policy.slot_dir), timeout=0) as admission:
             if not admission.acquired:
                 raise RuntimeError("DISPATCH_TASK_CAPACITY_EXCEEDED")
-            if args.stage in {"qc", "delivery"}:
+            if "catalog_draft" in task:
+                from tools.workflow import catalog_intake
+                catalog_intake.process(task, stage=args.stage, worker=batch_worker)
+            elif args.stage in {"qc", "delivery"}:
                 batch_worker.resume_task_qc(task, delivery_only=args.stage == "delivery")
             else:
                 task.update(retry_deferred=True, retry_error=True)

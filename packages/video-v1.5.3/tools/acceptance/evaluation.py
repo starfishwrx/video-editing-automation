@@ -6,11 +6,14 @@ verification always reads the evidence; URI-looking strings are not evidence.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import subprocess
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +93,7 @@ def runtime_identity(root: Path) -> dict:
         raise ValueError('RUNTIME_VERSION_FILE_MISSING')
     if version_path.read_text(encoding='utf-8-sig').strip() != manifest.get('version'):
         raise ValueError('RUNTIME_VERSION_METADATA_DRIFT')
+    resolved_root = root.resolve()
     names = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get('path'), str):
@@ -100,7 +104,7 @@ def runtime_identity(root: Path) -> dict:
             raise ValueError('RUNTIME_MANIFEST_PATH_INVALID')
         names.add(row['path'])
         path = root / rel
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
+        if path.is_symlink() or not path.resolve().is_relative_to(resolved_root) or not path.is_file():
             raise ValueError('RUNTIME_FILE_MISSING_OR_UNSAFE:' + row['path'])
     if ('VERSION' not in names
             or 'WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json' not in names):
@@ -111,7 +115,12 @@ def runtime_identity(root: Path) -> dict:
         raise ValueError('RUNTIME_POLICY_TOOL_VERSION_DRIFT')
     if policy_payload.get('visual_policy_version') != manifest.get('visual_policy_version'):
         raise ValueError('RUNTIME_POLICY_VERSION_METADATA_DRIFT')
-    content = [{'path': row['path'], 'sha256': file_hash(root / row['path'])} for row in rows]
+
+    def fingerprint(row):
+        return {'path': row['path'], 'sha256': file_hash(root / row['path'])}
+
+    with ThreadPoolExecutor(max_workers=min(4, len(rows))) as readers:
+        content = list(readers.map(fingerprint, rows))
     if os.environ.get('JIANYING_HEADLESS_ROOT'):
         from tools.native_drafts import contract
         backend = contract().native_backend()
@@ -244,6 +253,26 @@ def evaluate(contract: dict, task: dict, runtime: dict, outputs: list[Path],
                 qc_status = row.get('qc_status')
                 if qc_status == 'FAIL':
                     verdict = 'FAIL'
+                elif 'catalog_draft' in task:
+                    # Re-read the actual selected draft and its independent
+                    # catalog QC contract; wrapper status alone is not proof.
+                    from tools.acceptance import catalog_draft as catalog_intake
+                    reports = row.get('reports') or []
+                    if (qc_status != 'PASS' or row.get('contract_status') != 'VALIDATED'
+                            or row.get('response_version') != catalog_intake.QC_VERSION
+                            or len(reports) != len(outputs) or not outputs):
+                        verdict = 'UNCERTIFIED'
+                    else:
+                        catalog_statuses = []
+                        for proof, output_path in zip(reports, outputs):
+                            report_path = Path(proof['path'])
+                            catalog_statuses.append(catalog_intake.qc_status(read(report_path), draft=output_path,
+                                                    task=task, report_dir=report_path.parent))
+                            catalog_intake.windows_check(task, output_path)
+                        if 'FAIL' in catalog_statuses:
+                            verdict = 'FAIL'
+                        elif any(item != 'PASS' for item in catalog_statuses):
+                            verdict = 'UNCERTIFIED'
                 elif verdict != 'FAIL':
                     reports = row.get('reports') or []
                     report_statuses = [visual_qc_contract.report_status(read(Path(proof['path'])))
@@ -273,7 +302,7 @@ def evaluate(contract: dict, task: dict, runtime: dict, outputs: list[Path],
             statuses[name] = verdict
             proofs[name] = [{'path': str(path.absolute()), 'sha256': file_hash(path)}]
             verified[name] = row
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError, wave.Error) as exc:
             statuses[name] = 'UNCERTIFIED'
             reasons.append(name + ':' + str(exc))
     status = ('FAIL' if 'FAIL' in statuses.values() else

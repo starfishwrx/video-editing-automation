@@ -305,8 +305,8 @@ The release has no embedded credentials or host paths. A deployment may set:
 | `JY_ORCHESTRATOR_ROOT` | worker orchestrator source directory; fixed by the pipeline launcher |
 | `JY_DRAFT_ROOT` | local Jianying drafts root |
 | `JY_NAS_SHARE` | NAS share used by the distributor |
-| `JY_NAS_USER` | NAS account name |
-| `NAS_PASSWORD` | NAS password, process environment only |
+| `JY_NAS_USER` | NAS account name for opening a new SMB session. An existing Windows session can access the configured UNC delivery folder with both credential fields empty. |
+| `NAS_PASSWORD` | Password for a new SMB session, supplied through the process environment. |
 | `JY_NAS_DISTRIBUTION_ROOT` | grouped distribution parent root |
 | `JY_PRODUCT_IDENTITY_FILE` | Operator-owned JSON map of confirmed single-SKU source directories, with optional record exceptions; not packaged |
 | `JY_MATERIAL_INDEX_FILE` | Optional reviewed material-index cache; when set, only approved same-SKU sources may enter the contract |

@@ -1547,6 +1547,45 @@ class OrchestrationEngine:
                 return item
         return {}
 
+    def _context_evidence_gate(self, clips: list[Clip] | None = None) -> Optional[dict]:
+        """Recheck catalog-bound neighbor dependencies, including after placement."""
+        from .. import ai_editor_contract
+        from ..vision import window_catalog
+        segments = self.m.get("segments") or []
+        if not ai_editor_contract.has_context_evidence(segments):
+            return None
+        path = self.report_dir / window_catalog.FILENAME
+        # Matching archives the exact input table here. An explicit catalog is
+        # a fallback only for a normal direct build; recovery must use the
+        # table archived alongside the successful match.
+        if not path.is_file() and self.m.get("recovery_stage") != "draft_write":
+            source = self.m.get("material_catalog_file")
+            if source:
+                path = self.resolve(str(source))
+        try:
+            table = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError):
+            return {"status": "CONTEXT_EVIDENCE_INVALID", "failure_class": "semantic",
+                    "resume_stage": "semantic_match", "formal_delivery_allowed": False,
+                    "reasons": ["CONTEXT_EVIDENCE_CATALOG_REQUIRED"]}
+        actual = None
+        if clips is not None:
+            actual = {}
+            for clip in clips:
+                raw_index = getattr(clip, "raw_index", -1)
+                if type(raw_index) is not int or raw_index < 0 or clip.visual_missing:
+                    continue
+                start = to_us(clip.source_start)
+                end = start + round(to_us(clip.duration) * float(clip.video_speed or 1.0))
+                actual.setdefault(raw_index + 1, []).append({"shot_id": clip.temporary_shot_id,
+                    "video": clip.video, "start_us": start, "end_us": end})
+        check = ai_editor_contract.validate_context_evidence(segments, table, manifest=self.m, placed_cuts=actual)
+        if check["ok"]:
+            return None
+        return {"status": "CONTEXT_EVIDENCE_INVALID", "failure_class": "semantic",
+                "resume_stage": "semantic_match", "formal_delivery_allowed": False,
+                "reasons": check["reasons"]}
+
     # ---------- 多镜摊平的共享记账（v1.3.27 B 步） ----------
     def _audio_slice_us(self, clip: Clip) -> int:
         """本剪辑取旁白的哪**一片**：相对整句起点的偏移（µs）。
@@ -2469,6 +2508,9 @@ class OrchestrationEngine:
         return None
 
     def write_draft(self, clips: list[Clip], bgm_path: Optional[str]) -> dict:
+        context_err = self._context_evidence_gate(clips)
+        if context_err:
+            return context_err
         from ..quality.continuity import runtime_errors
         from .. import ai_editor_contract
         segments = self.m.get("segments", [])
@@ -3027,6 +3069,9 @@ class OrchestrationEngine:
         mode_err = self.mode_confirmation_gate()
         if mode_err:
             return mode_err
+        context_err = self._context_evidence_gate()
+        if context_err:
+            return context_err
         self._drafts_root = find_drafts_root(self.editor_root)
         self._clips = clips = self.build_clips()
         length_gate = self._script_segment_length_gate(clips)
@@ -3128,6 +3173,9 @@ class OrchestrationEngine:
         plan_gate = self._invariant_gate(clips, stage="plan_complete")
         if plan_gate:
             return plan_gate
+        context_err = self._context_evidence_gate(clips)
+        if context_err:
+            return context_err
         final_visual_gate = self.final_visual_evidence_gate(clips)
         if final_visual_gate:
             return final_visual_gate

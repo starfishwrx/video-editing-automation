@@ -110,6 +110,12 @@ class NarrationAutoRepairTests(unittest.TestCase):
         self.manifest["full_script"] = "短句文字。后续示例，"
         self.assertEqual(cli._short_sentence_merges(self.manifest), {})
 
+    def test_last_short_phrase_can_reuse_preceding_clause_without_changing_copy(self):
+        left, right = "趁现在心相印官方直播间有活动，", "真的闭眼冲"
+        manifest = {**self.manifest, "full_script": left + right,
+                    "segments": [{"text": left}, {"text": right}]}
+        self.assertEqual(cli._short_sentence_merges(manifest), {"s2": (0, [{"text": left + right}])})
+
     def test_cache_rejects_different_voice_tempo_or_modified_asset(self):
         final = narration_preparation.prepare(self.valid, self.root / "seed", loudness={},
             ffmpeg=self.ffmpeg, ffprobe=self.ffprobe)

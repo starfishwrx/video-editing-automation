@@ -1,6 +1,6 @@
 # 贡献、分支与发布约定
 
-维护前先读 [`AGENTS.md`](AGENTS.md)、[架构](docs/architecture.md)和[测试策略](docs/test.md)。当前活包是 `packages/video-v1.5.3/`，实际版本读 `VERSION`；历史包和索引实验保持各自边界，不复制整套代码来表示日常小版本。
+维护前先读 [`AGENTS.md`](AGENTS.md)、[架构](docs/architecture.md)和[测试策略](docs/test.md)。当前活包是 `packages/video-v1.5.3/`，实际版本读 `VERSION`；历史包和索引实验保存在 Git 历史，按[恢复说明](docs/release-process.md#恢复历史源码到独立目录)提取到独立目录，不复制整套代码来表示日常小版本。
 
 ## 日常分支
 

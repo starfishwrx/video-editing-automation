@@ -26,13 +26,14 @@ DEFAULT_SUBTITLE_Y = -0.55
 
 
 def _clean_subtitle_text(value: str) -> str:
-    """Remove Chinese/English punctuation from subtitle display text."""
+    """Remove display punctuation while preserving numeric claim symbols."""
     chars = []
     for char in str(value or ""):
-        if unicodedata.category(char).startswith("P"):
+        if char not in "%％." and unicodedata.category(char).startswith("P"):
             continue
         chars.append(char)
-    return re.sub(r"[ \t]+", " ", "".join(chars)).strip().replace('\r\n', '\n').replace('\r', '\n')
+    display = re.sub(r"(?<!\d)\.|\.(?!\d)", "", "".join(chars))
+    return re.sub(r"[ \t]+", " ", display).strip().replace('\r\n', '\n').replace('\r', '\n')
 
 
 def _is_subtitle_track(track_name: str) -> bool:

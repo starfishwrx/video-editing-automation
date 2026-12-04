@@ -1,5 +1,7 @@
 # Release archive notes
 
+The current worktree retains only the maintained `packages/video-v1.5.3/` source. Historical `video-v1.4.0`, `video-v1.5.0`, `video-v1.5.1`, `video-v1.5.2`, `video-v1.5.4` and `video-v1.5.5` package trees remain in commit `6e62033d65798fd1db1e704c141c7bfab7c90df3`; [restore them to a separate directory](release-process.md#恢复历史源码到独立目录). Existing files in `releases/` are unchanged. The records below describe their respective historical states, not currently present worktree paths or deployed versions.
+
 ## 1.6.0 feature-branch candidate
 
 Default native headless draft writer and empty-BGM auto selection are integrated with current-output QC, NAS distribution, retry and version recovery. The licensed backend remains a separate installation. Fresh-unpack full checks: 231 package and 1032 orchestrator tests pass without skips. GitHub release assets and host activation are separate from this source candidate.
@@ -12,8 +14,9 @@ Default native headless draft writer and empty-BGM auto selection are integrated
 - GitHub Releases currently lists only the `video-v1.5.1` prerelease. Older
   entries and ZIP receipts below do not imply that a matching GitHub Release
   was published. Recheck actual release assets when downloading.
-- `packages/video-v1.5.4/` and `packages/video-v1.5.5/` are separate indexed
-  pipeline experiments, not the maintained default or proof of deployment.
+- `packages/video-v1.5.4/` and `packages/video-v1.5.5/` were separate indexed
+  pipeline experiments; their source trees are now in Git history, not the
+  current worktree, and are not proof of deployment.
 - Production identity is read from the deployment host and installed hashes.
   Source commits, package receipts, published assets and production installs
   are distinct states.

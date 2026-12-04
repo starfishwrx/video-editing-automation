@@ -129,6 +129,15 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     from tools.first_pass import revision_work_root
     if revision_work_root(task, work) != work:
         return "build", "NEW_SCRIPT_REVISION"
+    if "catalog_draft" in task and (directory / "eval" / "active_contract.json").exists():
+        from tools.workflow import catalog_intake
+        task_path = directory / "task.json"
+        frozen_task = _read(task_path) if task_path.is_file() else {}
+        pending_path = directory / "catalog_revision_pending.json"
+        pending = _read(pending_path) if pending_path.is_file() else {}
+        differs = _input_key(frozen_task) != _input_key(task)
+        if (differs or pending.get("status") == "PENDING") and catalog_intake.revision_allowed(task, directory, done):
+            return "build", "CATALOG_NEW_DRAFT_REVISION"
     if prior and prior.get("input_key") != _input_key(task):
         # A scheduled tick is not permission to overwrite a frozen run. Queue
         # edits require a new record or explicit, targeted recovery/reset.
@@ -172,11 +181,15 @@ def _default_dispatcher(tasks: list[dict], **kwargs) -> list[dict]:
     return dispatch(tasks, **kwargs)
 
 
-def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id: str | None = None) -> None:
+def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id: str | None = None,
+             *, history_root: Path | None = None) -> None:
     raw = json.loads(queue_path.read_text(encoding="utf-8-sig"))
     tasks = raw.get("tasks") if isinstance(raw, dict) else raw
     if not isinstance(tasks, list):
         raise ValueError("QUEUE_TASK_LIST_REQUIRED")
+    from tools.first_pass import queue_identity
+    batch = queue_identity([task for task in tasks if isinstance(task, dict)])
+    history_root = history_root or work.resolve()
     if record_id is not None:
         if not _safe_name(record_id):
             raise ValueError("INVALID_RECORD_ID")
@@ -217,7 +230,7 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 from tools.first_pass import revision_work_root
                 revision_root = revision_work_root(task, work)
                 revised = {**summary, "tasks": [], "dispatch_results": []}
-                _execute(queue_path, revision_root, revised, dispatcher, record_id=rid)
+                _execute(queue_path, revision_root, revised, dispatcher, record_id=rid, history_root=history_root)
                 row.update(revised["tasks"][0], revision_work_root=str(revision_root))
                 summary["dispatch_results"].extend(revised["dispatch_results"])
                 continue
@@ -243,6 +256,8 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             if "attempt" in row:
                 return
             prior = records.setdefault(rid.casefold(), {"input_key": _input_key(tasks_by_id[rid])})
+            if actual_stage == "build" and row.get("reason") == "CATALOG_NEW_DRAFT_REVISION":
+                prior["input_key"] = _input_key(tasks_by_id[rid])
             key = actual_stage + "_attempts"
             prior[key] = int(prior.get(key, 0)) + 1
             prior.update(last_stage=actual_stage, last_attempt_at=_now(), retryable=False)
@@ -258,7 +273,9 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 # Injected offline dispatchers model immediate task admission.
                 for task, _ in selected:
                     record_start(task, stage)
-            result = dispatcher([task for task, _ in selected], **kwargs)
+            submitted = [dict(task, _dispatch_edit_batch=batch, _dispatch_history_root=str(history_root))
+                         for task, _ in selected] if dispatcher is _default_dispatcher else [task for task, _ in selected]
+            result = dispatcher(submitted, **kwargs)
             if not isinstance(result, list):
                 raise ValueError("DISPATCH_RESULT_LIST_REQUIRED")
             summary["dispatch_results"].extend(result)

@@ -309,7 +309,8 @@ class CliReuseTest(unittest.TestCase):
                                       return_value={"ok": False}) as enrich:
                 result = cli._run_shot_analysis(manifest, root / "manifest.json", root / "report")
             enrich.assert_called_once()
-            self.assertEqual(result, {"ok": False})
+            self.assertFalse(result["ok"])
+            self.assertFalse(result["shots"])
 
     @offline_host
     def test_vision_disabled_returns_file_as_is(self):

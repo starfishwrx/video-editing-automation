@@ -366,29 +366,20 @@ class MaterialCacheTests(unittest.TestCase):
         self.assertEqual([row["video"] for row in refreshed["shots"]], [str(path) for path in paths])
         self.assertEqual([row["material_duration_us"] for row in refreshed["shots"]], [4_000_000, 5_000_000, 4_000_000])
 
-    def test_match_shots_refreshes_external_analysis_and_blocks_low_before_model(self):
+    def test_match_shots_requests_ingest_for_old_geometry_without_accessing_media(self):
         source = self.root / "manifest.json"
         source.write_text(json.dumps({"selection_mode": "ai_editor"}), encoding="utf-8")
         analysis = self.root / "analysis.json"
         analysis.write_text(json.dumps({"shots": [{"shot_id": "s", "video": str(self.video),
-            "source_start": 0, "source_end": 4.167, "material_duration_us": 4_167_000}]}), encoding="utf-8")
+            "source_start": 0, "source_end": 4.167}]}), encoding="utf-8")
         args = SimpleNamespace(input=str(source), report_dir=str(self.root / "report"),
                                analysis=str(analysis), topk=3, require_selection=False)
-        for confidence in ("HIGH", "LOW"):
-            with self.subTest(confidence=confidence), \
-                    mock.patch.object(cli, "environment_report", return_value={"ffprobe": "ffprobe"}), \
-                    mock.patch.object(timing_contract, "probe_material_duration_us", return_value={
-                        "duration_us": 4_166_667, "source": "ffprobe_video_stream", "confidence": confidence}), \
-                    mock.patch.object(ai_editor, "prepare", side_effect=lambda m, a, r: a) as prepare, \
-                    mock.patch.object(shot_analyzer, "match_manifest", return_value={"ok": True, "manifest": {}}), \
-                    mock.patch.object(cli, "_emit", side_effect=lambda value, code=0: code):
-                code = cli.cmd_match_shots(args)
-            if confidence == "HIGH":
-                self.assertEqual(code, 0)
-                self.assertEqual(prepare.call_args.args[1]["shots"][0]["material_duration_us"], 4_166_667)
-            else:
-                self.assertEqual(code, 1)
-                prepare.assert_not_called()
+        with mock.patch.object(cli, "environment_report", side_effect=AssertionError), \
+                mock.patch.object(ai_editor, "prepare", side_effect=AssertionError), \
+                mock.patch.object(cli, "_emit", side_effect=lambda value, code=0: code):
+            self.assertEqual(cli.cmd_match_shots(args), 1)
+        result = json.loads((self.root / "report" / "shot_match_report.json").read_text(encoding="utf8"))
+        self.assertEqual(result["reason"], "CATALOG_INGEST_REQUIRED")
 
     def test_explicit_empty_evidence_rejection_is_cached_but_not_matchable(self):
         response = json.loads(_first_pass())

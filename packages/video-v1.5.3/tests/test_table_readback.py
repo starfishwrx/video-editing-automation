@@ -68,6 +68,53 @@ class TableReadbackTests(unittest.TestCase):
         self.assertEqual(result['mismatched_fields'], ['BGM名称'])
         self.assertTrue(result['write_acknowledged'])
 
+    def test_catalog_only_writes_an_unchanged_order_with_no_competing_link(self):
+        task = {"record_id": "rec-test", "delivery_mode": "formal", "script": "原文",
+                "voice": "女声", "bgm": "", "title": "订单", "material_dir": r"\\server\share\source",
+                "catalog_draft": {"draft": "candidate", "edl": "cut.json"}}
+        self.write(self.task, task)
+        before = {"脚本文案": "原文", "视频标题": "订单", "配音名称": "女声", "BGM名称": None,
+                  "分镜素材": task["material_dir"], "草稿文件": None, "任务状态": ["待完成"]}
+        for field, replacement in (("脚本文案", "已更换"), ("草稿文件", "other-draft"), ("BGM名称", "新曲")):
+            with self.subTest(field=field):
+                value = self.cells(**{**before, field: replacement})
+                result, run = self.run_update([self.response(value)])
+                self.assertEqual(result["status"], "TABLE_ORDER_CHANGED")
+                self.assertIn(field, result["mismatched_fields"])
+                self.assertEqual(run.call_count, 1)
+                self.assertIn("+record-get", run.call_args.args[0])
+        result, run = self.run_update([self.response(self.cells(**before)),
+                                       self.response({"ok": True}), self.response(self.cells())])
+        self.assertTrue(result["readback_verified"])
+        self.assertIn("+record-batch-update", run.call_args_list[1].args[0])
+
+    def test_catalog_live_order_read_failure_does_not_write(self):
+        self.write(self.task, {"record_id": "rec-test", "delivery_mode": "formal",
+                               "catalog_draft": {"draft": "candidate", "edl": "cut.json"}})
+        result, run = self.run_update([self.response({}, rc=1)])
+        self.assertEqual(result["status"], "TABLE_ORDER_READ_FAILED")
+        self.assertTrue(result["retryable"])
+        self.assertEqual(run.call_count, 1)
+
+    def test_plain_catalog_draft_writes_and_verifies_prepared_music(self):
+        edl, bgm = self.root / "cut.json", self.root / "music.json"
+        self.write(edl, {"provenance": {"bgm_receipt": str(bgm)}})
+        self.write(bgm, {"selected": {"title": "已选配乐"}})
+        self.write(self.task, {"record_id": "rec-test", "delivery_mode": "formal",
+                               "catalog_draft": {"draft": "candidate", "edl": str(edl)}})
+        before = self.cells(**{"草稿文件": None, "任务状态": ["待完成"], "BGM名称": None})
+        with patch("tools.native_drafts.bgm_title", return_value=None):
+            result, _ = self.run_update([self.response(before), self.response({"ok": True}),
+                                         self.response(self.cells(**{"BGM名称": "已选配乐"}))])
+        self.assertTrue(result["readback_verified"])
+        self.assertEqual(result["patch"]["BGM名称"], "已选配乐")
+
+    def test_unc_link_must_match_both_label_and_encoded_target(self):
+        expected = r"\\nas\样品\a b"
+        for host, matches in (("nas", True), ("wrong", False)):
+            cell = f"[{expected}](http://{host}/%E6%A0%B7%E5%93%81/a%20b)"
+            self.assertEqual(m._table_cell_matches("草稿文件", cell, expected), matches)
+
     def test_wrong_status_is_not_success(self):
         result, _ = self.run_update([self.response({'ok': True})] +
                                    [self.response(self.cells(**{'成片状态': ['wrong']}))] * 3)

@@ -217,7 +217,7 @@ def evaluate_segments(segments: list[dict[str, Any]], *, require_explicit: bool 
             coverage.append({"index": index, "video": str(item.get("video") or ""),
                 "text": text, "claim_text": claim_text, "required": receipt.get("selling_points", []),
                 "matched": receipt.get("supported_point_ids", []), "missing": check["reasons"],
-                "negated": [], "evidence_basis": {"via": "ai_editor_pixel_review"},
+                "negated": [], "evidence_basis": {"via": ("catalog_window" if receipt.get("basis") == "catalog_window" else "ai_editor_pixel_review")},
                 "match_tier": "exact" if check["ok"] else "none", "degraded_claims": [],
                 "status": "matched" if check["ok"] else "blocked", "action_complete": check["ok"]})
             continue

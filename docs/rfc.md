@@ -6,7 +6,7 @@
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
-| 包布局 | `packages/video-v1.x.y/` 多版本并存 | 历史包与校验清单绑定；禁止改归档 |
+| 包布局 | 工作树只保留当前维护包；旧包和索引实验留在 Git 历史 | 减少重复源码，历史内容可按固定提交恢复到独立目录，见 [ADR 0018](adr/0018-historical-package-archive.md) |
 | 活代码目录名 | 固定 `packages/video-v1.5.3/` | 小版本升级只改 `VERSION`，避免整树改名与路径断裂 |
 | 真实版本 | 只读 `VERSION` / `release-manifest.json` | 禁止在提示词或代码里手写版本号做等值闸门 |
 | 生产真相 | 部署机器的 `ACTIVE_VIDEO_RUNTIME.json` + 实际安装文件 | 候选 worktree ≠ 已部署 |
@@ -84,7 +84,7 @@
 - 依赖合同：`pyproject.toml` + `uv.lock`；宿主与包统一 uv。
 - 发版入口：`python -m tools.release_package build|verify`（见 `references/validated_fix_to_release.md`）。
 - 历史手工 `PACKAGE_CONTENTS.sha256` PowerShell 流程仅适用于旧包说明；当前包走合包命令。
-- 冻结：`video-v1.5.2/` 及更早只读。
+- 旧版本冻结在 Git 历史，需要时[恢复到独立目录](release-process.md#恢复历史源码到独立目录)，不覆盖维护包。
 
 ## 7. 文档分层（对齐鸭哥脚手架）
 
@@ -118,6 +118,10 @@
 
 ## 10. 离线验证的执行层次
 
+查表初稿可由 Windows 正式队列直接接入。调度器冻结该单的原文、已剪源窗及音轨，逐句审当前时间线；失败句换镜后复核受影响的句子和实验组。通过的稿沿用现行分发、归档及飞书回读。见 [ADR 0005](adr/0005-writing-qc.md)。
+
+千问决策模型在显式复检时读取 Flash 已核验的实际剪辑片段，按句和实验阶段返回独立判断，作为本地对照记录。正式验收使用 Flash 的成稿证据。[复检入口](windows-pipeline.md#千问决策模型复检)
+
 开发按模块定向检查，独立审阅收敛后对最终代码全量一次；发版在干净解压候选完成该轮，安装仅验证必要执行面。CI 两套完整 discover 并行并以稳定检查名失败关闭聚合，PR/main/手动均保留全量。详见 [ADR 0011](adr/0011-layered-offline-validation.md)。
 
 ## 有界素材恢复补充（2026-11-10）
@@ -129,3 +133,7 @@
 共享台账记录同一素材池的用镜情况，并提供同品类近期动作描述。规则和作用范围见 [ADR 0002](adr/0002-ai-selection.md)。旧任务按已完成阶段恢复，草稿写后核对配音素材与时间窗。规则升级及原音频气口超限的有界处理见 [ADR 0009](adr/0009-frozen-input-recovery.md)。
 
 初选及补选的首看定位、动作结果复核和按失败切片恢复见 [ADR 0002](adr/0002-ai-selection.md)。
+
+默认 AI 剪辑使用按原片时间建立的素材表，并参考同产品已经使用的实际片段。剪辑只读文字，图像核对在入库和独立成稿质检时进行。[ADR 0016](adr/0016-window-catalog.md)
+
+口播时长约束可选窗口。模型可以联合编排相邻句，引用邻镜实际放入成片的事实。具体卖点缺口保留在试剪报告里。[查表选镜](subsystems/visual-matching.md)

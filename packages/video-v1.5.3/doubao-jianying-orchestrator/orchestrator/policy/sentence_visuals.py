@@ -32,8 +32,16 @@ def approved(manifest, index, spoken):
         if (entry.get("mode") not in {"display", "absorption"}
                 or not all(isinstance(entry.get(k), str) and entry[k].strip() for k in ("show", "source"))):
             raise ValueError("SENTENCE_VISUAL_APPROVAL_INVALID")
-        matches.append({key: entry[key] for key in ("task_id", "product", "script_sha256", "index",
-                                                     "text", "mode", "show", "source")})
+        # The optional explicit role is an operator decision, never an inference
+        # from the spoken words. Reject unsupported combinations rather than
+        # silently treating them as a direction for another kind of sentence.
+        if "sentence_kind" in entry and (entry["sentence_kind"] != "hook" or entry["mode"] != "display"):
+            raise ValueError("SENTENCE_VISUAL_APPROVAL_INVALID")
+        keys = ("task_id", "product", "script_sha256", "index", "text", "mode", "show", "source")
+        match = {key: entry[key] for key in keys}
+        if "sentence_kind" in entry:
+            match["sentence_kind"] = entry["sentence_kind"]
+        matches.append(match)
     if len(matches) > 1:
         raise ValueError("SENTENCE_VISUAL_APPROVAL_AMBIGUOUS")
     return matches[0] if matches else None
@@ -72,7 +80,8 @@ def apply_to_sentence(row, approval):
     # The language model may suggest shots but cannot create an operator approval.
     row.pop("approved_visual", None)
     if approval:
-        row.update(approved_visual=approval, kind="selling_point", scene_ids=[],
-                   selling_points=[{"id": "approved_visual", "text": approval["show"]}],
+        is_hook = approval.get("sentence_kind") == "hook"
+        row.update(approved_visual=approval, kind="hook" if is_hook else "selling_point", scene_ids=[],
+                   selling_points=[] if is_hook else [{"id": "approved_visual", "text": approval["show"]}],
                    experiment_role="absorption" if approval["mode"] == "absorption" else "other")
         row.pop("hook_neighbor", None)

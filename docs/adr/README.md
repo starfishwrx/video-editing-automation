@@ -10,7 +10,7 @@
 - [0002 AI 选镜与直连视觉](0002-ai-selection.md)（含逐单批复、可数商品组、成稿原图抄字、动作结果、固定配音短窗补选、整稿动作去重、普通复看和穷举复看）
 - [0003 Windows 统一入口和功能包](0003-windows-modules.md)
 - [0004 逐句 TTS 字幕与必要校验](0004-subtitles-and-hashes.md)
-- [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)
+- [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)，含查表初稿的正式接入和逐句复核。
 - [0006 短窗证据继承与放置](0006-short-window.md)
 - [0007 实验组与默认接入意图](0007-experiment-groups.md)涵盖吸收速度措辞、实验组分窗、纸巾核验、配对预算和旧请求恢复及本轮选镜的整组校验复用。
 - [0008 独立时间线与预览边界](0008-timeline-preview.md)
@@ -30,3 +30,10 @@
 首看定位、按口播核对动作结果及同源重切见 [ADR 0002](0002-ai-selection.md)。
 
 - [0014 跨批次保存素材观察](0014-material-evidence.md)记录 SQLite 结构版本和 HTTP 槽位归还后的证据登记。
+
+
+- [0015 素材观察与任务选镜分开](0015-material-catalog-editing.md)
+
+- [0016 入库时核对动作时间，按口播时长查表选镜并核对邻镜证据](0016-window-catalog.md)
+
+- [0018 历史源码包保留在 Git 历史](0018-historical-package-archive.md)

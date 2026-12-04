@@ -427,13 +427,22 @@ def validate_visual_match(report_dir: pathlib.Path) -> tuple[bool, str]:
     """Fail closed unless every selected script claim has real visual evidence."""
     analysis_path = report_dir / "shot_candidates.json"
     match_path = report_dir / "shot_match_report.json"
-    if not analysis_path.is_file():
-        return False, "VISUAL_MATCH_BLOCKED: shot_candidates.json missing"
+
     if not match_path.is_file():
         return False, "VISUAL_MATCH_BLOCKED: shot_match_report.json missing"
     try:
-        analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
         match = json.loads(match_path.read_text(encoding="utf-8"))
+        catalog = (match.get("manifest") or {}).get("catalog_id")
+        if match.get("selection_policy") == "catalog_text_only" or catalog:
+            analysis_path = report_dir / "material_catalog.json"
+        if not analysis_path.is_file():
+            return False, "VISUAL_MATCH_BLOCKED: " + analysis_path.name + " missing"
+        analysis = json.loads(analysis_path.read_text(encoding="utf-8"))
+        if analysis_path.name == "material_catalog.json":
+            if (not catalog or analysis.get("ok") is not True or analysis.get("schema") != "source-window-catalog-v1"
+                    or analysis.get("catalog_id") != catalog or production_eval.ai_editor_contract.digest(
+                        {k: v for k, v in analysis.items() if k != "catalog_id"}) != catalog):
+                return False, "VISUAL_MATCH_BLOCKED: catalog identity invalid"
     except (OSError, ValueError) as exc:
         return False, "VISUAL_MATCH_BLOCKED: report unreadable: %s" % exc
 
@@ -462,6 +471,13 @@ def validate_visual_match(report_dir: pathlib.Path) -> tuple[bool, str]:
                 sid = part.get("shot_id") or part.get("temporary_shot_id")
                 if sid not in candidates or str(part.get("video")) != str(candidates[sid].get("video")):
                     return False, "VISUAL_MATCH_BLOCKED: AI selection outside task source catalog"
+                if catalog or (part.get("ai_selection") or {}).get("basis") == "catalog_window":
+                    try:
+                        if catalog and contract.catalog_cut_matches(part, candidates[sid], catalog):
+                            continue
+                    except (KeyError, TypeError, AttributeError):
+                        pass
+                    return False, "VISUAL_MATCH_BLOCKED: catalog observation changed"
         sequence = contract.sequence_errors([s for s in segments if isinstance(s, dict) and s.get("selection_mode") == "ai_editor"])
         if sequence:
             return False, "VISUAL_MATCH_BLOCKED: " + ";".join(sequence)
@@ -648,10 +664,13 @@ def run_build(manifest: dict, report_dir: pathlib.Path, draft_name: str, *,
             error = "REFILL_FROZEN_INPUT_BLOCKED:" + str(exc)
             return {"rc": 1, "stdout": error, "stderr": "", "combined": error,
                     "stage_retry_exhausted": True}
-    if reuse_analysis:
+    if reuse_analysis and not manifest.get("material_catalog_file"):
         try:
             cached_payload = json.loads(pathlib.Path(reuse_analysis).read_text(
                 encoding="utf-8"))
+            if cached_payload.get("schema") == "source-window-catalog-v1":
+                manifest["material_catalog_file"] = str(pathlib.Path(reuse_analysis).resolve())
+                cached_payload = {}
             cached_shots = (cached_payload.get("shots") or []
                             if isinstance(cached_payload, dict) else [])
             reusable = [row for row in cached_shots
@@ -1105,6 +1124,11 @@ def validate_draft_package(draft_dir: pathlib.Path) -> dict:
     return task_review.validate_draft_package(draft_dir, video_extensions=VIDEO_EXTS)
 
 
+def _analysis_report(directory):
+    catalog = directory / "material_catalog.json"
+    return catalog if catalog.is_file() else directory / "shot_candidates.json"
+
+
 def reusable_analysis_rows(candidate_report: pathlib.Path) -> tuple[int, int]:
     """Count auditable rows in an incremental shot report for retry reuse."""
     try:
@@ -1112,6 +1136,8 @@ def reusable_analysis_rows(candidate_report: pathlib.Path) -> tuple[int, int]:
         shots = payload.get("shots") or [] if isinstance(payload, dict) else []
     except (OSError, ValueError, TypeError, AttributeError):
         return 0, 0
+    if payload.get("schema") == "source-window-catalog-v1":
+        return (len(shots) if payload.get("ok") is True else 0), len(shots)
     ready = sum(1 for row in shots if _is_reusable_analysis_row(row))
     return ready, len(shots)
 
@@ -1302,7 +1328,7 @@ def same_shot_recut_windows(rd: pathlib.Path, report: dict | None, *, expected_s
     if not _qc_selection_matches(report, segments):
         return {}
     shots = {str(row.get("shot_id")): row
-             for row in (_read_json(rd / "shot_candidates.json").get("shots") or [])
+             for row in (_read_json(_analysis_report(rd)).get("shots") or [])
              if isinstance(row, dict) and row.get("shot_id")}
     out = {}
     for row in (report or {}).get("model_review") or []:
@@ -1756,7 +1782,8 @@ def process_task(task: dict, *, retry_partial: bool = False,
             "bgm": _meeting_bgm_spec(task.get("bgm"), base_dir=PIPE_ROOT),
             "bgm_state_dir": str(WORK / "bgm-selection"),
             "batch_id": str(task.get("batch_id") or task.get("batch_identity")
-                             or task.get("worker_batch_identity") or task.get("task_id") or rid),
+                             or task.get("worker_batch_identity") or os.environ.get("JY_EDIT_BATCH_ID")
+                             or task.get("task_id") or rid),
             # 音色/BGM 已由飞书表格给定（运营已选定），等于运营侧确认，必须显式
             # 声明 —— 否则引擎会进 audio_selection_gate，要求可播放的试听候选，
             # 批量环境下会直接 BGM_PREVIEW_UNAVAILABLE。与 R3 可跑通稿口径一致。
@@ -1835,7 +1862,7 @@ def process_task(task: dict, *, retry_partial: bool = False,
         # A partial task may already have shipped draft 1 before the queue
         # moved on.  Recover its validated candidate report so draft 2/3 do
         # not re-run the entire visual scan from scratch.
-        existing_report = tdir / "report" / base_draft / "shot_candidates.json"
+        existing_report = _analysis_report(tdir / "report" / base_draft)
         if existing_report.exists():
             reusable_count, shot_count = reusable_analysis_rows(existing_report)
             if reusable_count:
@@ -1847,7 +1874,8 @@ def process_task(task: dict, *, retry_partial: bool = False,
             shared_path = pathlib.Path(shared_analysis)
             if shared_path.is_file():
                 reusable_count, shot_count = reusable_analysis_rows(shared_path)
-                if reusable_count and reusable_count > (reusable_analysis_rows(pathlib.Path(analysis_cache))[0] if analysis_cache else 0):
+                if reusable_count and (shared_path.name == "material_catalog.json" or
+                        reusable_count > (reusable_analysis_rows(pathlib.Path(analysis_cache))[0] if analysis_cache else 0)):
                     analysis_cache = str(shared_path)
                     log("reuse shared shot analysis rows=%d/%d: %s" % (
                         reusable_count, shot_count, analysis_cache))
@@ -2016,7 +2044,7 @@ def process_task(task: dict, *, retry_partial: bool = False,
                         build_options["force_rebuild"] = True
                     res = run_build(build_manifest, rd, a_name, **build_options)
                     a_name = res.get("draft_name") or a_name
-                    candidate_report = rd / "shot_candidates.json"
+                    candidate_report = _analysis_report(rd)
                     if analysis_cache is None and candidate_report.exists():
                         reusable_count, shot_count = reusable_analysis_rows(candidate_report)
                         if reusable_count:
@@ -2264,7 +2292,7 @@ def process_task(task: dict, *, retry_partial: bool = False,
                     break
                 except subprocess.TimeoutExpired as exc:
                     if analysis_cache is None:
-                        candidate_report = rd / "shot_candidates.json"
+                        candidate_report = _analysis_report(rd)
                         reusable_count, shot_count = reusable_analysis_rows(candidate_report)
                         if reusable_count:
                             analysis_cache = str(candidate_report)
@@ -2286,7 +2314,7 @@ def process_task(task: dict, *, retry_partial: bool = False,
                     continue
                 except Exception as exc:  # noqa: BLE001
                     if analysis_cache is None:
-                        candidate_report = rd / "shot_candidates.json"
+                        candidate_report = _analysis_report(rd)
                         reusable_count, shot_count = reusable_analysis_rows(candidate_report)
                         if reusable_count:
                             analysis_cache = str(candidate_report)

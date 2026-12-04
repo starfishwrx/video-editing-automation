@@ -18,7 +18,8 @@ import shutil
 import subprocess
 import time
 from typing import Any
-from tools.draft_delivery import archive_shared_copy, verify_existing_shared_tree, verify_shared_tree
+from urllib.parse import unquote, urlsplit
+from tools.draft_delivery import archive_shared_copy, same_path, verify_existing_shared_tree, verify_shared_tree
 from tools.acceptance import delivery_gate
 from tools.acceptance.task_review import validate_draft_package
 from tools.lark_command import actor as lark_actor
@@ -105,6 +106,50 @@ def package_check(draft: pathlib.Path) -> dict[str, Any]:
     return {"ok": not issues, "issues": issues, "media_count": len(media)}
 
 
+def _catalog_source_check(draft: pathlib.Path) -> dict[str, Any]:
+    """Check literal timeline references; collected media is checked on NAS.
+
+    A catalog source can legitimately reference selected files outside the
+    draft. Never substitute a same-named local file for a missing reference.
+    """
+    from tools.native_drafts import timeline
+    graph = validate_draft_package(draft, video_extensions=VIDEO_EXTS)
+    issues = list(graph.get("issues") or [])
+    checked = 0
+    try:
+        info = timeline(draft)
+        materials = info.get("materials") or {}
+        for track in info.get("tracks") or []:
+            kind = track.get("type") if isinstance(track, dict) else None
+            if kind not in {"video", "audio"}:
+                continue
+            rows = materials.get("videos" if kind == "video" else "audios") or []
+            by_id = {}
+            for material in rows:
+                if not isinstance(material, dict):
+                    continue
+                key = str(material.get("id") or material.get("material_id") or "")
+                if key in by_id:
+                    issues.append("CATALOG_MATERIAL_ID_DUPLICATED:" + key)
+                by_id[key] = material
+            for segment in track.get("segments") or []:
+                if not isinstance(segment, dict):
+                    issues.append("CATALOG_SEGMENT_INVALID")
+                    continue
+                key = str(segment.get("material_id") or "")
+                item = by_id.get(key) or {}
+                raw = str(item.get("path") or item.get("media_path") or "").strip()
+                path = pathlib.Path(raw) if raw else pathlib.Path()
+                if not raw or not path.is_absolute() or not path.is_file():
+                    issues.append("CATALOG_LITERAL_MEDIA_MISSING:" + (raw or key))
+                else:
+                    checked += 1
+    except (OSError, ValueError, TypeError, RuntimeError, AttributeError) as exc:
+        issues.append("CATALOG_TIMELINE_INVALID:" + str(exc))
+    return {"ok": bool(graph.get("ok")) and not issues, "issues": issues,
+            "literal_media_references": checked}
+
+
 def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib.Path) -> dict[str, Any]:
     rules = policy(policy_path)
     task = read_json(task_path)
@@ -127,7 +172,8 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
         draft_path = pathlib.Path(str(draft))
         if not draft_path.is_absolute():
             draft_path = DRAFTS / draft_path
-        package_rows.append(package_check(draft_path))
+        package_rows.append(_catalog_source_check(draft_path) if isinstance(task.get("catalog_draft"), dict)
+                            else package_check(draft_path))
     if any(not row.get("ok") for row in package_rows):
         reasons.append("PACKAGE_INCOMPLETE")
     frozen_path = task_dir / 'eval' / 'active_contract.json'
@@ -149,14 +195,22 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
             distribution = done.get('distribution_receipts') or []
             by_name = {str(row.get('draft_name') or ''): row
                        for row in distribution if isinstance(row, dict)}
-            if set(by_name) != set(str(name) for name in done.get('drafts', [])):
+            if (set(by_name) != set(str(name) for name in done.get('drafts', []))
+                    or (isinstance(task.get('catalog_draft'), dict) and len(distribution) != len(by_name))):
                 reasons.append('DISTRIBUTION_RECEIPTS_MISSING')
             else:
+                if isinstance(task.get('catalog_draft'), dict):
+                    links = done.get('nas_links')
+                    if (not isinstance(links, list) or len(links) != len(by_name)
+                            or any(sum(same_path(row['nas_target'], link) for link in links) != 1
+                                   for row in by_name.values())):
+                        reasons.append('DISTRIBUTION_LINKS_MISMATCH')
                 for name, row in by_name.items():
                     try:
                         output_hash = production_eval.output_identity([DRAFTS / name])['sha256']
                         target = pathlib.Path(row['nas_target'])
-                        target_identity, _ = verify_shared_tree(target, target.parent.parent / name)
+                        reference_root = target.parent.parent / name
+                        target_identity, _ = verify_shared_tree(target, reference_root)
                         receipt_body = dict(row)
                         receipt_body.pop('receipt_sha256', None)
                         receipt_body.pop('receipt_path', None)
@@ -169,6 +223,9 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
                                 or row.get('eval_receipt_sha256') != receipt.get('receipt_sha256')
                                 or row.get('eval_status') != 'PASS'
                                 or row.get('shared_media_references_verified') is not True
+                                or (isinstance(task.get('catalog_draft'), dict)
+                                    and (not row.get('shared_reference_root')
+                                         or not same_path(row['shared_reference_root'], reference_root)))
                                 or row.get('receipt_sha256') != production_eval.digest(receipt_body)):
                             reasons.append('DISTRIBUTION_RECEIPT_INVALID:' + name)
                     except (RuntimeError, OSError, ValueError, KeyError, TypeError):
@@ -297,8 +354,36 @@ def _table_cell_matches(field: str, actual: Any, expected: Any) -> bool:
             target = match[2]
             if target.startswith('http://\\\\'):
                 target = target[7:]
+            elif isinstance(expected, str) and expected.startswith('\\\\'):
+                # Base renders some UNC links as a percent-encoded HTTP URL.
+                try:
+                    url = urlsplit(target)
+                except ValueError:
+                    return False
+                if url.scheme in {'http', 'https'} and url.netloc and not (url.query or url.fragment):
+                    target = '\\\\' + url.netloc + unquote(url.path).replace('/', '\\')
             return match[1] == expected and target == expected
     return actual == expected
+
+
+def _catalog_order_conflict(cells: dict, task: dict, parent: str) -> list[str]:
+    """A completed cut belongs to one order and may have outlived that order's inputs."""
+    changed = []
+    expected = {"脚本文案": "script", "视频标题": "title", "配音名称": "voice"}
+    for field, key in expected.items():
+        if key in task and cells.get(field) != task[key]:
+            changed.append(field)
+    if task.get("material_dir"):
+        value = cells.get("分镜素材")
+        if not _table_cell_matches("草稿文件", value, task["material_dir"]):
+            changed.append("分镜素材")
+    destination = cells.get("草稿文件")
+    same_destination = bool(destination) and _table_cell_matches("草稿文件", destination, parent)
+    if (destination or "已完成" in (cells.get("任务状态") or [])) and not same_destination:
+        changed.append("草稿文件")
+    if not same_destination and "bgm" in task and (cells.get("BGM名称") or "") != (task["bgm"] or ""):
+        changed.append("BGM名称")
+    return changed
 
 
 def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib.Path) -> dict[str, Any]:
@@ -324,6 +409,15 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
         title = bgm_title(source)
         if title and title not in titles:
             titles.append(title)
+    if not titles and task.get("catalog_draft"):
+        # Plain catalog drafts store the editor's music choice in the same
+        # prepared BGM receipt that passed the frozen-audio audit above.
+        edl = read_json(pathlib.Path(task["catalog_draft"]["edl"]))
+        receipt_path = (edl.get("provenance") or {}).get("bgm_receipt")
+        if receipt_path:
+            selected = read_json(pathlib.Path(receipt_path)).get("selected") or {}
+            if selected.get("title"):
+                titles.append(selected["title"])
     if titles:
         patch['BGM名称'] = '\n'.join(titles)
     payload = {"update_records": {record_id: patch}}
@@ -352,6 +446,25 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
                'target_identity': target_identity, 'task_identity': task_identity, 'write_acknowledged': ack,
                'readback_verified': False, 'retryable': True, 'resume_stage': 'qc', 'phase': 'delivery',
                'next_action': 'retry_table_readback', 'created_at': time.strftime('%Y-%m-%d %H:%M:%S')}
+    read_args = ['base', '+record-get', '--base-token', base_token, '--table-id', table_id,
+                 '--as', lark_actor(), '--format', 'json', '--record-id', record_id]
+    if task.get("catalog_draft") and not ack:
+        look = lark_command(read_args, executable=lark_cli_executable(), profile=profile)
+        try:
+            response = subprocess.run(look, capture_output=True, text=True, encoding='utf-8',
+                                      errors='replace', timeout=30)
+            content = json.loads(response.stdout or '{}')
+            cells = _table_readback_cells(content, record_id) if (
+                response.returncode == 0 and isinstance(content, dict) and content.get('ok') is True) else {}
+        except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
+            cells = {}
+        conflicts = _catalog_order_conflict(cells, task, parent) if cells else []
+        if not cells or conflicts:
+            receipt.update(status='TABLE_ORDER_CHANGED' if cells else 'TABLE_ORDER_READ_FAILED',
+                           mismatched_fields=conflicts, retryable=not cells,
+                           next_action='refresh_order' if cells else 'retry_table_update')
+            write_json(receipt_path, receipt)
+            return receipt
     if not ack:
         try:
             result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -367,8 +480,6 @@ def table_update(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: 
             return receipt
         # Persist ACK before any read so an interrupted recovery need not write twice.
         write_json(receipt_path, receipt)
-    read_args = ['base', '+record-get', '--base-token', base_token, '--table-id', table_id,
-                 '--as', lark_actor(), '--format', 'json', '--record-id', record_id]
     for field in patch:
         read_args.extend(['--field-id', field])
     read_command = lark_command(read_args, executable=lark_cli_executable(), profile=profile)

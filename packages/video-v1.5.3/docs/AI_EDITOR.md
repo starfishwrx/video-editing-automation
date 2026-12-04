@@ -134,3 +134,6 @@ strict-v1生效后，MUST按冻结的有效上限检查实际使用；局部补�
 
 
 宽召回模型若将 `source_###_shot_###` 缩写为 `source_###`，只有恰好对应一个真实镜头时才恢复完整编号；未知或歧义编号被记录并丢弃。召回排序不构成像素证据，仍需逐镜复核。
+
+
+默认 AI 选镜消费入库产物 `material_catalog.json`。用 `material_catalog_file` 传给 build；match-shots 的 `--analysis` 接受同一张表。缺证据会在原句上报告缺口。

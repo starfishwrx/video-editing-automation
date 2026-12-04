@@ -120,17 +120,25 @@ def _invalidate_match_report(report_dir: Path, matching_input: dict, failure: di
     atomic_write_text(path, json.dumps(current, ensure_ascii=False, indent=2))
 
 
+def _selection_files(directory):
+    state = directory / "catalog_editor" / "state.json"
+    if state.is_file():
+        return state, directory / "material_catalog.json"
+    return directory / "ai_editor" / "plan.json", directory / "shot_candidates.json"
+
+
 def selection_timeout(report_dir: Path, *, previous_run_id: str | None = None) -> dict | None:
     """A killed CLI cannot finalize its own log; retain only a failed stage marker."""
     report_dir = Path(report_dir)
     try:
         frozen = _read(report_dir / "selection_resume.json")
-        plan = _read(report_dir / "ai_editor" / "plan.json")
+        state, analysis_path = _selection_files(report_dir)
+        plan = _read(state)
         if (not frozen.get("run_id") or frozen["run_id"] == previous_run_id
                 or plan.get("attempt_run_id") != frozen["run_id"]
                 or plan.get("ok") is True
                 or plan.get("phase") not in {"selection_inventory", "selection_candidate_review", "selection_edit"}
-                or not (report_dir / "shot_candidates.json").is_file()):
+                or not analysis_path.is_file()):
             return None
     except (OSError, ValueError):
         return None
@@ -149,7 +157,7 @@ def selection_timeout(report_dir: Path, *, previous_run_id: str | None = None) -
 def completed(report_dir: Path, *, previous_run_id: str | None = None) -> bool:
     try:
         frozen = _read(Path(report_dir) / "selection_resume.json")
-        plan = _read(Path(report_dir) / "ai_editor" / "plan.json")
+        plan = _read(_selection_files(Path(report_dir))[0])
         matched = _read(Path(report_dir) / "shot_match_report.json")
         return (bool(frozen.get("run_id")) and frozen["run_id"] != previous_run_id
                 and plan.get("attempt_run_id") == frozen["run_id"]
@@ -289,9 +297,11 @@ def recover(manifest: dict, report_dir: Path, *, prefix: list[str], run, env: di
                 if not same_bgm:
                     raise ValueError("SELECTION_RECOVERY_BGM_CHANGED")
         check_audio()
-        if not (report_dir / "shot_candidates.json").is_file():
+        if not _selection_files(report_dir)[1].is_file():
             return result(1, "SELECTION_RECOVERY_ANALYSIS_REQUIRED")
         recovery_input = dict(frozen["manifest"])
+        if (report_dir / "material_catalog.json").is_file():
+            recovery_input["material_catalog_file"] = str((report_dir / "material_catalog.json").resolve())
         if not frozen["input_manifest"].get("usage_ledger_path"):
             recovery_input.pop("usage_ledger_path", None)
         recovery_input["parent_run_id"] = frozen["run_id"]
