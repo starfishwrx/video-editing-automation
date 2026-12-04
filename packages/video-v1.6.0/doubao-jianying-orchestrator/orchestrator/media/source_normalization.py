@@ -21,6 +21,12 @@ MIN_SOURCE_BITRATE = 2_000_000
 RECEIPT_FILE = "prepared_sources.json"
 
 
+def legacy_rotation_supported(reason: str) -> bool:
+    return reason.partition(":")[0] in {"SOURCE_ROTATION_HDR_METADATA_UNSUPPORTED",
+                                        "SOURCE_ROTATION_PIXEL_FORMAT_UNSUPPORTED",
+                                        "SOURCE_ROTATION_FULL_RANGE_UNCERTAIN", "SOURCE_ROTATION_UNSUPPORTED"}
+
+
 def identity(path) -> dict:
     path = Path(path).resolve(strict=True)
     stat = path.stat()

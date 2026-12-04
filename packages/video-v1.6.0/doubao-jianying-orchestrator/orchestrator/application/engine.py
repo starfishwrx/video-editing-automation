@@ -1977,14 +1977,10 @@ class OrchestrationEngine:
         backend = str(self.m.get("draft_backend") or os.environ.get("JY_DRAFT_BACKEND") or "headless")
         if backend == "headless":
             from .headless_production import write_draft
+            from ..media.source_normalization import legacy_rotation_supported
             result = write_draft(self, clips, bgm_path)
             reason = str(result.get("reason") or "")
-            compatibility_errors = ("SOURCE_ROTATION_HDR_METADATA_UNSUPPORTED",
-                                    "SOURCE_ROTATION_PIXEL_FORMAT_UNSUPPORTED",
-                                    "SOURCE_ROTATION_FULL_RANGE_UNCERTAIN",
-                                    "SOURCE_ROTATION_UNSUPPORTED")
-            if (result.get("status") == "HEADLESS_BUILD_BLOCKED"
-                    and any(reason == code or reason.startswith(code + ":") for code in compatibility_errors)):
+            if result.get("status") == "HEADLESS_BUILD_BLOCKED" and legacy_rotation_supported(reason):
                 import uuid
                 original = self.m.get("draft_name")
                 self.m["draft_name"] = f"{original or '豆包剪映编排草稿'}-legacy-{uuid.uuid4().hex[:10]}"

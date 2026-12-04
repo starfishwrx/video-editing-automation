@@ -109,6 +109,74 @@ class CatalogIntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ACTUAL_SUBTITLE_TEXT_MISMATCH"):
             catalog_intake.windows_check(self.task, self.draft)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_build_from_source_edl_keeps_full_media_across_delivery(self):
+        self.video = self.root / "original.avi"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x96:r=30:d=5",
+                        "-an", "-c:v", "mpeg4", "-y", str(self.video)], check=True)
+        self.task["catalog_draft"] = {"edl": str(self.edl)}
+        self.timeline["shots"] = [
+            {"source": str(self.video), "source_start_us": 1100000, "source_end_us": 1900000,
+             "start_us": 0, "duration_us": 400000},
+            {"source": str(self.video), "source_start_us": 3000000, "source_end_us": 3300000,
+             "start_us": 400000, "duration_us": 600000}]
+        put(self.edl, self.timeline)
+        from tools.native_drafts import timeline
+        draft_root = self.root / "generated"
+        index = draft_root / "root_meta_info.json"
+        existing = {"draft_id": "other-id", "draft_name": "other", "draft_fold_path": str(self.draft)}
+        put(index, {"all_draft_store": [existing]})
+        with mock.patch.object(catalog_intake, "_media_probe", self.real_media_probe):
+            output = catalog_flow.adopt(self.task, self.root / "work", draft_root)
+            self.assertEqual(catalog_flow.adopt(self.task, self.root / "work", output.parent), output)
+            registered, other = evaluation.read(index)["all_draft_store"]
+            self.assertEqual((registered["draft_id"], other), (timeline(output)["id"], existing))
+            delivered = self.root / "collected"
+            draft_delivery.collect_delivery_stage(output, delivered, self.root / "portable")
+            catalog_intake.windows_check(self.task, delivered)
+            self.assertTrue(closed_loop._catalog_source_check(delivered)["ok"])
+            with mock.patch.object(batch_worker.acceptance_finalization, "finalize_closed_loop") as finish:
+                batch_worker.finalize_closed_loop(self.root / "work", self.task, [delivered.name], [])
+                self.assertTrue(finish.call_args.kwargs["validate_package"](delivered)["ok"])
+            with mock.patch.object(task_review, "evaluate_task") as evaluate:
+                batch_worker.evaluate_task(self.root / "work", self.task, [delivered.name], [], {})
+                self.assertTrue(evaluate.call_args.kwargs["package_validator"](delivered)["ok"])
+            info = timeline(delivered)
+            materials = info["materials"]["videos"]
+            self.assertEqual(len(materials), 1)
+            self.assertEqual(materials[0]["duration"], 5000000)
+            self.assertEqual(Path(materials[0]["path"]).read_bytes(), self.video.read_bytes())
+            video = next(t["segments"] for t in info["tracks"] if t["name"] == "Video")
+            self.assertEqual([s["speed"] for s in video], [2, .5])
+            self.assertEqual([s["source_timerange"]["start"] for s in video], [1100000, 3000000])
+            materials[0]["duration"] = 3300000
+            put(delivered / "draft_info.json", info)
+            with self.assertRaisesRegex(ValueError, "FULL_MATERIAL_DURATION_MISMATCH"):
+                catalog_intake.windows_check(self.task, delivered)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_mkv_full_duration_ends_with_video_even_when_audio_is_longer(self):
+        from tools.native_drafts import timeline
+        from tools.acceptance import catalog_cut_qc as qc
+        path = self.root / "source.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x96:r=25:d=3",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264",
+                        "-c:a", "pcm_s16le", str(path)], check=True)
+        self.task["catalog_draft"] = {"edl": str(self.edl)}
+        self.timeline["shots"][0].update(source=str(path), source_start_us=1000000, source_end_us=2000000)
+        put(self.edl, self.timeline)
+        with mock.patch.object(catalog_intake, "_media_probe", self.real_media_probe):
+            output = catalog_flow.adopt(self.task, self.root / "work", self.root / "generated")
+        material = timeline(output)["materials"]["videos"][0]
+        self.assertEqual((material["width"], material["height"], material["duration"]), (64, 96, 3000000))
+        current = qc._load_current(output, self.task)
+        scope = qc._scope(self.task, current, [1], "sentence")
+        proof = qc._ensure_render(scope, self.root, self.root / "mkv-cut.mp4")
+        self.assertEqual(proof["output"]["frames"], 30)
+        outside = dict(scope["windows"][0], source_start=3100000, source_end=3300000)
+        with self.assertRaisesRegex(ValueError, "SOURCE_WINDOW_OUTSIDE_MEDIA"):
+            qc._source_seek(outside, 1)
+
     def test_narration_and_bgm_evidence_cannot_be_relabelled(self):
         with self.assertRaisesRegex(ValueError, "VOICE_IDENTITY_MISMATCH"):
             catalog_intake.windows_check({**self.task, "voice": "另一音色"}, self.draft)
@@ -116,6 +184,31 @@ class CatalogIntakeTests(unittest.TestCase):
                                "event_duration_us": 1000000, "selected": {"music_id": "test"}})
         with self.assertRaisesRegex(ValueError, "BGM_IDENTITY_MISMATCH"):
             catalog_intake.windows_check(self.task, self.draft)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_rotated_edl_uses_full_upright_source_after_interrupted_write(self):
+        plain = self.root / "landscape.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=3",
+                        "-an", "-c:v", "libx264", str(plain)], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-display_rotation", "90", "-i", str(plain),
+                        "-c", "copy", "-y", str(self.video)], check=True)
+        self.task["catalog_draft"] = {"edl": str(self.edl)}
+        shot = self.timeline["shots"][0]
+        shot.update(source_start_us=1100000, source_end_us=2100000)
+        put(self.edl, self.timeline)
+        from tools.native_drafts import timeline
+        work, draft_root = self.root / "work", self.root / "generated"
+        with (mock.patch.dict(os.environ, {"JY_WORK_ROOT": str(work)}),
+              mock.patch.object(catalog_intake, "_media_probe", self.real_media_probe)):
+            with mock.patch.object(catalog_intake, "windows_check", side_effect=ValueError("interrupted")):
+                with self.assertRaisesRegex(ValueError, "interrupted"):
+                    catalog_flow.adopt(self.task, work, draft_root)
+            self.assertEqual(list(draft_root.iterdir()), [])
+            output = catalog_flow.adopt(self.task, work, draft_root)
+            material = timeline(output)["materials"]["videos"][0]
+            self.assertEqual((material["width"], material["height"], material["duration"]), (64, 96, 3000000))
+            self.assertNotEqual(Path(material["path"]), self.video)
+            self.assertEqual(catalog_intake.windows_check(self.task, output)["status"], "PASS")
 
     def test_verified_sami_receipt_requires_real_cache_and_pcm(self):
         raw, processed = self.root / "raw.ogg", self.root / "processed.ogg"
@@ -400,6 +493,31 @@ class CatalogIntakeTests(unittest.TestCase):
             self.video.write_bytes(b"changed video")
             self.assertFalse(evaluation.verify_receipt({k:v for k,v in result.items() if k != "receipt_path"},
                                                       frozen, self.task, runtime, [self.draft]))
+
+    def test_interrupted_catalog_build_resumes_the_same_draft_before_qc(self):
+        work = self.root / "work"
+        prior = {"input_key": scheduled._input_key(self.task), "build_attempts": 1}
+        runtime = {"tool_version": "test", "visual_policy_version": "test",
+                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
+        with (mock.patch.object(batch_worker, "WORK", work), mock.patch.object(batch_worker, "SKIP_SHIP", True),
+              mock.patch.object(batch_worker, "DRAFTS", self.draft.parent),
+              mock.patch.object(batch_worker, "_runtime_facts", return_value={}),
+              mock.patch.object(evaluation, "runtime_identity", return_value=runtime),
+              mock.patch.object(catalog_flow, "qc_status", return_value="PASS"),
+              mock.patch("tools.acceptance.catalog_cut_qc.check", return_value={"status": "PASS"})):
+            with mock.patch.object(catalog_flow, "adopt", side_effect=subprocess.TimeoutExpired("ffprobe", 1)):
+                before = catalog_flow.process(self.task, stage="build", worker=batch_worker)
+            self.assertEqual((before["drafts"], before["retryable"], before["resume_stage"]), ([], True, "draft_write"))
+            with mock.patch.object(catalog_flow, "_activate", side_effect=TimeoutError("locked")):
+                retained = catalog_flow.process(self.task, stage="build", worker=batch_worker)
+            self.assertEqual((retained["drafts"], retained["resume_stage"]), (["d1"], "draft_write"))
+            self.assertEqual(scheduled._plan(self.task, work.resolve(), prior), ("build", "BOUNDED_TRANSIENT_RETRY"))
+            self.assertEqual(scheduled._plan(self.task, work.resolve(), dict(prior, build_attempts=2))[1],
+                             "BUILD_RETRY_LIMIT")
+            self.assertFalse(batch_dispatch._qc_pending(self.task, work))
+            recovered = catalog_flow.process(self.task, stage="build", worker=batch_worker)
+            self.assertEqual((recovered["drafts"], recovered["terminal_state"]), (["d1"], "QC_READY_FOR_DELIVERY"))
+            self.assertTrue((work / "rec1" / "eval" / "active_contract.json").is_file())
 
     def test_failed_v1_can_be_revised_and_delivery_reuses_frozen_run(self):
         runtime = {"tool_version": "test", "visual_policy_version": "test",

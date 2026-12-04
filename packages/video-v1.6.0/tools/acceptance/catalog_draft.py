@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -21,6 +22,7 @@ from tools.acceptance.catalog_cut_qc import SCHEMA as QC_VERSION
 
 
 _MEDIA_WORKERS = 4
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".avi", ".mkv")
 _MEDIA_SLOTS = threading.BoundedSemaphore(_MEDIA_WORKERS)
 
 
@@ -108,7 +110,7 @@ def _absolute_file(raw, label: str) -> Path:
     return path.resolve(strict=True)
 
 
-def spec(task: dict) -> tuple[Path, Path, dict]:
+def spec(task: dict) -> tuple[Path | None, Path, dict]:
     value = task.get("catalog_draft")
     if not isinstance(value, dict):
         raise ValueError("CATALOG_DRAFT_OBJECT_REQUIRED")
@@ -117,9 +119,14 @@ def spec(task: dict) -> tuple[Path, Path, dict]:
     if int(task.get("count") or 1) != 1 or not str(task.get("script") or "").strip():
         raise ValueError("CATALOG_ONE_DRAFT_AND_SCRIPT_REQUIRED")
     raw = value.get("draft")
-    source = Path(raw) if isinstance(raw, str) and raw.strip() else Path()
-    if not source.is_absolute() or source.is_symlink() or not source.is_dir():
-        raise ValueError("CATALOG_DRAFT_NOT_READABLE")
+    source = None
+    if "draft" in value:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("CATALOG_DRAFT_NOT_READABLE")
+        source = Path(raw)
+        if not source.is_absolute() or source.is_symlink() or not source.is_dir():
+            raise ValueError("CATALOG_DRAFT_NOT_READABLE")
+        source = source.resolve(strict=True)
     edl = _absolute_file(value.get("edl"), "EDL")
     timeline = pe.read(edl)
     if (str(timeline.get("task_id") or "") != str(task.get("task_id") or task.get("record_id") or "")
@@ -130,7 +137,7 @@ def spec(task: dict) -> tuple[Path, Path, dict]:
             raise ValueError("CATALOG_EDL_" + key.upper() + "_REQUIRED")
     if not isinstance(timeline.get("voice"), dict) or not isinstance(timeline.get("music"), dict):
         raise ValueError("CATALOG_EDL_VOICE_AND_BGM_REQUIRED")
-    return source.resolve(strict=True), edl, timeline
+    return source, edl, timeline
 
 
 def _integer(row: dict, key: str, *, positive: bool = False) -> int:
@@ -154,11 +161,30 @@ def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands |
     streams = [s for s in payload.get("streams", []) if s.get("codec_type") == kind]
     if not streams:
         raise ValueError("CATALOG_MEDIA_STREAM_MISSING:" + str(path))
-    duration = streams[0].get("duration") or (payload.get("format") or {}).get("duration")
+    duration = streams[0].get("duration")
+    if not duration and kind == "video":
+        from tools.acceptance.catalog_cut_qc import _source_timing
+        duration = _source_timing(str(path), pe.file_hash(path), ffprobe).duration
+    if not duration:
+        duration = (payload.get("format") or {}).get("duration")
     duration = float(duration)
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError("CATALOG_MEDIA_DURATION_INVALID:" + str(path))
     return round(duration * 1_000_000)
+
+
+def full_video_source(path: Path, ffprobe: str) -> Path:
+    from orchestrator.media.source_normalization import legacy_rotation_supported, normalize_video
+
+    work = Path(os.environ.get("JY_WORK_ROOT") or Path(tempfile.gettempdir()) / "jy-catalog")
+    try:
+        result = normalize_video(path, work / ".cache" / "upright-sources",
+                                 ffmpeg=os.environ.get("FFMPEG_BIN") or "ffmpeg", ffprobe=ffprobe)
+    except ValueError as exc:
+        if legacy_rotation_supported(str(exc)):
+            return path
+        raise
+    return Path(result["prepared"]["path"])
 
 
 def selected_inputs(task: dict) -> list[Path]:
@@ -307,12 +333,17 @@ def _same_file(left: Path, right: Path) -> bool:
     return left == right or pe.file_hash(left) == pe.file_hash(right)
 
 
+def validate_package(draft: Path) -> dict:
+    from tools.acceptance.task_review import validate_draft_package
+
+    return validate_draft_package(draft, video_extensions=VIDEO_EXTENSIONS)
+
+
 def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dict:
     from tools.native_drafts import timeline as read_timeline
-    from tools.acceptance.task_review import validate_draft_package
     from orchestrator.quality.draft_safety import post_write_validate
 
-    _, _, edl = spec(task)
+    supplied_draft, _, edl = spec(task)
     selected_inputs(task)
     _audio_identity(task, edl)
     draft = Path(draft).resolve(strict=True)
@@ -342,9 +373,15 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
     ffprobe = ffprobe or os.environ.get("FFPROBE_BIN") or "ffprobe"
     probes = {}
     windows = []
+    source_files = {}
+    material_lengths = []
     tolerance = math.ceil(1_000_000 / fps)
     def verify_media(segment, row, source_key, kind, begin, length):
         original = _absolute_file(row.get(source_key), kind.upper())
+        if kind == "video" and supplied_draft is None:
+            if original not in source_files:
+                source_files[original] = full_video_source(original, ffprobe)
+            original = source_files[original]
         material = by_id.get(str(segment.get("material_id"))) or {}
         observed = _absolute_file(material.get("path"), "DRAFT_MEDIA")
         if not _same_file(original, observed):
@@ -358,6 +395,8 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
         key = (str(original), kind)
         probes[key] = None
         windows.append((key, begin + length))
+        if kind == "video" and supplied_draft is None:
+            material_lengths.append((key, _integer(material, "duration", positive=True)))
         if start + dur > total or not math.isclose(float(segment.get("speed", 1)), length / dur, rel_tol=1e-5, abs_tol=1e-5):
             raise ValueError("CATALOG_DRAFT_SPEED_OR_WINDOW_INVALID")
         if kind == "audio" and float(segment.get("volume", 0)) <= 0:
@@ -388,6 +427,8 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
     for (original, kind), end in windows:
         if end > probes[(original, kind)] + tolerance:
             raise ValueError("CATALOG_SOURCE_WINDOW_OUT_OF_RANGE:" + original)
+    if any(probes[key] != duration for key, duration in material_lengths):
+        raise ValueError("CATALOG_FULL_MATERIAL_DURATION_MISMATCH")
     captions = edl["subtitles"]
     cursor = 0
     for row in captions:
@@ -401,7 +442,7 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
                                    "end_us": r["start_us"] + r["duration_us"]} for r in captions],
                 "bgm_required": True, "bgm_segments": 1}
     structural = post_write_validate(draft, expected_tracks=expected)
-    package = validate_draft_package(draft, video_extensions=(".mp4", ".mov", ".m4v", ".avi", ".mkv"))
+    package = validate_package(draft)
     if structural or not package.get("ok"):
         raise ValueError("CATALOG_WINDOWS_CHECK_FAILED:" + str(structural or package.get("issues")))
     subtitle_segments = named("Subtitles", "text")

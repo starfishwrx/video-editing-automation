@@ -4,31 +4,92 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 import time
 import uuid
 
+from tools import nas_portable
+from tools.acceptance import catalog_draft
 from tools.acceptance import evaluation as pe
-from tools.acceptance.catalog_draft import (QC_VERSION, is_catalog, spec, selected_inputs,
+from tools.acceptance.catalog_draft import (_absolute_file, _integer, QC_VERSION, is_catalog, spec, selected_inputs,
                                              windows_check, qc_status)
 
 
+def _write_draft(task: dict, edl: dict, target: Path) -> None:
+    scripts = str(Path(__file__).resolve().parents[2] / "jianying-editor" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from jy_wrapper import JyProject, draft
+
+    ffprobe = os.environ.get("FFPROBE_BIN") or "ffprobe"
+    with tempfile.TemporaryDirectory(prefix=".catalog-write-", dir=target.parent) as temporary:
+        project = JyProject(target.name, width=_integer(edl, "width", positive=True),
+                            height=_integer(edl, "height", positive=True), drafts_root=temporary, overwrite=False)
+        project.script.fps = _integer(edl, "fps", positive=True)
+        project.script.add_track(draft.TrackType.video, "Video")
+        materials = {}
+        for shot in edl["shots"]:
+            original = _absolute_file(shot.get("source"), "SHOT_SOURCE")
+            if original not in materials:
+                path = catalog_draft.full_video_source(original, ffprobe)
+                material = draft.VideoMaterial(str(path))
+                material.duration = catalog_draft._media_probe(path, "video", ffprobe)
+                materials[original] = material
+            start = _integer(shot, "source_start_us")
+            span = _integer(shot, "source_end_us", positive=True) - start
+            if span <= 0:
+                raise ValueError("CATALOG_VIDEO_GAP_OR_WINDOW_INVALID")
+            position = draft.Timerange(_integer(shot, "start_us"), _integer(shot, "duration_us", positive=True))
+            segment = draft.VideoSegment(materials[original], position,
+                                         source_timerange=draft.Timerange(start, span), volume=0)
+            project.script.add_segment(segment, "Video")
+        for key, track in (("voice", "Narration"), ("music", "BGM")):
+            row = edl[key]
+            path = _absolute_file(row.get("file"), key.upper())
+            material = draft.AudioMaterial(str(path))
+            material.duration = catalog_draft._media_probe(path, "audio", ffprobe)
+            length = _integer(row, "duration_us", positive=True)
+            project.script.add_track(draft.TrackType.audio, track)
+            segment = draft.AudioSegment(material, draft.Timerange(_integer(row, "start_us"), length),
+                                         source_timerange=draft.Timerange(0, length), volume=float(row.get("volume", 1)))
+            project.script.add_segment(segment, track)
+        project.add_caption_cues([{"text": row["text"], "start_us": _integer(row, "start_us"),
+                                   "end_us": row["start_us"] + _integer(row, "duration_us", positive=True)}
+                                  for row in edl["subtitles"]], transform_x=0.0, transform_y=-0.55)
+        project.save()
+        folder = Path(temporary) / target.name
+        catalog_draft.windows_check(task, folder)
+        docs = nas_portable.documents(folder)
+        nas_portable.set_registration(docs, target)
+        for name, document in docs.items():
+            nas_portable.write_json(folder / name, document)
+        folder.rename(target)
+
+
 def adopt(task: dict, task_dir: Path, draft_root: Path) -> Path:
-    source, _, _ = spec(task)
+    source, edl_path, timeline = spec(task)
     draft_root = draft_root.resolve()
     draft_root.mkdir(parents=True, exist_ok=True)
-    if source.parent == draft_root:
+    if source is not None and source.parent == draft_root:
+        windows_check(task, source)
         return source
     rid = str(task.get("record_id") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
         raise ValueError("CATALOG_RECORD_ID_UNSAFE")
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", source.name).strip(" .")
+    raw_name = source.name if source is not None else str(task.get("title") or edl_path.stem)
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_name).strip(" .")
+    if source is None:
+        name = re.sub(r"\.{2,}", "_", " ".join(name.split()))[:64].rstrip(" .")
     if not name:
         raise ValueError("CATALOG_DRAFT_NAME_UNSAFE")
     task_key = pe.digest(task)
     target = draft_root / ("catalog-" + rid + "-" + task_key[:10] + "-" + name)
     state_file = task_dir / "catalog_adoptions" / (task_key + ".json")
-    identity = pe.output_identity([source])
-    intent = {"schema": "catalog-adoption-v1", "source": str(source), "target": str(target),
+    inputs = [source] if source is not None else selected_inputs(task)
+    identity = pe.output_identity(inputs)
+    intent = {"schema": "catalog-adoption-v1", "source": str(source or edl_path), "target": str(target),
               "source_identity": identity, "task_sha256": pe.digest(task)}
     if state_file.exists():
         previous = pe.read(state_file)
@@ -39,11 +100,18 @@ def adopt(task: dict, task_dir: Path, draft_root: Path) -> Path:
             raise ValueError("CATALOG_ADOPTION_DESTINATION_EXISTS")
         pe.write_once(state_file, dict(intent, status="INTENT"))
     if not target.exists():
-        from tools.draft_delivery import archive_shared_copy
-        archive_shared_copy(source, target)
-    if pe.output_identity([source]) != identity:
+        if source is None:
+            _write_draft(task, timeline, target)
+        else:
+            from tools.draft_delivery import archive_shared_copy
+            archive_shared_copy(source, target)
+    if pe.output_identity(inputs) != identity:
         raise ValueError("CATALOG_ADOPTION_SOURCE_CHANGED")
     windows_check(task, target)
+    if source is None:
+        from orchestrator.quality.draft_safety import sync_root_meta
+        info = pe.read(target / "draft_info.json")
+        sync_root_meta(draft_root, target.name, duration_us=info["duration"], draft_id=info["id"])
     return target
 
 
@@ -71,7 +139,8 @@ def revision_allowed(task: dict, task_dir: Path, done: dict) -> bool:
         old_spec, new_spec = old.get("catalog_draft"), task.get("catalog_draft")
         if not isinstance(old_spec, dict) or not isinstance(new_spec, dict):
             return False
-        for key in ("draft", "edl"):
+        keys = ("edl", "draft") if "draft" in old_spec and "draft" in new_spec else ("edl",)
+        for key in keys:
             if not old_spec.get(key) or not new_spec.get(key) or Path(old_spec[key]).resolve() == Path(new_spec[key]).resolve():
                 return False
         return ({k: v for k, v in old.items() if k != "catalog_draft"}
@@ -157,7 +226,6 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 if active.get("task_sha256") != pe.digest(task) and not revision_allowed(task, task_dir, previous):
                     raise ValueError("CATALOG_REVISION_NOT_ALLOWED")
             output = adopt(task, task_dir, worker.DRAFTS)
-            windows_check(task, output)
             frozen = _activate(task, task_dir, run_id, worker, previous)
             activated = True
             if previous.get("run_id") == frozen["run_id"]:
@@ -227,15 +295,21 @@ def process(task: dict, *, stage: str, worker) -> dict:
             "status": payload.get("status"), "ts": time.time()}, ensure_ascii=False) + "\n")
         return payload
     except Exception as exc:
-        failure = {"phase": "catalog_intake", "type": "error", "message": str(exc),
-                   "retryable": False}
-        receipt = worker._batch_result_contract("PARTIAL" if output else "ERROR", run_id=run_id,
+        transient = (isinstance(exc, (subprocess.TimeoutExpired, TimeoutError, BlockingIOError))
+                     or getattr(exc, "winerror", None) in {32, 33})
+        resume = "draft_write" if not frozen_path.is_file() else ("delivery" if stage == "delivery" else "qc")
+        failure = {"phase": "catalog_intake", "type": "error", "message": str(exc), "retryable": transient,
+                   "resume_stage": resume if transient else None}
+        if transient and resume == "qc":
+            failure["failure_code"] = "QC_OBSERVATION_UNVERIFIED"
+        retained = [output.name] if output and output.is_dir() else previous.get("drafts") or []
+        state = "PARTIAL" if retained else "ERROR"
+        receipt = worker._batch_result_contract(state, run_id=run_id,
             failures=[failure], error=str(exc), parent_run_id=parent,
             task_id=str(task.get("task_id") or rid), manifest_sha256=worker._payload_sha256(task),
             runtime=runtime, task_log=str(report_root))
-        payload = dict(previous, **receipt, record_id=rid, status="PARTIAL" if output else "ERROR",
-                       delivery_mode="formal", drafts=[output.name] if output and output.is_dir() else [],
-                       local_only_drafts=[output.name] if output and output.is_dir() else [],
+        payload = dict(previous, **receipt, record_id=rid, status=state,
+                       delivery_mode="formal", drafts=retained, local_only_drafts=retained,
                        qc_reports=reports, failures=[failure], error=str(exc),
                        finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         if not (stage == "build" and prior_active and not activated):

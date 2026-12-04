@@ -98,8 +98,9 @@ def package_check(draft: pathlib.Path) -> dict[str, Any]:
 
 
 def _catalog_source_check(draft: pathlib.Path) -> dict[str, Any]:
+    from tools.acceptance.catalog_draft import validate_package
     from tools.native_drafts import timeline
-    graph = validate_draft_package(draft, video_extensions=VIDEO_EXTS)
+    graph = validate_package(draft)
     issues = list(graph.get("issues") or [])
     checked = 0
     try:
