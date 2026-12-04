@@ -2,9 +2,9 @@
 
 普通展示可根据切窗内的动作减少相同信息的重播。吸水实验须保持同场景、同次演示，头尾废料按原片坐标参与放置。详见 [ADR 0002](../adr/0002-ai-selection.md)。
 
-实际选镜位于 `packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/selection/`，观察在 `vision/`，独立 QC 在 `quality/`，公共合同保留原位置。默认为 `ai_editor`；`manifest.selection_mode` 优先于 `JY_SELECTION_MODE`，`rule_then_ai` 为规则初排/AI 复核，显式 `legacy` 保留旧算法。模型与调用配置见[模型说明](../model-and-vision.md)。
+实际选镜位于 `packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/selection/`，观察在 `vision/`，独立 QC 在 `quality/`，公共合同保留原位置。默认为 `ai_editor`；`manifest.selection_mode` 优先于 `JY_SELECTION_MODE`，`rule_then_ai` 为规则初排/AI 复核，显式 `legacy` 保留旧算法。模型与调用配置见[模型说明](../model-and-vision.md)。
 
-规范性关键词见[要求用语与适用范围](../../packages/video-v1.5.3/doubao-jianying-orchestrator/references/requirement_levels.md)。本页不把新队列默认施加于旧冻结运行。
+规范性关键词见[要求用语与适用范围](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/requirement_levels.md)。本页不把新队列默认施加于旧冻结运行。
 
 纸品层数、包数和抽数逐项核对单位和数字。原料占比须读到本商品同一条标示上的原料和百分比。连续展示组里，纸品规格和动作也要在对应的本句切片找到证明。揉搓后展开、湿纸提起须保住先后两个可见时刻。卫品实验对语义观察引用的液面及提纸结果另作逐切片观察。正式回读复用同一项结果检查。[首轮剪辑修复与案例](../plans/20261119-first-pass-editing.md)
 
@@ -45,13 +45,13 @@
 - AI 统一编排单镜/多镜；程序核验音频分配、素材内容、源窗、证据覆盖和重复区间。失败只修当前句，其他句保持；最多三轮编排。源窗超出旧证据时重新观察提议的小窗口，每句最多三个不同窗口，不能裁剪旧证据冒充新观察。
 - 新队列MUST冻结素材复用策略，默认每源两次；任务MAY以显式正整数覆盖（包括大于2），生效后MUST遵守冻结上限。经联合复核的连续组按实际涉及的每个源各计一次，预览缺素材占位不计；旧冻结运行MUST沿用原合同。
 - 局部补选MUST计入已保留的真实素材，SHOULD优先复核其他候选。组外复用冲突MUST NOT永久否定配对的视觉观察，整稿MUST解决全部冲突并通过最终校验后才可放行。混合补选MUST保留规则句原位置及原句序，MUST NOT把它认证成AI证据。
-- 新队列编号备注默认采用原始自然句，显式编号依据按既有配置生效；原始备注、编号依据与复用策略MUST冻结，旧绑定MUST NOT重解释。采用自然句编号时MUST映射到经验证的口播分段；已有分段/音轨不能安全映射时MUST阻断并报告。备注仍是选镜提示，MUST NOT自动成为视觉硬门禁；单条未命中备注继续保留unmatched诊断。详细范围见[AI编辑合同](../../packages/video-v1.5.3/docs/AI_EDITOR.md#新队列与ai编辑的规则边界)。
+- 新队列编号备注默认采用原始自然句，显式编号依据按既有配置生效；原始备注、编号依据与复用策略MUST冻结，旧绑定MUST NOT重解释。采用自然句编号时MUST映射到经验证的口播分段；已有分段/音轨不能安全映射时MUST阻断并报告。备注仍是选镜提示，MUST NOT自动成为视觉硬门禁；单条未命中备注继续保留unmatched诊断。详细范围见[AI编辑合同](../../packages/video-v1.6.0/docs/AI_EDITOR.md#新队列与ai编辑的规则边界)。
 - 有效`review_window_us`存在时，候选求解和最终组装MUST遵守该窗口；continuation入点MUST NOT重开未复看的前缀，非法或越界窗MUST拒绝。旧无局部窗口的观察保留原范围。
 - 选镜清单响应截断或重试后仍为空时，按原句索引有界拆成两批并逐批检查覆盖；仍失败保持视觉阶段可恢复。重复源窗优先尝试已看过的候选，必要时最多新增一轮8个候选；逐处比较源、片段和区间，不引入新冲突，最终仍需整稿证据与时序检查通过。局部和整稿重试指令分别生成，避免前一轮单句约束残留。
 - 普通短窗与纯过程分别遵守 2 倍与 3 倍许可。卫品吸水实验必须按顺序看清同一次实验的倒液、液体被吸收、纸巾接触巾体后提起并展示是否沾液。三个阶段均可按配音时长加速，无固定倍速上限。 单句与跨句均须用实际输出帧完成整组复核。见[生产播放规则](../production-playback.md)。
 - 新模式不使用旧词表、A/B 强度或旧场景换镜器重新裁决语义。未知、漏段、失败及输入变化都不能获得正式 PASS。
 
-主要产物是 `ai_editor/plan.json`、逐段 `ai_selection` 证据、`matched_manifest.json` 和引擎保存的 `ai_selection_identity.json`。完整字段、缓存与扩展策略见[包内 AI 选镜合同](../../packages/video-v1.5.3/docs/AI_EDITOR.md)。
+主要产物是 `ai_editor/plan.json`、逐段 `ai_selection` 证据、`matched_manifest.json` 和引擎保存的 `ai_selection_identity.json`。完整字段、缓存与扩展策略见[包内 AI 选镜合同](../../packages/video-v1.6.0/docs/AI_EDITOR.md)。
 
 ## 3. 独立后验 QC
 

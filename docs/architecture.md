@@ -1,6 +1,6 @@
 # 体系结构
 
-当前维护入口为 `packages/video-v1.5.3/`，真实版本读包内 `VERSION`。默认选镜为 `ai_editor`，视觉后端为火山方舟直连 **GLM-5.3-Flash**（`glm-5.3-flash`）。配置和覆盖优先级见[模型与视觉流程](model-and-vision.md)。
+当前维护入口为 `packages/video-v1.6.0/`，真实版本读包内 `VERSION`。默认选镜为 `ai_editor`，视觉后端为火山方舟直连 **GLM-5.3-Flash**（`glm-5.3-flash`）。配置和覆盖优先级见[模型与视觉流程](model-and-vision.md)。
 
 实现已按功能包组织，见[模块化开发](modular-development.md)。本文模块名表示职责；旧平铺导入路径继续兼容，实际源码归属以 `orchestrator/module_map.json` 为准。CLI/引擎位于 application，数据模型位于 domain，底层抽帧位于 media；闭环由 tools/workflow 唯一维护。
 
@@ -45,5 +45,5 @@ legacy 通过 `vision_analyzer.match_sentences` 执行描述语义匹配，保�
 - 媒体解码/编码由 `video_decode` / `video_encode` 控制 GPU 与硬件回退；配音响度和 BGM 由各自模块处理。
 - 1.5.4/1.5.5 的索引检索实验是独立包路线，不在本默认数据流中；源码保留在 Git 历史，需要时[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
 
-子系统边界见[文档索引](README.md)，具体 AI 计划/收据见[包内选镜说明](../packages/video-v1.5.3/docs/AI_EDITOR.md)。
+子系统边界见[文档索引](README.md)，具体 AI 计划/收据见[包内选镜说明](../packages/video-v1.6.0/docs/AI_EDITOR.md)。
 

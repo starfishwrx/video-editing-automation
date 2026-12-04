@@ -14,7 +14,7 @@
 
 ```powershell
 git clone https://github.com/starfishwrx/video-editing-automation.git
-cd video-editing-automation/packages/video-v1.5.3
+cd video-editing-automation/packages/video-v1.6.0
 uv sync --frozen
 
 New-Item -ItemType Directory -Force work | Out-Null
@@ -31,8 +31,8 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a -DryR
 
 ### 用自己的素材建稿
 
-1. 在 `work/config.local.ps1` 配置 FFmpeg、ffprobe、单独授权的无头后端 `JIANYING_HEADLESS_ROOT`、兼容的剪映运行时 `JIANYING_INSTALL_DIR` 和静态字幕字体 `JY_HEADLESS_FONT`。让 `JY_DRAFT_ROOT` 指向独立草稿目录。默认通过火山方舟向 GLM-5.3-Flash 发送抽帧图片，凭据从本机环境的 `ARK_API_KEY` 或 `JY_VOLC_API_KEY` 读取。[环境配置](packages/video-v1.5.3/ENVIRONMENT.md) · [模型与视觉流程](docs/model-and-vision.md)
-2. 在 `work/batch_queue.json` 填入任务编号 `record_id`、商品 `product`、规格 `sku`、口播 `script` 和素材目录 `material_dir`。音色按需指定，背景音乐留空时自动选曲。业务系统接单后，也把任务写进这份本地队列。[队列示例](packages/video-v1.5.3/examples/queue.example.json)
+1. 在 `work/config.local.ps1` 配置 FFmpeg、ffprobe、单独授权的无头后端 `JIANYING_HEADLESS_ROOT`、兼容的剪映运行时 `JIANYING_INSTALL_DIR` 和静态字幕字体 `JY_HEADLESS_FONT`。让 `JY_DRAFT_ROOT` 指向独立草稿目录。默认通过火山方舟向 GLM-5.3-Flash 发送抽帧图片，凭据从本机环境的 `ARK_API_KEY` 或 `JY_VOLC_API_KEY` 读取。[环境配置](packages/video-v1.6.0/ENVIRONMENT.md) · [模型与视觉流程](docs/model-and-vision.md)
+2. 在 `work/batch_queue.json` 填入任务编号 `record_id`、商品 `product`、规格 `sku`、口播 `script` 和素材目录 `material_dir`。音色按需指定，背景音乐留空时自动选曲。业务系统接单后，也把任务写进这份本地队列。[队列示例](packages/video-v1.6.0/examples/queue.example.json)
 3. 加载配置并检查建稿环境。预检通过后，把最后一行的任务编号换成自己队列里的 `record_id`，即可调用配置的视觉和配音服务建稿。
 
 ```powershell
@@ -49,7 +49,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 > 第六句又切回了开头的机位。换成能看清商品正面的镜头，保留原配音和其他句子。
 
-把这类意见连同父稿、原匹配报告和音轨交给编排 Skill。它先连看目标句和前后镜头，再在本单素材里找能支撑原句的具体画面。普通展示句可用实验入口指定原片起止时间，在草稿副本上重切。前后句共用一个动作时，按确认的句子范围联动复剪。交回时标明改了哪几秒、保留了哪些音画、独立质检结果，以及仍需审片人判断的画面。[编排 Skill](packages/video-v1.5.3/doubao-jianying-orchestrator/SKILL.md)
+把这类意见连同父稿、原匹配报告和音轨交给编排 Skill。它先连看目标句和前后镜头，再在本单素材里找能支撑原句的具体画面。普通展示句可用实验入口指定原片起止时间，在草稿副本上重切。前后句共用一个动作时，按确认的句子范围联动复剪。交回时标明改了哪几秒、保留了哪些音画、独立质检结果，以及仍需审片人判断的画面。[编排 Skill](packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md)
 
 一次历史试单里，审片人对两版单句修改都要求返工，随后认可了五句联动复剪的结果。独立质检仍认为其中一句缺少湿水画面的证据。整片首稿通过率的变化还需要同批对照验证。[实验方案](docs/plans/20261117-skill-refactor-experiment.md) · [试剪记录](docs/working.md#2026-11-18)
 
@@ -73,7 +73,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 ## 版本与下载
 
-当前工作树保留维护源码 `packages/video-v1.5.3/`，目录名沿用历史版本，包内 `VERSION` 当前为 **1.6.0**。旧版本和 1.5.4/1.5.5 索引实验保留在 Git 历史，需要时可恢复到独立目录。下载附件以 GitHub Releases 为准，部署机器上实际启用的版本以 `ACTIVE_VIDEO_RUNTIME.json` 为准。[包内版本](packages/video-v1.5.3/VERSION) · [历史源码恢复](docs/release-process.md#恢复历史源码到独立目录) · [GitHub Releases](https://github.com/starfishwrx/video-editing-automation/releases) · [发布流程](docs/release-process.md)
+当前工作树保留维护源码 `packages/video-v1.6.0/`，包内 `VERSION` 当前为 **1.6.0**。旧版本和 1.5.4/1.5.5 索引实验保留在 Git 历史，需要时可恢复到独立目录。下载附件以 GitHub Releases 为准，部署机器上实际启用的版本以 `ACTIVE_VIDEO_RUNTIME.json` 为准。[包内版本](packages/video-v1.6.0/VERSION) · [历史源码恢复](docs/release-process.md#恢复历史源码到独立目录) · [GitHub Releases](https://github.com/starfishwrx/video-editing-automation/releases) · [发布流程](docs/release-process.md)
 
 仓库示例使用虚构数据。真实素材、密钥、模型响应和任务产物放在本机 `work/` 或其他私有目录。模型服务会收到任务相关的抽帧和文案，请在本机配置获准使用的服务。
 

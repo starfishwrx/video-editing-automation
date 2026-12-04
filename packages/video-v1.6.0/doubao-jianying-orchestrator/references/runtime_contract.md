@@ -2,7 +2,7 @@
 
 Normative keywords follow [requirement levels and scope](requirement_levels.md). Defaults and explicit overrides retain their existing precedence.
 
-MUST read this source package's tool, orchestrator and editor version from [VERSION](../../VERSION); MUST verify the active installed version and actual files on the deployment host separately. The maintained directory name is historical, not a version selector. Visual policy is defined by [RULES.md](../../RULES.md). Remote vision defaults to Volc Ark `glm-5.3-flash` direct HTTP, with concurrency governed by the runtime policy. GPU decode SHOULD remain preferred across codecs, with CPU fallback on resource or slot limits and existing measured CPU paths retained. Formal no-settled gates remain; see CHANGELOG and [production_quality_and_lessons.md](production_quality_and_lessons.md). Preview fills remain uncertified.
+MUST read this source package's tool, orchestrator and editor version from [VERSION](../../VERSION); MUST verify the active installed version and actual files on the deployment host separately. Visual policy is defined by [RULES.md](../../RULES.md). Remote vision defaults to Volc Ark `glm-5.3-flash` direct HTTP, with concurrency governed by the runtime policy. GPU decode SHOULD remain preferred across codecs, with CPU fallback on resource or slot limits and existing measured CPU paths retained. Formal no-settled gates remain; see CHANGELOG and [production_quality_and_lessons.md](production_quality_and_lessons.md). Preview fills remain uncertified.
 
 The full model name is **GLM-5.3-Flash**, distinct from GLM-5.3 and ChatGLM3.
 The default `ai_editor` rechecks candidate pixels, plans the full script and

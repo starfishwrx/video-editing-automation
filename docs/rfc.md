@@ -7,7 +7,7 @@
 | 决策 | 选择 | 理由 |
 |---|---|---|
 | 包布局 | 工作树只保留当前维护包；旧包和索引实验留在 Git 历史 | 减少重复源码，历史内容可按固定提交恢复到独立目录，见 [ADR 0018](adr/0018-historical-package-archive.md) |
-| 活代码目录名 | 固定 `packages/video-v1.5.3/` | 小版本升级只改 `VERSION`，避免整树改名与路径断裂 |
+| 活代码目录名 | `packages/video-v1.6.0/` | 目录对齐当前维护版，包内 `VERSION` 供工具读取，见 [ADR 0001](adr/0001-runtime-identity.md) |
 | 真实版本 | 只读 `VERSION` / `release-manifest.json` | 禁止在提示词或代码里手写版本号做等值闸门 |
 | 生产真相 | 部署机器的 `ACTIVE_VIDEO_RUNTIME.json` + 实际安装文件 | 候选 worktree ≠ 已部署 |
 | 开发入口 | 干净 worktree 跟踪 `origin/main` | 勿把带大量未提交覆盖的 fork 检出当主树 |
@@ -98,7 +98,7 @@
 | `docs/subsystems/*` | 模块级实现合同 |
 | 包内 `references/*` | 运行时合同、交付恢复、质量课 |
 
-子系统文档里的代码路径一律指向 `packages/video-v1.5.3/...`；若标题仍写历史版本号，以 `VERSION` 为准。
+子系统文档里的代码路径一律指向 `packages/video-v1.6.0/...`；若标题仍写历史版本号，以 `VERSION` 为准。
 
 ## 8. Windows 脚本运行与迁移
 

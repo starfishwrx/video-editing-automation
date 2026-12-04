@@ -1,6 +1,6 @@
 # 子系统：队列与闭环工具（package-tools）
 
-- 活跃代码：`packages/video-v1.5.3/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
+- 活跃代码：`packages/video-v1.6.0/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
 
 ## 1. Windows 整体脚本与队列
 
@@ -44,7 +44,7 @@
 单条正式任务使用 `scripts/run_pipeline.ps1 -RecordId <id>`，批量和定时任务使用同一入口；manifest CLI 是底层建稿/诊断入口。此改动不自动开启队列，不修改宿主计划任务，也不替换已经生成并使用中的生产脚本。
 
 ## 5. 测试
-- `packages/video-v1.5.3/tests/`：包级测试（评估/队列/守卫/索引）
+- `packages/video-v1.6.0/tests/`：包级测试（评估/队列/守卫/索引）
 - `doubao-jianying-orchestrator/tests/test_task_control.py`：done.json 合同/阶段路由/skip/hold 行为
 
 ## 6. 运行时服务边界

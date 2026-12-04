@@ -15,17 +15,17 @@
 | 范围 | 主线已有的能力 | 实验如何使用 |
 |---|---|---|
 | 业务入口与调度 | `run_pipeline.ps1`、`tools.workflow.scheduled`、dispatcher 和 worker 共用本地 JSON 队列、运行锁、任务状态和有界重试。任务获取方负责把飞书记录写入本地队列。 | 保留飞书表当工作台，计算留在有素材、后端和账号的 Windows 主机。第一轮用隔离队列。飞书接单是可独立上线的一项工作。[Windows 入口](../windows-pipeline.md) |
-| Skill 与工具 | 包内已有编排 Skill 和底层剪映编辑 Skill。现行编排首页把整单交给 Windows 脚本。底层提供媒体、字幕、原生工程操作。 | 在实验分支改写现有编排首页，作为唯一业务入口。底层 Skill 继续作工具参考。长规则、案例和恢复说明按需读取。[编排入口](../../packages/video-v1.5.3/doubao-jianying-orchestrator/SKILL.md) · [底层编辑](../../packages/video-v1.5.3/jianying-editor/SKILL.md) |
-| 素材与选镜 | 11 月 16 日采用本机 SQLite，17 日已接入同次实验配对和事件复用。逐窗观察保存原片内容身份、商品/SKU、起止、协议、证据来源。候选复核已能保存观察事实、有关卖点、原句语境及证据区间。 | 在当前任务素材清单内查询已有窗口，先复用合格依据，再对条件改变或证据不足处补看。把“可用作某句”与“画面里看见什么”分开。同一条 30 秒原片可以返回多个窗口，每个窗口也可关联多个用途。[素材证据库 ADR](../adr/0014-material-evidence.md) · [读写实现](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/vision/evidence_store.py) |
+| Skill 与工具 | 包内已有编排 Skill 和底层剪映编辑 Skill。现行编排首页把整单交给 Windows 脚本。底层提供媒体、字幕、原生工程操作。 | 在实验分支改写现有编排首页，作为唯一业务入口。底层 Skill 继续作工具参考。长规则、案例和恢复说明按需读取。[编排入口](../../packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md) · [底层编辑](../../packages/video-v1.6.0/jianying-editor/SKILL.md) |
+| 素材与选镜 | 11 月 16 日采用本机 SQLite，17 日已接入同次实验配对和事件复用。逐窗观察保存原片内容身份、商品/SKU、起止、协议、证据来源。候选复核已能保存观察事实、有关卖点、原句语境及证据区间。 | 在当前任务素材清单内查询已有窗口，先复用合格依据，再对条件改变或证据不足处补看。把“可用作某句”与“画面里看见什么”分开。同一条 30 秒原片可以返回多个窗口，每个窗口也可关联多个用途。[素材证据库 ADR](../adr/0014-material-evidence.md) · [读写实现](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/vision/evidence_store.py) |
 | 卖点、机位与动作 | 具体卖点要有实际画面依据。默认 AI 选镜已经在整稿普通展示中比较隔镜切回、背景、景别、布局和重复托举。同次实验组另有连续性约束。 | 首版优先验证卖点和完整动作。两个普通展示都能讲清原句时才让机位影响选择。现有历史不能推出整个素材库的机位重复率。先记盲看时影响观看的回切与误换次数。[卖点判断](../shot-selling-point-value.md) · [机位回切与实验连续性](../adr/0002-ai-selection.md) |
 | 配音、时间线与写稿 | 已有真实旁白时长、BGM、字幕布局、时序求解和无头剪映写稿器。`tools.display_selection` 可在固定时间线重选一条展示句，`tools.production` 可从固定选镜和配音渲染工作预览。 | 局部修订锁定其余句、配音、音乐和字幕。让程序解算时间，交回新草稿并核对实际源窗。独立时间线的渲染总评是 `UNCERTIFIED`。[预览边界](../programmatic-production.md) · [字幕边界](../subtitle-layout.md) |
-| 质量、交付与恢复 | 正式验收核对当前输入、运行时、草稿包、独立视觉 QC。QC 对实际落稿切片取证。选镜超时可续冻结输入。已有草稿可单独续 QC 或交付。源码发布、实际安装、真实验收各有记录。 | 两组用相同的质检和恢复合同。试验用独立工作根、缓存副本、草稿根和测试交付端。选镜 Agent 不写正式结论。保留原稿、旧队列和已有重试预算。[验收实现](../../packages/video-v1.5.3/tools/acceptance/delivery_gate.py) · [恢复合同](../adr/0009-frozen-input-recovery.md) · [运行时身份](../adr/0001-runtime-identity.md) |
+| 质量、交付与恢复 | 正式验收核对当前输入、运行时、草稿包、独立视觉 QC。QC 对实际落稿切片取证。选镜超时可续冻结输入。已有草稿可单独续 QC 或交付。源码发布、实际安装、真实验收各有记录。 | 两组用相同的质检和恢复合同。试验用独立工作根、缓存副本、草稿根和测试交付端。选镜 Agent 不写正式结论。保留原稿、旧队列和已有重试预算。[验收实现](../../packages/video-v1.6.0/tools/acceptance/delivery_gate.py) · [恢复合同](../adr/0009-frozen-input-recovery.md) · [运行时身份](../adr/0001-runtime-identity.md) |
 
 ### 已定位的接口缺口
 
-日常 worker 会设置 `temporary_material_analysis=True`。队列的逐句配音输入只接受 `text/audio/audio_mode`，直接加入 `video/source_start` 会得到 `FIXED_NARRATION_FIELDS_INVALID`。`cmd_build` 遇到自动分析开关会重新进入匹配。即使已有 `matched_manifest.json`，也要检查开关和真实调用次数。[队列 worker](../../packages/video-v1.5.3/batch_worker.py) · [逐句输入合同](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/selection/fixed_narration.py) · [建稿与恢复 CLI](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/application/cli.py)
+日常 worker 会设置 `temporary_material_analysis=True`。队列的逐句配音输入只接受 `text/audio/audio_mode`，直接加入 `video/source_start` 会得到 `FIXED_NARRATION_FIELDS_INVALID`。`cmd_build` 遇到自动分析开关会重新进入匹配。即使已有 `matched_manifest.json`，也要检查开关和真实调用次数。[队列 worker](../../packages/video-v1.6.0/batch_worker.py) · [逐句输入合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/selection/fixed_narration.py) · [建稿与恢复 CLI](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/cli.py)
 
-已有的 `recover --stage draft_write` 会核对成功的 `shot_match_report.json`、原输入、交付模式、规则及原音频，随后关闭自动匹配并调用现有引擎。引擎另验选镜收据和源窗。这是可复用的接入位置。新修订如何取得合法的逐句收据、在队列中登记，再由同一个 worker 安排独立 QC，仍要用真实草稿验证。Agent 提议的镜头、裸清单、旧 QC 报告都不能代替这些证据。[引擎](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/application/engine.py) · [实际切片复核](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/quality/ai_editor_qc.py)
+已有的 `recover --stage draft_write` 会核对成功的 `shot_match_report.json`、原输入、交付模式、规则及原音频，随后关闭自动匹配并调用现有引擎。引擎另验选镜收据和源窗。这是可复用的接入位置。新修订如何取得合法的逐句收据、在队列中登记，再由同一个 worker 安排独立 QC，仍要用真实草稿验证。Agent 提议的镜头、裸清单、旧 QC 报告都不能代替这些证据。[引擎](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py) · [实际切片复核](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/quality/ai_editor_qc.py)
 
 ## 分支上的实施顺序
 

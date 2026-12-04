@@ -4,8 +4,8 @@
 
 ## 0. 开始前先读
 
-1. **版本身份**：当前工作树保留 `packages/video-v1.5.3/`（目录名是历史代号，不随小版本改名）。真实版本只读该目录下的 `VERSION`（当前候选 **1.6.0**）。生产以部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 与实际安装文件为准。开发使用从 `main` 创建的干净功能分支/工作树。1.5.4/1.5.5 的隔离索引实验保存在 Git 历史中，不是默认入口。
-2. **文档入口**：先读 [`docs/README.md`](docs/README.md)。子系统文档与代码路径一律指向 `packages/video-v1.5.3/`。六个旧版本留在 Git 历史；需要时按[恢复说明](docs/release-process.md#恢复历史源码到独立目录)提取到独立目录，不覆盖现有包。
+1. **版本身份**：当前工作树保留 `packages/video-v1.6.0/`。真实版本只读该目录下的 `VERSION`（当前候选 **1.6.0**）。生产以部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 与实际安装文件为准。开发使用从 `main` 创建的干净功能分支/工作树。1.5.4/1.5.5 的隔离索引实验保存在 Git 历史中，不是默认入口。
+2. **文档入口**：先读 [`docs/README.md`](docs/README.md)。子系统文档与代码路径一律指向 `packages/video-v1.6.0/`。六个旧版本留在 Git 历史；需要时按[恢复说明](docs/release-process.md#恢复历史源码到独立目录)提取到独立目录，不覆盖现有包。
 3. **凭据**：只能来自环境变量 `JY_SKILL_ROOT` `JY_DRAFT_ROOT` `JY_INSTALL_ROOT` `JY_NAS_SHARE` `JY_NAS_USER` `NAS_PASSWORD` `LARK_BASE_TOKEN` 等（完整列表见包内 `ENVIRONMENT.md`）。不得写进代码、测试、日志或提交。
 4. **闸门**：`RULES.md` 的成片证据要求继续生效；formal 模式只认 `PASS`。素材缺失、窗口越界、字幕内容不符或独立 QC 失败必须拦住。哈希、签名或逐文件发布清单不是成片质量证据，禁止为普通修改新增这类门槛。
 5. **架构决策同步（必做）**：新增、调整或废弃架构决策时，必须在同一次变更、同一 PR 中新增或更新 [ADR](docs/adr/README.md)，记录日期、状态、背景、选择、原因、代价和证据；同步 ADR 索引、受影响的 RFC／子系统文档，并在 `docs/working.md` 留痕。不能只记在对话、计划或开发日志里。替代旧决策时保留原记录，更新其状态并双向关联。未改变架构决策的普通修复无需新增 ADR。
@@ -14,7 +14,7 @@
 
 ## 1. 按任务找文档
 
-整个项目是纯 Windows 定时脚本流水线，入口见 [`docs/windows-pipeline.md`](docs/windows-pipeline.md)。运行不依赖编码 Agent、人工 prepare/collect 或 Mac 交接。模块化维护先读 [`docs/modular-development.md`](docs/modular-development.md)。下表中的 `orchestrator/` 均相对 `packages/video-v1.5.3/doubao-jianying-orchestrator/`，指向实际实现。旧平铺 Python 路径仅为兼容入口，禁止在其中新增业务逻辑。迁移映射见 `orchestrator/module_map.json`；公共证据合同与规则包保留原位置。闭环唯一实现为 `tools/workflow/closed_loop.py`，worker 纯合同为 `tools/queueing/contracts.py`。
+整个项目是纯 Windows 定时脚本流水线，入口见 [`docs/windows-pipeline.md`](docs/windows-pipeline.md)。运行不依赖编码 Agent、人工 prepare/collect 或 Mac 交接。模块化维护先读 [`docs/modular-development.md`](docs/modular-development.md)。下表中的 `orchestrator/` 均相对 `packages/video-v1.6.0/doubao-jianying-orchestrator/`，指向实际实现。旧平铺 Python 路径仅为兼容入口，禁止在其中新增业务逻辑。迁移映射见 `orchestrator/module_map.json`；公共证据合同与规则包保留原位置。闭环唯一实现为 `tools/workflow/closed_loop.py`，worker 纯合同为 `tools/queueing/contracts.py`。
 
 | 你要改的东西 | 先读 | 代码位置 |
 |---|---|---|
@@ -27,21 +27,21 @@
 | 展示可读性与单句优化 | `docs/shot-usability.md` | `vision/{shot_quality_review,display_compare}.py`、`selection/shot_usability.py`、`application/display_optimization.py`、活包`tools/display_selection.py`；可读性仅作辅助，卖点信息优先见下一行；最多三候选，固定音轨单句预览 |
 | 动作是否传达卖点 | `docs/shot-selling-point-value.md` | `vision/{shot_value_review,purpose_inventory}.py`、`selection/{shot_value,purpose_retrieval}.py`；动作/展示→可见信息→原文卖点，至少一个具体点即可选，其他只备注；按原句召回不被通用展示池覆盖，先三条失败最多补三条，描述不能替代实际画面 |
 | 卫品实验配对与局部变速 | `docs/weipin-experiments.md` | 默认`selection/experiment_groups.py`组合既有`vision/experiment_{pair_review,event_review}.py`、`selection/experiment_{contract,retiming,events}.py`；与单源分相和`sentence_continuity`共用`policy/continuity.py`组合同。默认用GLM/Qwen实际源帧，不要求额外视频服务；`tools.weipin_experiment`仍显式预览。同次倒液、吸收、纸巾验证三段均可按需加速，无固定倍速上限。分别验收实验配对、时长和成片中三段的可见性 |
-| 品类规则包 / 场景规则 / 相位 | `packages/video-v1.5.3/doubao-jianying-orchestrator/references/production_quality_and_lessons.md` | `orchestrator/rulepack.py`、`policy/scene_rules.py`、`vision/phase_timing.py`、`rules/*.json` |
+| 品类规则包 / 场景规则 / 相位 | `packages/video-v1.6.0/doubao-jianying-orchestrator/references/production_quality_and_lessons.md` | `orchestrator/rulepack.py`、`policy/scene_rules.py`、`vision/phase_timing.py`、`rules/*.json` |
 | 口播/TTS/音色/BGM/响度 | `docs/subsystems/audio-voice.md`, `docs/programmatic-production.md` | `orchestrator/audio/`（含`final_bgm.py`业务音乐准备）、`orchestrator/policy/script_polish.py` |
 | 时序契约 / 音画对齐 | `docs/subsystems/timing.md` | `orchestrator/selection/timing_contract.py`、`orchestrator/media/stability.py` |
 | 编解码 / ffmpeg / GPU | `docs/subsystems/media-codec.md` | `orchestrator/media/`、`orchestrator/runtime/platform_env.py` |
 | 容量 / 资源 / 任务日志 / 恢复 | `docs/subsystems/runtime-and-recovery.md` | `orchestrator/runtime/`、`quality/{diagnostics,draft_safety}.py`、`delivery/migration.py` |
 | 纸品动作 / 帧域求解 / 诊断预览 | `docs/paper-action-windows.md`, `docs/paper-selection-replay.md` | `orchestrator/selection/paper_*.py`、`media/action_frames.py`；活包 `tools/{paper_selection_replay,selection_preview}.py`；尚未接入默认生产 |
 | 独立时间线 / 无草稿工作预览 / 无头待审交接 | `docs/programmatic-production.md`, `docs/plans/20261101-programmatic-production.md` | `orchestrator/domain/timeline.py`、`application/production.py`、`audio/final_assets.py`、`media/timeline_render.py`、`quality/{production_qc,timeline_export}.py`、`delivery/jianying_export.py`；活包 `tools/{production,headless_review_delivery}.py`；固定选镜与待审交接显式入口，正式内容与导出验收仍待实施 |
-| 剪映草稿底层操作 | `docs/subsystems/jianying-editor.md` | `packages/video-v1.5.3/jianying-editor/scripts/**`（`vendor/pyJianYingDraft` 原则上不改） |
-| 定时脚本 / 队列 / 闭环 / 评估 | `docs/windows-pipeline.md`, `docs/subsystems/package-tools.md` | `packages/video-v1.5.3/batch_worker.py`, `tools/batch_dispatch.py`, `tools/workflow/closed_loop.py`, `tools/*.py` |
-| 草稿交付 / 生成版恢复 | `.../references/draft_delivery_and_recovery.md` | `packages/video-v1.5.3/tools/draft_delivery.py`, `ship_distribute.py` |
-| 视觉业务规则 | `packages/video-v1.5.3/RULES.md`（规则版本 1.4.1） | `WINDOWS_VIDEO_CLOSED_LOOP_RULES_*.json` |
-| 环境依赖 | `packages/video-v1.5.3/ENVIRONMENT.md` | — |
+| 剪映草稿底层操作 | `docs/subsystems/jianying-editor.md` | `packages/video-v1.6.0/jianying-editor/scripts/**`（`vendor/pyJianYingDraft` 原则上不改） |
+| 定时脚本 / 队列 / 闭环 / 评估 | `docs/windows-pipeline.md`, `docs/subsystems/package-tools.md` | `packages/video-v1.6.0/batch_worker.py`, `tools/batch_dispatch.py`, `tools/workflow/closed_loop.py`, `tools/*.py` |
+| 草稿交付 / 生成版恢复 | `.../references/draft_delivery_and_recovery.md` | `packages/video-v1.6.0/tools/draft_delivery.py`, `ship_distribute.py` |
+| 视觉业务规则 | `packages/video-v1.6.0/RULES.md`（规则版本 1.4.1） | `WINDOWS_VIDEO_CLOSED_LOOP_RULES_*.json` |
+| 环境依赖 | `packages/video-v1.6.0/ENVIRONMENT.md` | — |
 | 运行时合同 / 已知坑 | `.../SKILL.md` 与 `references/*.md` | — |
-| NAS 往返 | `packages/video-v1.5.3/nas-tools/使用说明.md` | `packages/video-v1.5.3/tools/nas_portable.py` |
-| 发版 | `docs/release-process.md`, `docs/RELEASES.md`, `.../references/validated_fix_to_release.md` | `packages/video-v1.5.3/tools/release_package.py`, `release-manifest.json`, `VERSION`, `releases/` |
+| NAS 往返 | `packages/video-v1.6.0/nas-tools/使用说明.md` | `packages/video-v1.6.0/tools/nas_portable.py` |
+| 发版 | `docs/release-process.md`, `docs/RELEASES.md`, `.../references/validated_fix_to_release.md` | `packages/video-v1.6.0/tools/release_package.py`, `release-manifest.json`, `VERSION`, `releases/` |
 | 代码风格 | `docs/code-standards.md` | — |
 
 ## 2. 改完必须做（按范围验证）
@@ -57,7 +57,7 @@
 常用 CLI：
 
 ```powershell
-cd packages/video-v1.5.3/doubao-jianying-orchestrator
+cd packages/video-v1.6.0/doubao-jianying-orchestrator
 uv run --frozen python -X utf8 -m orchestrator.cli env
 uv run --frozen python -X utf8 -m orchestrator.cli build --input /abs/manifest.json --report-dir .jy_run
 uv run --frozen python -X utf8 -m orchestrator.cli recover --input /abs/manifest.json --stage draft_write --report-dir .jy_run

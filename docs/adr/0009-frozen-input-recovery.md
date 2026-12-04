@@ -13,7 +13,7 @@
 
 输入、配音、音乐或句长变化，必要快照缺失／损坏，或预算耗尽时明确阻断，不静默回到完整 build，也不把当前文件冒充原文件。选镜已经成功后的 BGM／写稿超时保留匹配结果，恢复对应阶段；QC／交付恢复复用既有草稿和有效证据，仍经过最终验收。任务级次数只在实际启动准备或 worker 前消耗，等待共享素材不预扣；修改输入或重复触发不重置同一记录的次数。
 
-2026-11-09 补充（本次候选）：新队列运行MUST冻结备注原始内容、编号依据和素材复用策略；编号依据默认自然句，显式配置仍按既有支持的original_sentence/segment/split生效。显式强制重建MUST留存旧绑定后建立新快照。旧的无版本恢复MUST保留原分段编号及原复用行为，MUST NOT把新默认强加于历史输入。采用自然句编号且原始句与现有音频分段不能安全映射时MUST阻断并报告，避免错配备注；单条未命中备注按原合同保留unmatched诊断。关键词及详细边界见[AI编辑合同](../../packages/video-v1.5.3/docs/AI_EDITOR.md#备注编号与冻结恢复)。
+2026-11-09 补充（本次候选）：新队列运行MUST冻结备注原始内容、编号依据和素材复用策略；编号依据默认自然句，显式配置仍按既有支持的original_sentence/segment/split生效。显式强制重建MUST留存旧绑定后建立新快照。旧的无版本恢复MUST保留原分段编号及原复用行为，MUST NOT把新默认强加于历史输入。采用自然句编号且原始句与现有音频分段不能安全映射时MUST阻断并报告，避免错配备注；单条未命中备注按原合同保留unmatched诊断。关键词及详细边界见[AI编辑合同](../../packages/video-v1.6.0/docs/AI_EDITOR.md#备注编号与冻结恢复)。
 
 ## 原因与代价
 
@@ -21,7 +21,7 @@
 
 ## 证据
 
-[Windows 状态与恢复](../windows-pipeline.md#状态与恢复)、[运行时恢复合同](../subsystems/runtime-and-recovery.md)、[匹配报告绑定](../subsystems/orchestrator-cli.md#4-依赖与缓存)、[开发日志](../working.md)、[CLI 冻结输入](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/application/cli.py)、[阶段恢复实现](../../packages/video-v1.5.3/tools/workflow/selection_recovery.py)。
+[Windows 状态与恢复](../windows-pipeline.md#状态与恢复)、[运行时恢复合同](../subsystems/runtime-and-recovery.md)、[匹配报告绑定](../subsystems/orchestrator-cli.md#4-依赖与缓存)、[开发日志](../working.md)、[CLI 冻结输入](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/cli.py)、[阶段恢复实现](../../packages/video-v1.6.0/tools/workflow/selection_recovery.py)。
 
 ## 2026-11-11 冻结任务重跑（已采纳）
 

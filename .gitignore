@@ -1,6 +1,6 @@
 __pycache__/
 *.pyc
-packages/video-v1.5.3/jianying-editor/data/
+packages/video-v1.6.0/jianying-editor/data/
 
 .env
 .env.*
@@ -23,4 +23,4 @@ backups/
 .jy_run/
 dist/
 build/
-packages/video-v1.5.3/doubao-jianying-orchestrator/bin/
+packages/video-v1.6.0/doubao-jianying-orchestrator/bin/

@@ -37,7 +37,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 在活包根执行（必须用 uv）：
 
 ```powershell
-cd packages/video-v1.5.3
+cd packages/video-v1.6.0
 uv sync --frozen
 uv run --frozen python -X utf8 -m unittest discover -s tests -q
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
@@ -46,10 +46,10 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 | 套件 | 覆盖什么 |
 |---|---|
-| `packages/video-v1.5.3/tests` | 包级工具：交付、NAS portable、合包、环境合同等 |
+| `packages/video-v1.6.0/tests` | 包级工具：交付、NAS portable、合包、环境合同等 |
 | `.../doubao-jianying-orchestrator/tests` | 引擎闸门、选镜、场景规则、时序、音画、CLI 合同 |
 
-**通过标准**：两套 discover 退出码 0。不要用历史文档里的 `pytest packages/video-v1.5.3/...` 路径。
+**通过标准**：两套 discover 退出码 0。两套测试均从当前维护包根目录运行。
 
 ## 1.1 GitHub 离线 CI 与示例
 
@@ -94,7 +94,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 ## 3. 发版验收（合包命令）
 
 ```powershell
-cd packages/video-v1.5.3
+cd packages/video-v1.6.0
 uv run --frozen python -X utf8 -m tools.release_package build --output $releaseOutput --checks full
 ```
 
