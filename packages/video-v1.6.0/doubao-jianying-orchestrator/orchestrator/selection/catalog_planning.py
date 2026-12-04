@@ -1,4 +1,5 @@
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from functools import lru_cache
 from itertools import combinations
 from operator import itemgetter
 
@@ -124,6 +125,46 @@ def share(options_by_line):
                 shared["part_only"].append(index)
             per_line[index].append({**option, "id": shared["id"]})
     return list(groups.values()), per_line
+
+
+def continuing_options(indices, options_by_line, frame_us):
+    following = {}
+    for index in indices[1:]:
+        shots = {}
+        for option in options_by_line[index]:
+            window = option["full_window_us"]
+            if window:
+                shots.setdefault(option["shot"], []).append((window["start"], window["end"], option["id"]))
+        following[index] = {shot: sorted(rows) for shot, rows in shots.items()}
+
+    @lru_cache(maxsize=None)
+    def suffix(position, shot, end):
+        if position == len(indices):
+            return ()
+        rows = following[indices[position]].get(shot, [])
+        lo = bisect_left(rows, end, key=itemgetter(0))
+        hi = bisect_right(rows, end + frame_us, key=itemgetter(0))
+        for _, out, oid in rows[lo:hi]:
+            tail = suffix(position + 1, shot, out)
+            if tail is not None:
+                return (oid, *tail)
+        return None
+
+    sequences = []
+    offered = set()
+    for option in options_by_line[indices[0]]:
+        first = option["full_window_us"]
+        identity = (option["shot"], first["start"], first["end"]) if first else None
+        if not first or identity in offered:
+            continue
+        tail = suffix(1, option["shot"], first["end"])
+        if tail is not None:
+            offered.add(identity)
+            sequences.append([option["id"], *tail])
+        if len(sequences) == 16:
+            break
+    return sequences
+
 
 def compact_menu(menu):
     facts, shots = {}, {}

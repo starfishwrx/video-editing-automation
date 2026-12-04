@@ -13,6 +13,18 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_continuing_options_use_forward_windows_across_all_three_cues(self):
+        def option(identifier, start, end, shot="waist"):
+            return {"id": identifier, "shot": shot, "full_window_us": {"start": start, "end": end}}
+
+        choices = {1: [option("stretch", 0, 1000)],
+                   2: [option("replay", 300, 1300), option("wrong", 1000, 2000, "wrapper"),
+                       option("dead-end", 1000, 1700), option("release", 1020, 2000)],
+                   3: [option("hold", 2000, 3000)]}
+        self.assertEqual(catalog_planning.continuing_options([1, 2, 3], choices, 20),
+                         [["stretch", "release", "hold"]])
+        self.assertEqual(catalog_planning.continuing_options([1, 2, 3], choices, 10), [])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

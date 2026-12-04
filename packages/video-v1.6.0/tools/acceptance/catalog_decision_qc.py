@@ -38,12 +38,21 @@ def questions(scope: dict) -> dict:
             "instructions": f"判断口播「{spoken}」在这段真实画面内有什么证据。"
                             "反渗或干爽实验要看纸巾接触及提起。加速画面不证明真实秒数。",
         }
+        if scope.get("visual_targets"):
+            goals = "；".join(target["show"] for target in scope["visual_targets"])
+            result[f"sentence_{index}"]["instructions"] += " 核对此刻应呈现的部位、动作或结果：" + goals
+        if focus := scope.get("result_continuation"):
+            result[f"sentence_{index}"]["instructions"] += (
+                f"前文用于辨认同一纸巾，目标句的结果必须在 {focus['start_s']:.2f} 至 {focus['end_s']:.2f} 秒内仍可见。")
     if scope["kind"] == "group":
         for phase, criterion in PHASES.items():
             result[phase] = {
                 "type": "noul",
                 "instructions": f"将编号按时间顺序观察。能确认{criterion}吗？看不清或缺失则判否。",
             }
+    elif scope["kind"] == "continuity":
+        result["continuity"] = {"type": "choice", "criteria": GRADES,
+            "instructions": "按各句实际播放先后判断动作是否推进、自然衔接、重播或中断。组意：" + scope["action"]}
     return result
 
 
@@ -87,18 +96,17 @@ def compare(task: dict, report_path: Path, output: Path) -> dict:
     current = flash._load_current(draft, task)
     if any(report.get(key) != current[key] for key in ("timeline_sha256", "script_sha256", "sources")):
         raise ValueError("FLASH_REPORT_DOES_NOT_MATCH_DRAFT")
-    units = report["sentences"] + report["groups"]
-    scopes = [flash._scope(task, current, [s["index"]], "sentence") for s in current["sentences"]]
+    units = report["sentences"] + report["groups"] + report.get("continuity_checks", [])
+    cache = report_path.parent.parent.parent / "catalog_cut_cache"
+    roles = flash._verified_roles(cache, current, task, report)
+    scopes = [flash._scope(task, current, [s["index"]], "sentence", roles) for s in current["sentences"]]
     scopes += [flash._scope(task, current, indices, "group") for indices in report["group_coverage"]]
+    ordinary = flash.catalog_continuity.planned(task, current, report["group_coverage"], cache, verify=True)
+    if ordinary != report.get("continuity_plan", []):
+        raise ValueError("FLASH_CONTINUITY_PLAN_CHANGED")
+    scopes += flash.catalog_continuity.scopes(task, current, ordinary, roles)
     if [unit["scope"] for unit in units] != scopes:
         raise ValueError("FLASH_REPORT_SCOPE_CHANGED")
-    cache = report_path.parent.parent.parent / "catalog_cut_cache"
-    source_plan = flash._plan_directory(cache, current)
-    roles = flash._verify_call(source_plan, "roles", expected_prompt=flash._role_prompt(current["sentences"]),
-                               expected_media=None, expected_kind="text")
-    if (not flash._roles_valid(roles, current["sentences"]) or report["group_roles"] != roles["roles"]
-            or report["group_coverage"] != flash._groups(current["sentences"], roles["roles"])):
-        raise ValueError("FLASH_GROUP_PLAN_CHANGED")
     settings = flash._settings()
     results = []
     for unit in units:

@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 511,
+  "file_count": 513,
   "files": [
     {
       "path": ".gitignore"
@@ -1299,6 +1299,9 @@
       "path": "tests/test_catalog_decision_qc.py"
     },
     {
+      "path": "tests/test_catalog_dense_overlap.py"
+    },
+    {
       "path": "tests/test_catalog_intake.py"
     },
     {
@@ -1399,6 +1402,9 @@
     },
     {
       "path": "tools/acceptance/__init__.py"
+    },
+    {
+      "path": "tools/acceptance/catalog_continuity.py"
     },
     {
       "path": "tools/acceptance/catalog_cut_qc.py"

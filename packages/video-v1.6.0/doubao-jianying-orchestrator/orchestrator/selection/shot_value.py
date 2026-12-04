@@ -25,8 +25,10 @@ def assess(value,request,bounds):
         if (role not in {'direct_demonstration','feature_presentation','general_product','generic_motion','unrelated','uncertain'}
                 or coverage not in {'full','partial','none'} or type(row.get('adds_claim_information'))is not bool
                 or type(row.get('specific_link'))is not bool
+                or not isinstance(row.get('missing_information'), str)
+                or (coverage != 'full' and not row['missing_information'].strip())
                 or any(not isinstance(row.get(k),str) or not row[k].strip() for k in
-                    ('action_or_presentation','visible_change_or_feature','claim_link','missing_information'))):
+                    ('action_or_presentation','visible_change_or_feature','claim_link'))):
             raise ValueError('SHOT_VALUE_FACTS_REQUIRED')
         spans=row.get('evidence_intervals_us')
         if not isinstance(spans,list):raise ValueError('SHOT_VALUE_EVIDENCE_REQUIRED')

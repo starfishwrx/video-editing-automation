@@ -156,7 +156,10 @@ def policy_prompt(manifest: dict, *, include_presentation: bool = True) -> str:
     if context["category"] == "weipin":
         policy += ("\n裤型卫生巾按可见部位和动作分别判断：腰腹包覆或高腰看展开的腰头高度、前腹覆盖或试穿位置；"
                    "腰围弹力看两侧撑开腰头产生形变，宣称回弹还需看见松手回缩。"
-                   "仅托举、折叠裤体、拉裆部或扯外袋不能证明腰围弹力。亲肤柔软可用清楚的巾体面层抚触、轻捏或贴肤展示，揉包装不能代替。")
+                   "仅托举、折叠裤体、拉裆部或扯外袋不能证明腰围弹力。亲肤柔软要看清手接触白色内面。"
+                   "不磨腿看腿口及其接触边缘，要能从轮廓辨清是哪一个开口。透气和不闷的体验表达看巾体实际透光"
+                   "或面层孔洞；灯在旁边、包装印字或只举着裤体均缺少这项展示。"
+                   "本句说到具体部位和动作时，须在本句看到相应表现。")
     if context["category"] in {"zhipin", "weipin"}:
         policy += "\n本任务生效的品类制作与选镜合同（按口播含义适用，不能据此虚构画面）：\n" + json.dumps(
             context, ensure_ascii=False, sort_keys=True)
