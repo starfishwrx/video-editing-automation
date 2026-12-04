@@ -452,12 +452,12 @@ def _validate_render(scope: dict, video: Path) -> dict:
             "video_sha256": _file_hash(video), "output": output, "window_frames": counts}
 
 
-def _ensure_render(scope: dict, directory: Path, video: Path) -> None:
+def _ensure_render(scope: dict, directory: Path, video: Path) -> dict:
     proof_path = video.with_suffix(".render.json")
     if proof_path.is_file():
         proof = _read(proof_path)
         if _render_proof_valid(scope, video, proof):
-            return
+            return proof
         raise ValueError("CUT_RENDER_VALIDATION_CHANGED")
     if video.is_file():
         # Older unproven proxies sought to the next frame at fractional
@@ -468,12 +468,14 @@ def _ensure_render(scope: dict, directory: Path, video: Path) -> None:
                 raise ValueError("LEGACY_PROXY_FRACTIONAL_SEEK_UNPROVEN")
     else:
         _render(scope, video)
-    _write(proof_path, _validate_render(scope, video))
+    proof = _validate_render(scope, video)
+    _write(proof_path, proof)
+    return proof
 
 
-def _render_proof_valid(scope: dict, video: Path, proof: dict) -> bool:
+def _render_proof_valid(scope: dict, video: Path, proof: dict, *, output: dict | None = None) -> bool:
     try:
-        output = _probe_video(video)
+        output = output if output is not None else _probe_video(video)
         counts = proof["window_frames"]
         if (proof.get("schema") != "catalog-render-validation-v1" or proof.get("scope_sha256") != _digest(scope)
                 or proof.get("video_sha256") != _file_hash(video) or proof.get("output") != output
@@ -873,41 +875,6 @@ def _frame_valid(value: Any) -> bool:
                     and r["observation"].strip() for r in rows if isinstance(r, dict)))
 
 
-def _frame_sheet(directory: Path, video: Path, phases: list[dict]) -> tuple[Path, list[dict]]:
-    from PIL import Image, ImageDraw
-    ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise ValueError("FFMPEG_MISSING")
-    items = []
-    sheet = Image.new("RGB", (5 * 270, 2 * 510), "white")
-    draw = ImageDraw.Draw(sheet)
-    by_kind = {p["kind"]: p for p in phases}
-    for col, kind in enumerate(PHASES):
-        row = by_kind[kind]
-        for n, frac in enumerate((.2, .8)):
-            t = row["start_s"] + (row["end_s"] - row["start_s"]) * frac
-            path = directory / f"frame-{kind}-{n + 1}.jpg"
-            with tempfile.TemporaryDirectory(dir=directory) as temp:
-                fresh = Path(temp) / "frame.jpg"
-                cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.6f}",
-                       "-i", str(video), "-frames:v", "1", "-q:v", "2", str(fresh)]
-                proc = subprocess.run(cmd, capture_output=True, timeout=60)
-                if proc.returncode or not fresh.is_file() or not fresh.stat().st_size:
-                    raise ValueError("FRAME_EXTRACTION_FAILED")
-                _keep_bytes(path, fresh.read_bytes())
-            image = Image.open(path).convert("RGB")
-            image.thumbnail((270, 480))
-            sheet.paste(image, (col * 270 + (270-image.width)//2, n * 510 + 25))
-            draw.text((col * 270 + 3, n * 510 + 3), f"{kind} {n+1} {t:.2f}s", fill="black")
-            items.append({"kind": kind, "number": n + 1, "time_s": round(t, 6),
-                          "file": path.name, "sha256": _file_hash(path)})
-    output = directory / "phase-sheet.jpg"
-    buffer = io.BytesIO()
-    sheet.save(buffer, format="JPEG", quality=92)
-    _keep_bytes(output, buffer.getvalue())
-    return output, items
-
-
 def _short_sheet(directory: Path, video: Path, scope: dict) -> tuple[Path, list[dict]]:
     """Present bounded actual frames for clips rejected by video duration limits."""
     from PIL import Image, ImageDraw
@@ -1033,24 +1000,24 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
         existing = _read(result_path)
         video = directory / existing.get("video_file", "actual-cut.mp4")
         try:
-            _ensure_render(scope, directory, video)
+            verified_render = _ensure_render(scope, directory, video)
         except ValueError:
             if video.name == "actual-cut-aligned.mp4" or not video.is_file():
                 raise
             _keep_bytes(directory / ("legacy-" + video.stem + ".unit.json"), result_path.read_bytes())
             video = directory / "actual-cut-aligned.mp4"
-            _ensure_render(scope, directory, video)
+            verified_render = _ensure_render(scope, directory, video)
             reuse_result = False
     else:
         try:
-            _ensure_render(scope, directory, video)
+            verified_render = _ensure_render(scope, directory, video)
         except ValueError:
             # A pre-fix 10fps proxy can omit a real 30fps cut. Preserve it and
             # its request ledger; only an unreviewed unit may use a new proxy.
             if not video.is_file():
                 raise
             video = directory / "actual-cut-aligned.mp4"
-            _ensure_render(scope, directory, video)
+            verified_render = _ensure_render(scope, directory, video)
     # A failure and a pass are both terminal for identical content. A caller
     # cannot turn a failed cut into a pass by repeatedly asking the model.
     if reuse_result:
@@ -1060,7 +1027,7 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
             adjustment = _rule_adjustment(saved["review"], scope, saved.get("partial_review"))
             if adjustment is not None:
                 saved["rule_adjustment"] = adjustment
-        if saved.get("scope") != scope or not _verify_unit(saved, cache_root):
+        if saved.get("scope") != scope or not _verify_unit(saved, cache_root, verified_render=verified_render):
             raise ValueError("CACHED_UNIT_INVALID")
         needs_dense = (scope["kind"] == "group" and saved.get("status") == "UNCERTIFIED"
                        and _phase_candidate(saved.get("review") or {})
@@ -1192,47 +1159,59 @@ def _verify_failed_multi(directory: Path, name: str, *, prompt: str, files: list
         return False
 
 
-def _dense_mapping_valid(mapping: dict, directory: Path, video: Path, review: dict) -> bool:
+def _dense_mapping_valid(mapping: dict, directory: Path, video: Path, review: dict, *,
+                         probe: dict | None = None) -> bool:
     try:
         count = mapping["frame_count"]
         if (type(count) is not int or count <= 0 or mapping.get("fps") != FPS
-                or abs(count - _probe_video(video)["duration"] * FPS) > 1.01):
+                or abs(count - (probe if probe is not None else _probe_video(video))["duration"] * FPS) > 1.01):
             return False
         indices = _dense_indices(review, count)
         if set(mapping["phases"]) != set(PHASES):
             return False
+        hashes = {}
         for kind in PHASES:
             rows = mapping["phases"][kind]
             if [(r["index"], r["time_s"], r["file"]) for r in rows] != [
                     (i, i / FPS, f"dense{_proxy_suffix(video)}-frame-{i:03d}.jpg") for i in indices[kind]]:
                 return False
-            if any(_file_hash(directory / r["file"]) != r["sha256"] for r in rows):
-                return False
+            for row in rows:
+                if row["file"] not in hashes:
+                    hashes[row["file"]] = _file_hash(directory / row["file"])
+                if hashes[row["file"]] != row["sha256"]:
+                    return False
         return True
     except (KeyError, ValueError, TypeError, OSError):
         return False
 
 
-def _short_frames_valid(frames: Any, directory: Path, video: Path) -> bool:
+def _short_frames_valid(frames: Any, directory: Path, video: Path, count: int = 12, *,
+                        probe: dict | None = None) -> bool:
     try:
-        if not isinstance(frames, list) or len(frames) != 12:
+        if not isinstance(frames, list) or len(frames) != count:
             return False
         prefix = f"short-frame{_proxy_suffix(video)}-"
         raw_count = len(list(directory.glob(prefix + "[0-9][0-9][0-9].jpg")))
-        probe = _probe_video(video)
+        probe = probe if probe is not None else _probe_video(video)
         if raw_count != probe["frames"]:
             return False
-        indices = [round(i * (raw_count - 1) / 11) for i in range(12)]
+        indices = [round(i * (raw_count - 1) / (count - 1)) for i in range(count)]
         expected = [(i + 1, n, raw_count, round(n / probe["fps"], 6), f"{prefix}{n:03d}.jpg")
                     for i, n in enumerate(indices)]
         if [(r["number"], r["frame_index"], r["frame_count"], r["time_s"], r["file"]) for r in frames] != expected:
             return False
-        return all(_file_hash(directory / r["file"]) == r["sha256"] for r in frames)
+        hashes = {}
+        for row in frames:
+            if row["file"] not in hashes:
+                hashes[row["file"]] = _file_hash(directory / row["file"])
+            if hashes[row["file"]] != row["sha256"]:
+                return False
+        return True
     except (KeyError, OSError, ValueError, TypeError):
         return False
 
 
-def _verify_unit(unit: dict, cache_root: Path) -> bool:
+def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None = None) -> bool:
     try:
         scope = unit["scope"]
         key = _digest(scope)
@@ -1243,9 +1222,14 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
         if video_name not in {"actual-cut.mp4", "actual-cut-30.mp4", "actual-cut-aligned.mp4"}:
             return False
         video = directory / video_name
-        if _file_hash(video) != unit["video_sha256"]:
+        video_hash = _file_hash(video)
+        if video_hash != unit["video_sha256"]:
             return False
-        if not _render_proof_valid(scope, video, _read(video.with_suffix(".render.json"))):
+        # The earlier proof is reusable only within this locked review and only
+        # after hashing the video again. Every independent verification probes it.
+        probe = (verified_render["output"] if verified_render and verified_render.get("video_sha256") == video_hash
+                 else _probe_video(video))
+        if not _render_proof_valid(scope, video, _read(video.with_suffix(".render.json")), output=probe):
             return False
         prompt = (SENTENCE_PROMPT.format(text=" / ".join(scope["texts"]), product=scope["product"])
                   if scope["kind"] == "sentence" else GROUP_PROMPT.format(text=" / ".join(scope["texts"])))
@@ -1257,21 +1241,8 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
         if name.startswith("short-review"):
             short_frames = unit.get("short_frames")
             count = 12 if scope["kind"] == "sentence" else 20
-            prefix = f"short-frame{suffix}-"
-            raw_count = len(list(directory.glob(prefix + "[0-9][0-9][0-9].jpg")))
-            video_probe = _probe_video(video)
-            if raw_count != video_probe["frames"]:
+            if not _short_frames_valid(short_frames, directory, video, count, probe=probe):
                 return False
-            indices = [round(i * (raw_count - 1) / (count - 1)) for i in range(count)]
-            expected = [(i + 1, index, raw_count, round(index / video_probe["fps"], 6), f"{prefix}{index:03d}.jpg")
-                        for i, index in enumerate(indices)]
-            if (not isinstance(short_frames, list)
-                    or [(r.get("number"), r.get("frame_index"), r.get("frame_count"), r.get("time_s"), r.get("file"))
-                        for r in short_frames] != expected):
-                return False
-            for frame in short_frames:
-                if _file_hash(directory / frame["file"]) != frame["sha256"]:
-                    return False
             prompt = _short_prompt(scope, short_frames)
             request_prompt = _read(directory / f"{name}.request.json").get("prompt")
             if scope["kind"] == "sentence" and request_prompt == _short_prompt(scope, short_frames, legacy=True):
@@ -1295,7 +1266,7 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
             if partial is not None:
                 frames = unit.get("partial_frames")
                 if (not _partial_applicable(review, scope) or unit["calls"] != [name, partial_name]
-                        or not _short_frames_valid(frames, directory, video)):
+                        or not _short_frames_valid(frames, directory, video, probe=probe)):
                     return False
                 actual = _verify_call(directory, partial_name, expected_prompt=_partial_prompt(scope, frames),
                                       expected_media=f"short-sheet{suffix}.jpg", expected_kind="image")
@@ -1312,7 +1283,7 @@ def _verify_unit(unit: dict, cache_root: Path) -> bool:
         if dense_name in unit["calls"]:
             mapping = unit.get("dense_mapping")
             if (not isinstance(mapping, dict) or not _phase_candidate(review)
-                    or not _dense_mapping_valid(mapping, directory, video, review)):
+                    or not _dense_mapping_valid(mapping, directory, video, review, probe=probe)):
                 return False
             prompt = DENSE_PROMPT.format(mapping=json.dumps(mapping, ensure_ascii=False))
             files = [f"dense{suffix}-{kind}.jpg" for kind in PHASES]
@@ -1392,8 +1363,9 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
             return {"scope": scope, "key": _digest(scope), "status": "UNCERTIFIED", "error": str(exc)}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(run, scopes))
-    for result in results:
-        if "error" not in result and not _verify_unit(result, cache_root):
+        valid = list(pool.map(lambda result: "error" in result or _verify_unit(result, cache_root), results))
+    for result, verified in zip(results, valid, strict=True):
+        if not verified:
             result.update(status="UNCERTIFIED", error="LOCAL_EVIDENCE_VERIFICATION_FAILED")
     # Detect source/timeline changes during the model calls before returning.
     after = _load_current(draft, task)
@@ -1440,7 +1412,13 @@ def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Pa
                 or [r.get("scope") for r in groups] != group_scopes):
             return "UNCERTIFIED"
         results = sentences + groups
-        if not all(_verify_unit(r, cache_root) for r in results):
+        try:
+            workers = max(1, min(8, int(os.environ.get("JY_CATALOG_QC_WORKERS", "4"))))
+        except ValueError:
+            workers = 1
+        with ThreadPoolExecutor(max_workers=min(workers, max(1, len(results)))) as pool:
+            valid = list(pool.map(lambda r: _verify_unit(r, cache_root), results))
+        if not all(valid):
             return "UNCERTIFIED"
         statuses = [r["status"] for r in results]
         computed = "FAIL" if "FAIL" in statuses else "PASS" if statuses and all(x == "PASS" for x in statuses) else "UNCERTIFIED"

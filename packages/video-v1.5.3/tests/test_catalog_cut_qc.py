@@ -1,5 +1,6 @@
 """Offline synthetic tests; these fixtures are never production QC evidence."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -100,6 +101,8 @@ class CatalogCutQcTests(unittest.TestCase):
             first = qc.check(self.draft, self.task, self.report_dir)
             self.assertEqual(first["status"], "FAIL")
             self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
+            with mock.patch.dict(os.environ, {"JY_CATALOG_QC_WORKERS": "invalid"}):
+                self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
             self.assertEqual(len(self.calls), 3)
             # role inference is replayed by the shared client; simulate its cache
             # through _semantic_plan so this test observes sentence calls only.
@@ -116,6 +119,117 @@ class CatalogCutQcTests(unittest.TestCase):
             self.assertEqual(changed["status"], "FAIL")
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
+
+    def test_cached_review_rechecks_same_size_and_mtime_media(self):
+        probe = {"frames": 10, "duration": 1, "fps": 10}
+
+        def validate(scope, video):
+            return {"schema": "catalog-render-validation-v1", "scope_sha256": qc._digest(scope),
+                    "video_sha256": qc._file_hash(video), "output": probe, "window_frames": [10]}
+
+        with mock.patch.object(qc, "_settings", return_value={"endpoint": "https://example.test", "key": "synthetic", "model": qc.MODEL}), \
+             mock.patch.object(qc, "_render", side_effect=self.fake_render), \
+             mock.patch.object(qc, "_validate_render", side_effect=validate), \
+             mock.patch.object(qc, "_probe_video", return_value=probe), \
+             mock.patch.object(qc, "_short_sheet", side_effect=self.fake_short_sheet), \
+             mock.patch.object(qc.vision_client, "post_chat", side_effect=self.fake_post):
+            report = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(qc.report_status(report, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
+            unit = report["sentences"][0]
+            video = self.report_dir.parent.parent / "catalog_cut_cache" / unit["key"] / unit["video_file"]
+            before = video.stat()
+            video.write_bytes(b"x" * before.st_size)
+            os.utime(video, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(video.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(qc.report_status(report, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
+
+    def test_short_frame_references_are_each_checked_and_fresh(self):
+        video = self.root / "actual-cut.mp4"
+        video.write_bytes(b"synthetic")
+        _, frames = self.fake_short_sheet(self.root, video, {"kind": "sentence"})
+        probe = {"frames": 10, "duration": 1, "fps": 10}
+        with mock.patch.object(qc, "_file_hash", wraps=qc._file_hash) as hasher:
+            self.assertTrue(qc._short_frames_valid(frames, self.root, video, probe=probe))
+            self.assertEqual(hasher.call_count, 10)
+        group_frames = []
+        for i in range(20):
+            index = round(i * 9 / 19)
+            frame = self.root / f"short-frame-{index:03d}.jpg"
+            group_frames.append({"number": i + 1, "frame_index": index, "frame_count": 10,
+                                 "time_s": index / 10, "file": frame.name, "sha256": qc._file_hash(frame)})
+        self.assertTrue(qc._short_frames_valid(group_frames, self.root, video, 20, probe=probe))
+        duplicate = next(i for i, row in enumerate(frames) if row["file"] in {r["file"] for r in frames[:i]})
+        inconsistent = [dict(row) for row in frames]
+        inconsistent[duplicate]["sha256"] = "wrong"
+        self.assertFalse(qc._short_frames_valid(inconsistent, self.root, video, probe=probe))
+        frame = self.root / frames[0]["file"]
+        before = frame.stat()
+        frame.write_bytes(b"x" * before.st_size)
+        os.utime(frame, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertFalse(qc._short_frames_valid(frames, self.root, video, probe=probe))
+
+    def test_dense_overlapping_frames_are_rechecked_on_each_verification(self):
+        video = self.root / "actual-cut.mp4"
+        video.write_bytes(b"synthetic")
+        review = {"phases": [{"kind": kind, "start_s": 0, "end_s": .9} for kind in qc.PHASES]}
+        indices = qc._dense_indices(review, 10)
+        for i in range(10):
+            (self.root / f"dense-frame-{i:03d}.jpg").write_bytes(bytes([i]))
+        mapping = {"frame_count": 10, "fps": qc.FPS, "phases": {
+            kind: [{"index": i, "time_s": i / qc.FPS, "file": f"dense-frame-{i:03d}.jpg",
+                    "sha256": qc._file_hash(self.root / f"dense-frame-{i:03d}.jpg")} for i in indices[kind]]
+            for kind in qc.PHASES}}
+        probe = {"frames": 10, "duration": 1, "fps": 10}
+        with mock.patch.object(qc, "_file_hash", wraps=qc._file_hash) as hasher:
+            self.assertTrue(qc._dense_mapping_valid(mapping, self.root, video, review, probe=probe))
+            self.assertEqual(hasher.call_count, 10)
+        mapping["phases"]["result"][0]["sha256"] = "wrong"
+        self.assertFalse(qc._dense_mapping_valid(mapping, self.root, video, review, probe=probe))
+        mapping["phases"]["result"][0]["sha256"] = mapping["phases"]["pour"][0]["sha256"]
+        frame = self.root / mapping["phases"]["pour"][0]["file"]
+        before = frame.stat()
+        frame.write_bytes(b"x" * before.st_size)
+        os.utime(frame, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertFalse(qc._dense_mapping_valid(mapping, self.root, video, review, probe=probe))
+
+    def test_legacy_phase_review_remains_verifiable_and_rejects_changed_frame(self):
+        phases = [{"kind": k, "start_s": a, "end_s": b, "observation": "合成测试"}
+                  for k, a, b in [("pour", 0., .5), ("absorb", .5, 1.), ("press", 1., 1.5),
+                                  ("lift", 1.5, 1.8), ("result", 1.8, 2.4)]]
+        review = {"verdict": "complete", "same_experiment": True, "tissue_outcome": "clean",
+                  "observation": "合成", "phases": phases}
+        frame_review = {"tissue_outcome": "clean", "checks": [
+            {"kind": kind, "visible": True, "observation": "合成帧"} for kind in qc.PHASES]}
+        scope = {"schema": qc.SCHEMA, "model": qc.MODEL, "kind": "group", "texts": ["不反渗"],
+                 "start": 0, "end": 2500000}
+        key = qc._digest(scope)
+        directory = self.root / key
+        directory.mkdir()
+        video = directory / "actual-cut.mp4"
+        video.write_bytes(b"synthetic video")
+        save(video.with_suffix(".render.json"), {"synthetic": True})
+        save(directory / "video-review.request.json", {"prompt": "unused"})
+        frames = []
+        for phase in phases:
+            for number, fraction in enumerate((.2, .8), 1):
+                point = phase["start_s"] + (phase["end_s"] - phase["start_s"]) * fraction
+                path = directory / f"frame-{phase['kind']}-{number}.jpg"
+                path.write_bytes(b"synthetic frame")
+                frames.append({"kind": phase["kind"], "number": number, "time_s": round(point, 6),
+                               "file": path.name, "sha256": qc._file_hash(path)})
+        unit = {"scope": scope, "key": key, "video_file": video.name, "video_sha256": qc._file_hash(video),
+                "calls": ["video-review", "frame-review"], "review": review, "frame_review": frame_review,
+                "frames": frames, "status": "PASS"}
+
+        def verify_call(directory, name, **kwargs):
+            return review if name == "video-review" else frame_review
+
+        with mock.patch.object(qc, "_probe_video", return_value={"frames": 25, "duration": 2.5, "fps": 10}), \
+             mock.patch.object(qc, "_render_proof_valid", return_value=True), \
+             mock.patch.object(qc, "_verify_call", side_effect=verify_call):
+            self.assertTrue(qc._verify_unit(unit, self.root))
+            (directory / frames[0]["file"]).write_bytes(b"changed")
+            self.assertFalse(qc._verify_unit(unit, self.root))
 
     def test_paper_performance_still_needs_sentence_qc_without_weipin_group(self):
         task = {**self.task, "category": "纸品"}
