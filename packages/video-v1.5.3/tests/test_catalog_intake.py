@@ -134,7 +134,7 @@ class CatalogIntakeTests(unittest.TestCase):
         from orchestrator.audio import voice_tts
         with mock.patch.object(voice_tts, "_cache_name", return_value=raw.name), \
              mock.patch.object(voice_tts, "_post_name", return_value=processed), \
-             mock.patch.object(catalog_intake.subprocess, "run", return_value=SimpleNamespace(stdout=b"\x01\x00" * 48000)):
+             mock.patch.object(catalog_intake._MediaCommands, "read", return_value=b"\x01\x00" * 48000):
             self.assertEqual(catalog_intake.windows_check(self.task, self.draft)["status"], "PASS")
             marker.write_text("edge\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "TTS_PROVENANCE_INVALID"):
@@ -240,7 +240,7 @@ class CatalogIntakeTests(unittest.TestCase):
     def test_concurrent_checks_share_a_bounded_media_limit_without_reusing_results(self):
         lock = threading.Lock()
         active, peak, calls = 0, 0, []
-        def probe(path, kind, ffprobe):
+        def probe(path, kind, ffprobe, commands):
             nonlocal active, peak
             with lock:
                 active += 1
@@ -260,25 +260,55 @@ class CatalogIntakeTests(unittest.TestCase):
         self.assertGreaterEqual(peak, 2)
         self.assertLessEqual(peak, catalog_intake._MEDIA_WORKERS)
 
-    def test_failed_media_returns_before_another_inflight_probe_finishes(self):
-        stalled = threading.Event()
-        release = threading.Event()
+    def test_failed_or_closed_media_check_releases_inflight_file_before_return(self):
+        child = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "with open(sys.argv[1], 'rb'):\n"
+            "    Path(sys.argv[2]).touch()\n"
+            "    deadline = time.monotonic() + 15\n"
+            "    while not Path(sys.argv[3]).exists() and time.monotonic() < deadline: time.sleep(0.02)\n"
+        )
+        for fail_first in (True, False):
+            with self.subTest(fail_first=fail_first):
+                media = self.root / f"input-{fail_first}.wav"
+                media.write_bytes(b"fixture")
+                ready = media.with_suffix(".ready")
+                release = media.with_suffix(".release")
+                opened = threading.Event()
 
-        def probe(index):
-            if index == 0:
-                self.assertTrue(stalled.wait(5))
-                raise ValueError("invalid first media")
-            stalled.set()
-            release.wait(5)
+                def probe(index, commands):
+                    if index == 1:
+                        return commands.read([sys.executable, "-c", child, str(media), str(ready), str(release)])
+                    deadline = time.monotonic() + 8
+                    while not ready.exists():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("child did not open media")
+                        time.sleep(0.01)
+                    opened.set()
+                    if fail_first:
+                        raise ValueError("invalid first media")
+                    return "first"
 
-        with ThreadPoolExecutor(max_workers=1) as caller:
-            result = caller.submit(list, catalog_intake._ordered_media_results(probe, [0, 1]))
-            try:
-                self.assertTrue(stalled.wait(5))
-                with self.assertRaisesRegex(ValueError, "invalid first media"):
-                    result.result(timeout=2)
-            finally:
-                release.set()
+                def consume_first():
+                    results = catalog_intake._ordered_media_results(probe, [0, 1])
+                    try:
+                        return next(results)
+                    finally:
+                        results.close()
+
+                with ThreadPoolExecutor(max_workers=1) as caller:
+                    result = caller.submit(consume_first)
+                    try:
+                        self.assertTrue(opened.wait(10))
+                        if fail_first:
+                            with self.assertRaisesRegex(ValueError, "invalid first media"):
+                                result.result(timeout=3)
+                        else:
+                            self.assertEqual(result.result(timeout=3), "first")
+                        media.unlink()
+                    finally:
+                        release.touch()
 
     def test_repeated_source_is_probed_once_but_every_window_is_checked(self):
         shot = self.timeline["shots"][0]
