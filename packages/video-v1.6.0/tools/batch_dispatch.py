@@ -96,7 +96,10 @@ def formal_delivery_count(receipt: dict, task: dict | None = None) -> int:
 
 
 def _qc_pending(task: dict, work: Path) -> bool:
-    done = _read(work / task["record_id"] / "done.json")
+    directory = work / task["record_id"]
+    if "catalog_draft" in task and not (directory / "eval" / "active_contract.json").is_file():
+        return False
+    done = _read(directory / "done.json")
     if done.get("resume_stage") == "qc":
         return True
     if done.get("drafts"):

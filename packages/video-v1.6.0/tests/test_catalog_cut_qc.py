@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -90,6 +91,7 @@ class CatalogCutQcTests(unittest.TestCase):
                            "time_s": index / 10, "file": path.name, "sha256": qc._file_hash(path)})
         return sheet, frames
 
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 1))
     def test_current_evidence_bound_and_fail_is_not_reasked(self):
         with mock.patch.object(qc, "_settings", return_value={"endpoint": "https://example.test", "key": "synthetic", "model": qc.MODEL}), \
              mock.patch.object(qc, "_render", side_effect=self.fake_render), \
@@ -127,6 +129,7 @@ class CatalogCutQcTests(unittest.TestCase):
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
 
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 1))
     def test_cached_review_rechecks_same_size_and_mtime_media(self):
         probe = {"frames": 10, "duration": 1, "fps": 10}
 
@@ -361,17 +364,60 @@ class CatalogCutQcTests(unittest.TestCase):
 
     def test_fractional_source_start_keeps_current_displayed_frame(self):
         item = {"path": "synthetic", "sha256": "identity", "source_start": 353734, "source_end": 566667}
-        with mock.patch.object(qc, "_source_timing", return_value=(30., 1.)):
-            seek, offset = qc._source_seek(item, 2.5)
+        with mock.patch.object(qc, "_source_timing", return_value=qc._SourceClock(30., 1.)):
+            seek, offset, _ = qc._source_seek(item, 2.5)
         self.assertAlmostEqual(seek, 10 / 30)
         self.assertAlmostEqual(offset, (.353734 - 10/30) * 2.5)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_vfr_cut_uses_the_frame_displayed_inside_a_long_gap(self):
+        source = self.root / "vfr.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x96:r=10:d=1",
+                        "-vf", "drawbox=color=blue:t=fill:enable='gte(n,4)',select='eq(n,0)+gte(n,4)'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", "-an", str(source)], check=True)
+        for start, colors in ((100000, [0, 0, 0]), (399000, [0, 2, 2]), (400000, [2, 2, 2])):
+            item = {"path": str(source), "sha256": qc._file_hash(source), "target_start": 0, "target_end": 100000,
+                    "source_start": start, "source_end": start + 200000, "source_clock": "presentation-times-v1"}
+            scope = {"start": 0, "end": 100000, "windows": [item]}
+            output = self.root / f"cut-{start}.mp4"
+            proof = qc._ensure_render(scope, self.root, output)
+            self.assertEqual(proof["output"]["frames"], 3)
+            pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output), "-vf", "scale=1:1",
+                                              "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            self.assertEqual(len(pixels), 9)
+            for index, color in enumerate(colors):
+                pixel = 3 * index
+                self.assertGreater(pixels[pixel + color], 200)
+                self.assertLess(pixels[pixel + 2 - color], 30)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_one_dropped_frame_seeks_the_displayed_frame_and_rekeys_only_affected_qc(self):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=48x80:r=30:d=67",
+                        "-vf", "drawbox=color=blue:t=fill:enable='gte(n,900)',select='not(eq(n,900))'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", str(self.media[0])], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=48x80:r=30:d=1",
+                        "-c:v", "libx264", str(self.media[1])], check=True)
+        current = qc._load_current(self.draft, self.task)
+        legacy = dict(current, cuts=[{k: v for k, v in row.items() if k != "source_clock"} for row in current["cuts"]])
+        for index, changed in ((1, True), (2, False)):
+            scope = qc._scope(self.task, current, [index], "sentence")
+            self.assertEqual(scope != qc._scope(self.task, legacy, [index], "sentence"), changed)
+        window = dict(current["sentences"][0]["windows"][0], target_end=100000, source_start=30010000,
+                      source_end=30110000)
+        output = self.root / "rare-cut.mp4"
+        qc._ensure_render({"start": 0, "end": 100000, "windows": [window]}, self.root, output)
+        pixels = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(output), "-vf", "scale=1:1",
+                                          "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+        self.assertEqual(len(pixels), 9)
+        self.assertGreater(pixels[0], 200)
+        self.assertGreater(pixels[5], 200)
 
     def test_truncated_source_window_cannot_supply_full_cut(self):
         scope = {"start": 0, "end": 1000000, "windows": [{"target_start": 0, "target_end": 1000000,
                  "source_start": 0, "source_end": 1000000, "path": str(self.media[0])}]}
         output = SimpleNamespace(returncode=0, stdout=b"frame=1\nprogress=end\n")
         with mock.patch.object(qc, "_probe_video", return_value={"frames": 10, "duration": 1, "fps": 10}), \
-             mock.patch.object(qc, "_source_seek", return_value=(0, 0)), \
+             mock.patch.object(qc, "_source_seek", return_value=(0, 0, 1)), \
              mock.patch.object(qc.shutil, "which", return_value="ffmpeg"), \
              mock.patch.object(qc.subprocess, "run", return_value=output):
             with self.assertRaisesRegex(ValueError, "CUT_SOURCE_WINDOW_FRAME_COVERAGE_INCOMPLETE"):

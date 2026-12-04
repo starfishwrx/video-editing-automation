@@ -139,7 +139,8 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
         return None, "TASK_INPUT_CHANGED_REQUIRES_RESET"
     if done.get("status") == "OK":
         return None, "ALREADY_COMPLETED"
-    if done.get("drafts"):
+    contract_missing = "catalog_draft" in task and not (directory / "eval" / "active_contract.json").is_file()
+    if done.get("drafts") and not contract_missing:
         drafts = done["drafts"]
         if not isinstance(drafts, list) or not all(_safe_name(name) for name in drafts):
             return None, "INVALID_RETAINED_DRAFT_NAMES"

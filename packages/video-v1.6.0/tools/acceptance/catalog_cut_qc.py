@@ -11,7 +11,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -177,6 +179,8 @@ def _load_current(draft: Path, task: dict) -> dict:
         source_start, source_end = _interval(segment, "source_timerange")
         cuts.append({"start": start, "end": end, "source_start": source_start,
                      "source_end": source_end, "path": p, "sha256": sources[p]})
+        if _source_timing(p, sources[p]).frames:
+            cuts[-1]["source_clock"] = "presentation-times-v1"
     cuts.sort(key=lambda x: (x["start"], x["end"]))
     for left, right in zip(cuts, cuts[1:]):
         if abs(right["start"] - left["end"]) > 50_000:
@@ -227,6 +231,8 @@ def _windows(cuts: list[dict], start: int, end: int) -> list[dict]:
         src_hi = round(cut["source_start"] + (hi - cut["start"]) * scale)
         windows.append({"target_start": lo, "target_end": hi, "source_start": src_lo,
                         "source_end": src_hi, "path": cut["path"], "sha256": cut["sha256"]})
+        if "source_clock" in cut:
+            windows[-1]["source_clock"] = cut["source_clock"]
         cursor = hi
     if not windows or end - cursor > 50_000:
         raise ValueError("SENTENCE_VIDEO_MISSING")
@@ -290,6 +296,14 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str) -> dict:
             "start": start, "end": end, "windows": windows}
 
 
+def _cut_filters(item: dict, factor: float, shift: float, fps: int) -> tuple[str, str]:
+    timing = f"setpts=(PTS-STARTPTS)*{factor:.9f}-{shift:.9f}/TB"
+    sampling = f"fps={fps}:start_time=0"
+    if item.get("source_clock"):
+        return "settb=AVTB," + timing, sampling + ":round=up"
+    return timing, sampling
+
+
 def _render(scope: dict, output: Path) -> None:
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
     ffprobe = os.environ.get("JY_FFPROBE") or shutil.which("ffprobe")
@@ -298,24 +312,26 @@ def _render(scope: dict, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.stem + ".partial" + output.suffix)
     command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
-    filters = []
+    filters, continuous = [], []
     for i, item in enumerate(scope["windows"]):
         source_start = item["source_start"] / 1e6
         source_duration = (item["source_end"] - item["source_start"]) / 1e6
         target_duration = (item["target_end"] - item["target_start"]) / 1e6
         if source_duration <= 0 or target_duration <= 0:
             raise ValueError("INVALID_RENDER_WINDOW")
-        seek, shift = _source_seek(item, target_duration / source_duration)
-        command += ["-ss", f"{seek:.9f}", "-t", f"{item['source_end']/1e6-seek:.9f}", "-i", item["path"]]
+        seek, shift, read_duration = _source_seek(item, target_duration / source_duration)
+        command += ["-ss", f"{seek:.9f}", "-t", f"{read_duration:.9f}", "-i", item["path"]]
         factor = target_duration / source_duration
-        filters.append(f"[{i}:v]setpts=(PTS-STARTPTS)*{factor:.9f}-{shift:.9f}/TB,fps={RENDER_FPS}:start_time=0,"
-                       f"trim=duration={target_duration:.9f},setpts=PTS-STARTPTS,"
-                       f"scale=540:960:force_original_aspect_ratio=decrease,"
-                       f"pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]")
+        timing, sampling = _cut_filters(item, factor, shift, RENDER_FPS)
+        tail = (f"trim=duration={target_duration:.9f},setpts=PTS-STARTPTS,"
+                f"scale=540:960:force_original_aspect_ratio=decrease,"
+                f"pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]")
+        filters.append(f"[{i}:v]{timing},{sampling},{tail}")
+        continuous.append(filters[-1] if item.get("source_clock") else f"[{i}:v]{timing},{tail}")
     links = "".join(f"[v{i}]" for i in range(len(scope["windows"])))
     expected = (scope["end"] - scope["start"]) / 1e6
     for globally_aligned in (False, True):
-        graph = ([f.replace(f",fps={RENDER_FPS}:start_time=0,", ",") for f in filters] if globally_aligned else list(filters))
+        graph = list(continuous if globally_aligned else filters)
         if globally_aligned:
             graph.extend([f"{links}concat=n={len(scope['windows'])}:v=1:a=0[cat]", f"[cat]fps={RENDER_FPS}[out]"])
         else:
@@ -360,34 +376,74 @@ def _probe_video(video: Path) -> dict:
         raise ValueError("CUT_VIDEO_PROBE_FAILED") from None
 
 
+@dataclass(frozen=True)
+class _SourceClock:
+    rate: float
+    duration: float
+    offset: float = 0
+    frames: tuple[int, ...] = ()
+
+
 @lru_cache(maxsize=256)
-def _source_timing(path: str, sha256: str) -> tuple[float, float]:
-    ffprobe = os.environ.get("JY_FFPROBE") or shutil.which("ffprobe")
+def _source_timing(path: str, sha256: str, ffprobe: str | None = None) -> _SourceClock:
+    ffprobe = ffprobe or os.environ.get("JY_FFPROBE") or os.environ.get("FFPROBE_BIN") or shutil.which("ffprobe")
     if not ffprobe:
         raise ValueError("FFPROBE_MISSING")
-    proc = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                           "stream=duration,avg_frame_rate,r_frame_rate,start_time", "-of", "json", path],
-                          capture_output=True, timeout=60)
+    cmd = [ffprobe, "-v", "error", "-select_streams", "v:0", "-of", "json", "-show_entries"]
+    fields = ("stream=duration,r_frame_rate,time_base,codec_name,nb_frames,start_time:"
+              "format=start_time,format_name:packet=pts,duration,flags")
+    proc = subprocess.run([*cmd, fields, path], capture_output=True, timeout=120, check=True)
     try:
-        stream = json.loads(proc.stdout)["streams"][0]
-        rate = float(Fraction(stream["avg_frame_rate"]))
+        data = json.loads(proc.stdout)
+        stream = data["streams"][0]
         nominal = float(Fraction(stream["r_frame_rate"]))
-        duration = float(stream["duration"])
-        if (proc.returncode or rate <= 0 or nominal <= 0 or duration <= 0 or abs(rate - nominal) / nominal > .001
-                or abs(float(stream.get("start_time") or 0)) > .001):
+        unit = Fraction(stream["time_base"])
+        fmt = data.get("format") or {}
+        packets = data.get("packets") or []
+        indexed = ("mov" in fmt.get("format_name", "").split(",") and stream.get("codec_name") in {"h264", "hevc"}
+                   and len(packets) == int(stream.get("nb_frames") or 0) and packets
+                   and all("pts" in row and "D" not in row.get("flags", "") for row in packets))
+        if indexed:
+            ordered = sorted(packets, key=lambda row: int(row["pts"]))
+            points = [int(row["pts"]) for row in ordered]
+            last_duration = ordered[-1].get("duration")
+        else:
+            decoded = subprocess.run([*cmd, "frame=best_effort_timestamp,duration,pkt_duration", path],
+                                     capture_output=True, timeout=180, check=True)
+            frames = json.loads(decoded.stdout)["frames"]
+            points = [int(row["best_effort_timestamp"]) for row in frames]
+            last_duration = frames[-1].get("duration") or frames[-1].get("pkt_duration")
+        origin = points[0] * unit
+        offset = float(origin) - float(fmt.get("start_time") or 0)
+        frames_us = tuple(round((pts - points[0]) * unit * 1_000_000) for pts in points)
+        duration = (float(stream["duration"]) if stream.get("duration")
+                    else float((points[-1] - points[0] + int(last_duration)) * unit))
+        if (unit <= 0 or nominal <= 0 or not math.isfinite(duration) or frames_us[-1] >= duration * 1e6
+                or any(a >= b for a, b in zip(frames_us, frames_us[1:])) or offset < -.001):
             raise ValueError
-        return nominal, duration
+        if (abs(origin) <= .000001 and abs(offset) <= .000001 and
+                all(abs(pts - i * 1e6 / nominal) <= 1 for i, pts in enumerate(frames_us))):
+            return _SourceClock(nominal, duration)
+        return _SourceClock(nominal, duration, max(0., offset), frames_us)
     except (ValueError, KeyError, TypeError, ZeroDivisionError, IndexError):
         raise ValueError("SOURCE_FRAME_CLOCK_UNSUPPORTED") from None
 
 
-def _source_seek(item: dict, factor: float) -> tuple[float, float]:
-    rate, duration = _source_timing(item["path"], item["sha256"])
+def _source_seek(item: dict, factor: float) -> tuple[float, float, float]:
+    clock = _source_timing(item["path"], item["sha256"])
     start, end = item["source_start"] / 1e6, item["source_end"] / 1e6
-    if not 0 <= start < end <= duration + .001:
+    if not 0 <= start < end <= clock.duration + .001:
         raise ValueError("SOURCE_WINDOW_OUTSIDE_MEDIA")
-    seek = math.floor(start * rate + 1e-7) / rate
-    return seek, (start - seek) * factor
+    if not clock.frames:
+        seek = math.floor(start * clock.rate + 1e-7) / clock.rate
+        return seek, (start - seek) * factor, end - seek
+    frame = clock.frames[bisect_right(clock.frames, item["source_start"]) - 1] / 1e6
+    following = bisect_left(clock.frames, item["source_end"])
+    read_end = clock.duration
+    if following < len(clock.frames):
+        read_end = min(read_end, clock.frames[following] / 1e6 + 1 / clock.rate)
+    seek = max(0., clock.offset + frame - .000001)
+    return seek, (start - frame) * factor, clock.offset + read_end - seek
 
 
 def _validate_render(scope: dict, video: Path) -> dict:
@@ -410,10 +466,11 @@ def _validate_render(scope: dict, video: Path) -> dict:
         if source_duration <= 0 or target_duration <= 0:
             raise ValueError("CUT_WINDOW_RANGE_INVALID")
         factor = target_duration / source_duration
-        seek, shift = _source_seek(item, factor)
+        seek, shift, read_duration = _source_seek(item, factor)
+        timing, sampling = _cut_filters(item, factor, shift, render_fps)
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{seek:.9f}",
-               "-t", f"{item['source_end']/1e6-seek:.9f}", "-i", item["path"], "-vf",
-               f"setpts=(PTS-STARTPTS)*{factor:.9f}-{shift:.9f}/TB,fps={render_fps}:start_time=0,trim=duration={target_duration:.9f}",
+               "-t", f"{read_duration:.9f}", "-i", item["path"], "-vf",
+               f"{timing},{sampling},trim=duration={target_duration:.9f}",
                "-an", "-progress", "pipe:1", "-f", "null", "-"]
         proc = subprocess.run(cmd, capture_output=True, timeout=120)
         frames = re.findall(rb"(?:^|\n)frame=\s*(\d+)", proc.stdout)
@@ -1355,5 +1412,5 @@ def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Pa
         statuses = [r["status"] for r in results]
         computed = "FAIL" if "FAIL" in statuses else "PASS" if statuses and all(x == "PASS" for x in statuses) else "UNCERTIFIED"
         return computed if report.get("status") == computed else "UNCERTIFIED"
-    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
         return "UNCERTIFIED"

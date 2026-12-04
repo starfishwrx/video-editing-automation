@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261204-source-windows 主轨剪口的画面余量
+
+- status: OPEN
+- hits: 1
+- 核对可编辑性时，在打包后的主轨上同时读回素材全长、源入点和出点。两个镜头即使播放同样长，交付短片只能使用文件内留下的帧。[长素材打包回归](packages/video-v1.6.0/tests/test_catalog_intake.py)
+
 ### L-20261204-cli-help 命令帮助读取源码说明
 
 - status: OPEN

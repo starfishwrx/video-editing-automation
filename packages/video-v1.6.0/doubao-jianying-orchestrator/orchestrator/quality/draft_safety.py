@@ -426,7 +426,7 @@ def _audio_video_bound_issues(draft):
             for name, end in audio_ends if end > video_end]
 
 
-def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
+def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0, draft_id: str = "",
                    remove_missing: bool = False) -> None:
     meta_path = drafts_root / "root_meta_info.json"
     if not meta_path.exists():
@@ -434,9 +434,13 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
 
     def mutate(meta):
         if not isinstance(meta, dict):
+            if draft_id:
+                raise ValueError("DRAFT_ROOT_INDEX_INVALID")
             raise SkipUpdate
         store = meta.get("all_draft_store")
         if not isinstance(store, list):
+            if draft_id:
+                raise ValueError("DRAFT_ROOT_INDEX_INVALID")
             raise SkipUpdate
 
         if remove_missing:
@@ -449,6 +453,10 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
             store[:] = kept
 
         draft_dir = drafts_root / draft_name
+        entries = [e for e in store if e.get("draft_name") == draft_name]
+        if draft_id and len(entries) == 1 and entries[0].get("draft_id") == draft_id and (
+                entries[0].get("draft_fold_path") == str(draft_dir) and entries[0].get("tm_duration") == duration_us):
+            raise SkipUpdate
         store[:] = [e for e in store if e.get("draft_name") != draft_name]
         template = next((json.loads(json.dumps(e)) for e in store if e.get("draft_fold_path")), {})
         entry = template or {}
@@ -463,6 +471,8 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
             "tm_duration": int(duration_us),
             "tm_draft_modified": now,
         })
+        if draft_id:
+            entry.update(draft_id=draft_id, tm_draft_create=now)
         entry.setdefault("tm_draft_create", now)
         store.insert(0, entry)
         return meta
@@ -470,4 +480,6 @@ def sync_root_meta(drafts_root: Path, draft_name: str, *, duration_us: int = 0,
     try:
         locked_json_update(meta_path, mutate, indent=None)
     except Exception:
+        if draft_id:
+            raise
         return

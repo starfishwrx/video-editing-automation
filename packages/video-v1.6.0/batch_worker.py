@@ -992,6 +992,13 @@ def _frozen_shot_note_overrides(task_dir: pathlib.Path, task: dict, remark_field
     return result
 
 
+def _package_validator(task: dict):
+    if "catalog_draft" in task:
+        from tools.acceptance.catalog_draft import validate_package
+        return validate_package
+    return validate_draft_package
+
+
 def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
                          qc_reports: list[dict], delivery_receipts: list[dict] | None = None, *,
                          context: DeliveryContext | None = None) -> dict:
@@ -1005,7 +1012,7 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
     ship = (lambda *args, **kwargs: ship_one(*args, context=context, **kwargs)) if explicit else ship_one
     return acceptance_finalization.finalize_closed_loop(
         task_dir, task, drafts, qc_reports, delivery_receipts, context=context,
-        read_json=_read_json, evaluate=evaluate, validate_package=validate_draft_package,
+        read_json=_read_json, evaluate=evaluate, validate_package=_package_validator(task),
         ship=ship, run=subprocess.run, verify_shared=verify_shared, tree_identity=tree_identity)
 
 
@@ -1014,7 +1021,7 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
     runtime_root = context.runtime_root if context else pathlib.Path(os.environ.get("JY_EVAL_RUNTIME_ROOT", str(PIPE_ROOT)))
     return task_review.evaluate_task(
         task_dir, task, drafts, qc_reports, frozen, draft_root=context.draft_root if context else DRAFTS,
-        runtime_root=runtime_root, package_validator=validate_draft_package,
+        runtime_root=runtime_root, package_validator=_package_validator(task),
         read_json=_read_json)
 
 

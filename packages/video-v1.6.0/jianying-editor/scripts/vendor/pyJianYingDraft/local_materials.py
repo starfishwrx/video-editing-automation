@@ -75,7 +75,7 @@ class VideoMaterial:
                 parsed_duration = info.video_tracks[0].duration
 
                 if parsed_duration:
-                    self.duration = int(parsed_duration * 1e3)
+                    self.duration = int(float(parsed_duration) * 1e3)
                 else:
                     if duration is not None:
                         self.duration = duration
