@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261204-media-fixture Windows 媒体夹具的清理顺序
+
+- status: OPEN
+- hits: 1
+- 媒体校验可能在其他探测结束前返回首个错误。使用真实文件的测试应先等待自己的读取任务退出，再删除临时目录。[对应回归](packages/video-v1.5.3/tests/test_catalog_intake.py)
+
 ### L-20261204-catalog-verification 并行复核中的失败顺序
 
 - status: OPEN

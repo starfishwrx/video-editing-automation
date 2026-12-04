@@ -196,7 +196,16 @@ class CatalogIntakeTests(unittest.TestCase):
         shutil.copyfile(self.video, copied)
         self.draft_json["materials"]["videos"][0]["path"] = str(copied)
         put(self.draft / "draft_info.json", self.draft_json)
-        with mock.patch.object(catalog_intake, "_media_probe", side_effect=self.real_media_probe):
+
+        def fixture_pool(*args, **kwargs):
+            pool = ThreadPoolExecutor(*args, **kwargs)
+            self.addCleanup(pool.shutdown, wait=True)
+            return pool
+
+        with (
+            mock.patch.object(catalog_intake, "ThreadPoolExecutor", side_effect=fixture_pool),
+            mock.patch.object(catalog_intake, "_media_probe", side_effect=self.real_media_probe),
+        ):
             self.assertEqual(catalog_intake.windows_check(self.task, self.draft)["status"], "PASS")
             metadata = self.draft / "draft_meta_info.json"
             metadata_bytes = metadata.read_bytes()
