@@ -499,7 +499,11 @@ def _short_sentence_merges(manifest: dict) -> dict:
     for index, (left, right) in enumerate(zip(segments, segments[1:])):
         text, following = left["text"], right["text"]
         if (not isinstance(text, str) or not isinstance(following, str)
-                or len(text.strip()) > 12 or not text.rstrip().endswith(("，", ",", "、"))):
+                or not text.rstrip().endswith(("，", ",", "、"))):
+            continue
+        forward = len(text.strip()) <= 12
+        short_tail = index == len(segments) - 2 and len(following.strip()) <= 12
+        if not (forward or short_tail):
             continue
         parts = [row["text"] for row in segments]
         parts[index:index + 2] = [text + following]
@@ -510,7 +514,10 @@ def _short_sentence_merges(manifest: dict) -> dict:
         merged = checked[index]["text"]
         if merged != text + following:
             continue
-        candidates[timing_contract.sentence_key(left, index + 1)] = (index, checked)
+        if forward:
+            candidates[timing_contract.sentence_key(left, index + 1)] = (index, checked)
+        if short_tail:
+            candidates[timing_contract.sentence_key(right, index + 2)] = (index, checked)
     return candidates
 
 

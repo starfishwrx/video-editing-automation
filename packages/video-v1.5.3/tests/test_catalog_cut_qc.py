@@ -117,6 +117,26 @@ class CatalogCutQcTests(unittest.TestCase):
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
 
+    def test_paper_performance_still_needs_sentence_qc_without_weipin_group(self):
+        task = {**self.task, "category": "纸品"}
+        sentence = {"index": 1, "text": "吸水能力强", "start": 0, "end": 1000000}
+        current = {"sentences": [sentence], "script_sha256": "script",
+                   "timeline_sha256": "timeline", "sources": [], "track_counts": {}}
+        scope = {"kind": "sentence", "indices": [1]}
+        with mock.patch.object(qc, "_load_current", return_value=current), \
+             mock.patch.object(qc, "_settings"), \
+             mock.patch.object(qc, "_semantic_plan") as plan, \
+             mock.patch.object(qc, "_scope", return_value=scope), \
+             mock.patch.object(qc, "_review", return_value={"scope": scope, "status": "FAIL"}), \
+             mock.patch.object(qc, "_verify_unit", return_value=True):
+            report = qc.check(self.draft, task, self.report_dir)
+            plan.assert_not_called()
+            self.assertEqual(report["groups"], [])
+            self.assertEqual(report["sentences"][0]["status"], "FAIL")
+            self.assertEqual(qc.report_status(report, draft=self.draft, task=task, report_dir=self.report_dir), "FAIL")
+            report["group_coverage"] = [[1]]
+            self.assertEqual(qc.report_status(report, draft=self.draft, task=task, report_dir=self.report_dir), "UNCERTIFIED")
+
     def test_absorption_group_uses_semantics_and_covers_explicit_statement(self):
         sentences = [{"index": i, "text": t} for i, t in enumerate(
             ["中凸吸收芯", "量大那几天", "也不用担心", "一吸到底", "不反渗", "活动囤货"], 1)]

@@ -29,6 +29,7 @@ if str(_ORCHESTRATOR) not in sys.path:
     sys.path.insert(0, str(_ORCHESTRATOR))
 
 from orchestrator.runtime import draft_documents
+from orchestrator import rulepack
 from orchestrator.vision import vision_client
 
 SCHEMA = "catalog-cut-qc-v2"
@@ -593,6 +594,12 @@ def _semantic_plan(cache_root: Path, current: dict) -> dict:
     if not _roles_valid(result, sentences):
         raise ValueError("INVALID_GROUP_ROLE_RESPONSE")
     return {"roles": result["roles"], "groups": _groups(sentences, result["roles"])}
+
+
+def _uses_weipin_groups(task: dict) -> bool:
+    # Paper still needs visible evidence for performance claims at sentence
+    # review. The sanitary-pad pour/press/lift protocol does not fit paper.
+    return rulepack.detect_category(task)[0] != "zhipin"
 
 
 def _sentence_valid(value: Any) -> bool:
@@ -1372,7 +1379,8 @@ def check(draft: Path | str, task: dict, report_dir: Path | str) -> dict:
     current = _load_current(draft, task)
     _settings()
     cache_root = report_dir.parent.parent / "catalog_cut_cache"
-    plan = _semantic_plan(cache_root, current)
+    plan = (_semantic_plan(cache_root, current) if _uses_weipin_groups(task)
+            else {"roles": [], "groups": []})
     groups = plan["groups"]
     scopes = [_scope(task, current, [s["index"]], "sentence") for s in current["sentences"]]
     scopes += [_scope(task, current, indices, "group") for indices in groups]
@@ -1414,12 +1422,15 @@ def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Pa
                 or report.get("track_counts") != current["track_counts"]):
             return "UNCERTIFIED"
         cache_root = Path(report_dir).parent.parent / "catalog_cut_cache"
-        plan_result = _verify_call(_plan_directory(cache_root, current), "roles",
-                                   expected_prompt=_role_prompt(current["sentences"]),
-                                   expected_media=None, expected_kind="text")
-        if (not _roles_valid(plan_result, current["sentences"])
-                or report.get("group_roles") != plan_result["roles"]
-                or report.get("group_coverage") != _groups(current["sentences"], plan_result["roles"])):
+        if _uses_weipin_groups(task):
+            plan_result = _verify_call(_plan_directory(cache_root, current), "roles",
+                                       expected_prompt=_role_prompt(current["sentences"]),
+                                       expected_media=None, expected_kind="text")
+            if (not _roles_valid(plan_result, current["sentences"])
+                    or report.get("group_roles") != plan_result["roles"]
+                    or report.get("group_coverage") != _groups(current["sentences"], plan_result["roles"])):
+                return "UNCERTIFIED"
+        elif report.get("group_roles") != [] or report.get("group_coverage") != []:
             return "UNCERTIFIED"
         scopes = [_scope(task, current, [s["index"]], "sentence") for s in current["sentences"]]
         group_scopes = [_scope(task, current, x, "group") for x in report["group_coverage"]]
