@@ -39,7 +39,8 @@ def _ordered_media_results(fn, items):
             return fn(item)
 
     items = iter(items)
-    with ThreadPoolExecutor(max_workers=_MEDIA_WORKERS) as pool:
+    pool = ThreadPoolExecutor(max_workers=_MEDIA_WORKERS)
+    try:
         pending = deque()
         for item in items:
             pending.append(pool.submit(run, item))
@@ -52,6 +53,10 @@ def _ordered_media_results(fn, items):
             except StopIteration:
                 continue
             pending.append(pool.submit(run, item))
+    finally:
+        # Checks only read the selected files. Report the first error promptly
+        # even if another in-flight decoder is waiting for its own timeout.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def is_catalog(task: dict) -> bool:

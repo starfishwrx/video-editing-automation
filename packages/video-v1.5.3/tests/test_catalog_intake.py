@@ -251,6 +251,26 @@ class CatalogIntakeTests(unittest.TestCase):
         self.assertGreaterEqual(peak, 2)
         self.assertLessEqual(peak, catalog_intake._MEDIA_WORKERS)
 
+    def test_failed_media_returns_before_another_inflight_probe_finishes(self):
+        stalled = threading.Event()
+        release = threading.Event()
+
+        def probe(index):
+            if index == 0:
+                self.assertTrue(stalled.wait(5))
+                raise ValueError("invalid first media")
+            stalled.set()
+            release.wait(5)
+
+        with ThreadPoolExecutor(max_workers=1) as caller:
+            result = caller.submit(list, catalog_intake._ordered_media_results(probe, [0, 1]))
+            try:
+                self.assertTrue(stalled.wait(5))
+                with self.assertRaisesRegex(ValueError, "invalid first media"):
+                    result.result(timeout=2)
+            finally:
+                release.set()
+
     def test_repeated_source_is_probed_once_but_every_window_is_checked(self):
         shot = self.timeline["shots"][0]
         first = {**shot, "duration_us": 500000, "source_end_us": 500000}

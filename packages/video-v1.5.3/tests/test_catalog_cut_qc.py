@@ -1,6 +1,7 @@
 """Offline synthetic tests; these fixtures are never production QC evidence."""
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -103,6 +104,15 @@ class CatalogCutQcTests(unittest.TestCase):
             self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
             with mock.patch.dict(os.environ, {"JY_CATALOG_QC_WORKERS": "invalid"}):
                 self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "FAIL")
+
+            def invalid_then_timeout(unit, cache_root):
+                if unit == first["sentences"][0]:
+                    return False
+                raise subprocess.TimeoutExpired("ffprobe", 45)
+
+            with mock.patch.object(qc, "_verify_unit", side_effect=invalid_then_timeout):
+                self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task,
+                                                  report_dir=self.report_dir), "UNCERTIFIED")
             self.assertEqual(len(self.calls), 3)
             # role inference is replayed by the shared client; simulate its cache
             # through _semantic_plan so this test observes sentence calls only.
@@ -150,7 +160,7 @@ class CatalogCutQcTests(unittest.TestCase):
         probe = {"frames": 10, "duration": 1, "fps": 10}
         with mock.patch.object(qc, "_file_hash", wraps=qc._file_hash) as hasher:
             self.assertTrue(qc._short_frames_valid(frames, self.root, video, probe=probe))
-            self.assertEqual(hasher.call_count, 10)
+            self.assertEqual(hasher.call_count, len(frames))
         group_frames = []
         for i in range(20):
             index = round(i * 9 / 19)
@@ -162,6 +172,19 @@ class CatalogCutQcTests(unittest.TestCase):
         inconsistent = [dict(row) for row in frames]
         inconsistent[duplicate]["sha256"] = "wrong"
         self.assertFalse(qc._short_frames_valid(inconsistent, self.root, video, probe=probe))
+        repeated = self.root / frames[duplicate]["file"]
+        original_frame = repeated.read_bytes()
+        original_hash = qc._file_hash
+
+        def read_then_replace(path):
+            value = original_hash(path)
+            if path == repeated:
+                path.write_bytes(b"x")
+            return value
+
+        with mock.patch.object(qc, "_file_hash", side_effect=read_then_replace):
+            self.assertFalse(qc._short_frames_valid(frames, self.root, video, probe=probe))
+        repeated.write_bytes(original_frame)
         frame = self.root / frames[0]["file"]
         before = frame.stat()
         frame.write_bytes(b"x" * before.st_size)
@@ -182,7 +205,7 @@ class CatalogCutQcTests(unittest.TestCase):
         probe = {"frames": 10, "duration": 1, "fps": 10}
         with mock.patch.object(qc, "_file_hash", wraps=qc._file_hash) as hasher:
             self.assertTrue(qc._dense_mapping_valid(mapping, self.root, video, review, probe=probe))
-            self.assertEqual(hasher.call_count, 10)
+            self.assertEqual(hasher.call_count, sum(len(rows) for rows in mapping["phases"].values()))
         mapping["phases"]["result"][0]["sha256"] = "wrong"
         self.assertFalse(qc._dense_mapping_valid(mapping, self.root, video, review, probe=probe))
         mapping["phases"]["result"][0]["sha256"] = mapping["phases"]["pour"][0]["sha256"]

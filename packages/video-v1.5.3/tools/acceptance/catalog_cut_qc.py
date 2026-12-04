@@ -1169,16 +1169,13 @@ def _dense_mapping_valid(mapping: dict, directory: Path, video: Path, review: di
         indices = _dense_indices(review, count)
         if set(mapping["phases"]) != set(PHASES):
             return False
-        hashes = {}
         for kind in PHASES:
             rows = mapping["phases"][kind]
             if [(r["index"], r["time_s"], r["file"]) for r in rows] != [
                     (i, i / FPS, f"dense{_proxy_suffix(video)}-frame-{i:03d}.jpg") for i in indices[kind]]:
                 return False
             for row in rows:
-                if row["file"] not in hashes:
-                    hashes[row["file"]] = _file_hash(directory / row["file"])
-                if hashes[row["file"]] != row["sha256"]:
+                if _file_hash(directory / row["file"]) != row["sha256"]:
                     return False
         return True
     except (KeyError, ValueError, TypeError, OSError):
@@ -1200,13 +1197,7 @@ def _short_frames_valid(frames: Any, directory: Path, video: Path, count: int = 
                     for i, n in enumerate(indices)]
         if [(r["number"], r["frame_index"], r["frame_count"], r["time_s"], r["file"]) for r in frames] != expected:
             return False
-        hashes = {}
-        for row in frames:
-            if row["file"] not in hashes:
-                hashes[row["file"]] = _file_hash(directory / row["file"])
-            if hashes[row["file"]] != row["sha256"]:
-                return False
-        return True
+        return all(_file_hash(directory / row["file"]) == row["sha256"] for row in frames)
     except (KeyError, OSError, ValueError, TypeError):
         return False
 
@@ -1417,9 +1408,8 @@ def report_status(report: dict, *, draft: Path | str, task: dict, report_dir: Pa
         except ValueError:
             workers = 1
         with ThreadPoolExecutor(max_workers=min(workers, max(1, len(results)))) as pool:
-            valid = list(pool.map(lambda r: _verify_unit(r, cache_root), results))
-        if not all(valid):
-            return "UNCERTIFIED"
+            if not all(pool.map(lambda r: _verify_unit(r, cache_root), results)):
+                return "UNCERTIFIED"
         statuses = [r["status"] for r in results]
         computed = "FAIL" if "FAIL" in statuses else "PASS" if statuses and all(x == "PASS" for x in statuses) else "UNCERTIFIED"
         return computed if report.get("status") == computed else "UNCERTIFIED"

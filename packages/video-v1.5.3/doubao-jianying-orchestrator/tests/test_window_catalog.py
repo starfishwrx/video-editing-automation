@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from itertools import combinations
 from pathlib import Path
 from unittest import mock
 
@@ -350,6 +351,28 @@ class WindowCatalogTest(unittest.TestCase):
         full = next(o["full_window_us"] for o in options[2] if o["facts"] == ["drawer/2"])
         self.assertLessEqual(full["start"], 2000000)
         self.assertGreaterEqual(full["end"], 3233333)
+
+    def test_equal_span_candidates_keep_fact_ids_and_evenly_spaced_groups(self):
+        from orchestrator.selection import catalog_planning
+
+        fact = {"start_us": 1000000, "last_frame_us": 1100000, "end_us": 1100001}
+        shot = {"shot_id": "s", "source_start": 0., "source_end": 5.,
+                "facts": [dict(fact) for _ in range(16)]}
+        lines = [{"index": index, "audio_us": duration}
+                 for index, duration in enumerate((500000, 900000, 500000), 1)]
+        options = catalog_planning.options(lines, {"shots": [shot]}, {"fps": 30, "tail_pad_s": 0})
+        ids = [f"s/{i}" for i in range(1, 17)]
+        expected = [[fid] for fid in ids]
+        for count, limit in ((2, 96), (3, 48)):
+            candidates = list(combinations(ids, count))
+            expected.extend(list(candidates[round(n * (len(candidates) - 1) / (limit - 1))])
+                            for n in range(limit))
+        for index, choices in options.items():
+            self.assertEqual([item["facts"] for item in choices], expected)
+            self.assertEqual([item["id"] for item in choices],
+                             [f"{index}:{n}" for n in range(1, len(expected) + 1)])
+        self.assertEqual([item["full_window_us"] for item in options[1]],
+                         [item["full_window_us"] for item in options[3]])
 
     def test_review_reads_placed_neighbor_and_rejects_an_invented_point(self):
         from orchestrator.selection import catalog_review

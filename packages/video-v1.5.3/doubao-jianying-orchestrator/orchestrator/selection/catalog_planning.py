@@ -1,5 +1,7 @@
 """Precompute source-time options without interpreting a product or its copy."""
+from bisect import bisect_right
 from itertools import combinations
+from operator import itemgetter
 
 from . import shot_analyzer, timing_contract
 
@@ -22,53 +24,71 @@ def solve(shot, facts, duration, manifest, *, tail_pad_s):
     return result
 
 
+def _shot_groups(shot, frame, longest):
+    facts = sorted(enumerate(shot["facts"], 1), key=lambda item: (item[1]["start_us"], item[1]["end_us"]))
+    groups = []
+    for count, limit in ((1, None), (2, 96), (3, 48)):
+        eligible = []
+        for pos, first in enumerate(facts):
+            start = first[1]["start_us"]
+            # Subsequent facts are ordered by onset. Once outside the longest
+            # sentence they cannot participate in any combination starting here.
+            stop = bisect_right(facts, start + longest, lo=pos + 1, key=lambda item: item[1]["start_us"])
+            for rest in combinations(facts[pos + 1:stop], count - 1):
+                members = (first, *rest)
+                end = max(max(f["end_us"], f["last_frame_us"] + frame) for _, f in members)
+                if end - start <= longest:
+                    eligible.append((end - start, start, members))
+        if limit:
+            eligible.sort(key=itemgetter(0, 1))
+        groups.append((limit, eligible))
+    return groups
+
+
 def options(lines, table, manifest):
     """Return full-sentence and multi-part candidates plus their exact fact IDs."""
+    durations = {line["index"]: line["audio_us"] for line in lines}
+    result = {index: [] for index in durations}
+    if not durations:
+        return result
     frame = timing_contract.frame_us(manifest.get("fps") or 30)
-    result = {}
-    for line in lines:
-        duration = line["audio_us"]
-        line_options = []
-        for shot in table["shots"]:
-            facts = sorted(((f'{shot["shot_id"]}/{i}', fact)
-                            for i, fact in enumerate(shot["facts"], 1)),
-                           key=lambda item: (item[1]["start_us"], item[1]["end_us"]))
-            groups = [[fact] for fact in facts]
-            # Independent observations can share a physical cut even if no
-            # continuity between them has been observed. Never infer the gap.
-            for count, limit in ((2, 96), (3, 48)):
-                eligible = []
-                for group in combinations(facts, count):
-                    lo = min(fact["start_us"] for _, fact in group)
-                    hi = max(max(fact["end_us"], fact["last_frame_us"] + frame) for _, fact in group)
-                    if hi - lo <= duration:
-                        eligible.append((hi - lo, lo, group))
-                eligible.sort(key=lambda item: (item[0], item[1]))
-                if len(eligible) > limit:
-                    # Cover short and long spans instead of only the earliest
-                    # observations. Single-fact options are never capped.
-                    indices = {round(i * (len(eligible) - 1) / (limit - 1)) for i in range(limit)}
-                    eligible = [eligible[i] for i in sorted(indices)]
-                groups.extend(list(group) for _, _, group in eligible)
-            for group in groups:
-                members = [fact for _, fact in group]
-                lo = min(fact["start_us"] for fact in members)
-                hi = max(max(fact["end_us"], fact["last_frame_us"] + frame) for fact in members)
-                minimum = max(frame, hi - lo)
-                if minimum > duration:
-                    continue
-                full = solve(shot, members, duration, manifest,
-                             tail_pad_s=manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD))
-                part = full or solve(shot, members, minimum, manifest, tail_pad_s=0)
-                if part is None:
-                    continue
-                option = {"id": f'{line["index"]}:{len(line_options) + 1}',
-                          "shot": shot["shot_id"], "facts": [fid for fid, _ in group],
-                          "min_audio_us": minimum,
-                          "full_window_us": ({"start": full.source_start_us, "end": full.source_end_us}
-                                             if full else None)}
-                line_options.append(option)
-        result[line["index"]] = line_options
+    longest = max(durations.values())
+    full_pad = manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD)
+    for shot in table["shots"]:
+        groups = _shot_groups(shot, frame, longest)
+        windows = {}
+
+        def window(members, start, span, duration, full):
+            # The solver fits the outer endpoints. Distinct observations with
+            # those endpoints keep their own fact IDs and original source cuts.
+            key = (start, span, duration, full)
+            if key not in windows:
+                windows[key] = solve(shot, [fact for _, fact in members], duration, manifest,
+                                     tail_pad_s=full_pad if full else 0)
+            return windows[key]
+
+        for index, duration in durations.items():
+            choices = result[index]
+            for limit, candidates in groups:
+                if limit:
+                    size = bisect_right(candidates, duration, key=itemgetter(0))
+                    indices = (range(size) if size <= limit else
+                               (round(i * (size - 1) / (limit - 1)) for i in range(limit)))
+                else:
+                    indices = range(len(candidates))
+                for i in indices:
+                    span, start, members = candidates[i]
+                    minimum = max(frame, span)
+                    if minimum > duration:
+                        continue
+                    fitted = window(members, start, span, duration, True)
+                    if fitted is None and window(members, start, span, minimum, False) is None:
+                        continue
+                    choices.append({"id": f"{index}:{len(choices) + 1}", "shot": shot["shot_id"],
+                                    "facts": [f'{shot["shot_id"]}/{n}' for n, _ in members],
+                                    "min_audio_us": minimum,
+                                    "full_window_us": ({"start": fitted.source_start_us,
+                                                        "end": fitted.source_end_us} if fitted else None)})
     return result
 
 
