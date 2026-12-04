@@ -82,6 +82,14 @@ class ShotValueTests(unittest.TestCase):
         data=value();data['claims'][0]['evidence_intervals_us'][0]['end']=3_000_000
         with self.assertRaisesRegex(ValueError,'OUTSIDE_WINDOW'):assess(data,self.request,self.bounds)
 
+    def test_full_coverage_can_report_no_missing_information(self):
+        data = value()
+        data['claims'][0]['missing_information'] = ''
+        self.assertEqual(assess(data, self.request, self.bounds)['status'], 'FULL')
+        data['claims'][0]['coverage'] = 'partial'
+        with self.assertRaisesRegex(ValueError, 'FACTS_REQUIRED'):
+            assess(data, self.request, self.bounds)
+
     def test_clear_high_confidence_display_does_not_override_empty_action_value(self):
         from test_shot_usability import observation,request
         data=observation();info=value();info['claims'][0].update(role='generic_motion',adds_claim_information=False,specific_link=False)

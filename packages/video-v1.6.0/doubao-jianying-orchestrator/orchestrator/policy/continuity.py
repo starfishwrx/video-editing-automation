@@ -19,6 +19,34 @@ else:
 SCHEMA = "reviewed-sentence-continuity-v1"
 EXPERIMENT_SCHEMA = "reviewed-experiment-sentence-group-v1"
 MAX_MEMBERS = 3
+EDITORIAL_GROUPS = (
+    "通读完整口播，先找能让一个可见动作跨过字幕断点自然继续的相邻2–3句，再选镜。"
+    "可以是取出单片到展示封口、拉开腰围到松手回弹、举到灯前到光穿过材料，"
+    "也可以是同一展示从整体到相关部位。一句开始动作，下一句接着推进或保持可读结果。"
+    "开场、单纯介绍和收尾也按上下文考虑。仅因同一商品或邻近不成组，不硬合并不同部位。"
+    "吸收和纸巾实验由专门实验组处理。只列有观看价值的普通组，单句可保留。"
+    '按原句序给出 JSON 对象 {"groups":[{"indices":[1,2],"action":"这一组的对象、动作及各句之间的推进"}]}。'
+)
+
+
+def editorial_groups(value, count):
+    groups = value.get("groups") if isinstance(value, dict) else None
+    if not isinstance(groups, list):
+        raise ValueError("EDITORIAL_GROUP_PLAN_MISSING")
+    end = 0
+    for group in groups:
+        if not isinstance(group, dict):
+            raise ValueError("EDITORIAL_GROUP_INVALID")
+        indices = group.get("indices")
+        if (not isinstance(indices, list) or not 2 <= len(indices) <= MAX_MEMBERS
+                or not all(type(i) is int for i in indices) or not adjacent(indices)
+                or not end < indices[0] <= indices[-1] <= count
+                or not isinstance(group.get("action"), str) or not group["action"].strip()):
+            raise ValueError("EDITORIAL_GROUP_INVALID")
+        end = indices[-1]
+    return [{"indices": group["indices"], "action": group["action"].strip()} for group in groups]
+
+
 _REWET_CLAIM = re.compile(r"反渗|回流|不黏|不粘|干爽|黏腻|粘腻")
 
 
