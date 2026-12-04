@@ -1,4 +1,3 @@
-"""末端语义闸门须对场景换镜后的当前观察重做品类合同判定。"""
 import sys
 from pathlib import Path
 import tempfile

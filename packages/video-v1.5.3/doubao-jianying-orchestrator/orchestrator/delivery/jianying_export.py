@@ -1,4 +1,3 @@
-"""Map a verified edit timeline to an explicit Jianying Headless review plan."""
 import json
 from pathlib import Path
 

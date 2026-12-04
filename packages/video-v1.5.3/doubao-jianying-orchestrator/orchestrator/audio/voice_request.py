@@ -1,4 +1,3 @@
-"""Normalize the operator's voice and tempo fields without losing their originals."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,7 +8,6 @@ from .voice_catalog import VoicePreset, resolve_voice, _split_speed
 
 
 def validate_tempo(value: Any) -> float:
-    """Validate and normalize a narration tempo within the established 0.5-2 range."""
     if value is None:
         return 1.0
     try:
@@ -23,7 +21,6 @@ def validate_tempo(value: Any) -> float:
 
 def select_voice_tempo(voice: Any, *, voice_tempo: Any = None,
                        category_tempo: Any = 1.0) -> tuple[float, str, float | None]:
-    """Select tempo without resolving the catalog identity (useful for defaults)."""
     name_tempo = None
     if isinstance(voice, str):
         _, name_tempo = _split_speed(voice)
@@ -48,7 +45,6 @@ class VoiceRequest:
 
 def resolve_voice_request(voice: Any, *, voice_tempo: Any = None,
                           category_tempo: Any = 1.0) -> VoiceRequest:
-    """Resolve the voice identity first, then select one (non-multiplicative) tempo."""
     name = voice
     named_tempo = None
     if isinstance(voice, str):
@@ -57,7 +53,6 @@ def resolve_voice_request(voice: Any, *, voice_tempo: Any = None,
         name = dict(voice)
         if "speed" in voice and voice["speed"] not in (None, ""):
             named_tempo = validate_tempo(voice["speed"])
-        # Resolve identity independently of the tempo field.
         name.pop("speed", None)
 
     preset = resolve_voice(name)

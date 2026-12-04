@@ -1,11 +1,3 @@
-"""Meeting task input normalization shared by queue adapters and manifests.
-
-Suggested schema fields: voice_original (verbatim operator entry), voice,
-voice_tempo (numeric multiplier when explicitly supplied),
-modified_reference_links (list), modified_reference_attachments (list).
-Reference fields remain unknown when empty; their presence is not an evaluation
-result or approval.
-"""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,11 +17,6 @@ def _as_list(value: Any) -> list[Any]:
 
 
 def normalize_meeting_task(task: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy with single-output meeting defaults and preserved inputs.
-
-    Explicit legacy profile retains a historical count value. All other profiles
-    (including omitted profile) produce one normal worker task per script.
-    """
     out = dict(task)
     profile = str(out.get("meeting_profile") or out.get("profile") or "meeting").strip().lower()
     if profile == "legacy":
@@ -60,7 +47,6 @@ def normalize_meeting_task(task: dict[str, Any]) -> dict[str, Any]:
         "modified_reference_links": _as_list(out.get("modified_reference_links")),
         "modified_reference_attachments": _as_list(out.get("modified_reference_attachments")),
     }
-    # Do not turn absence into a false negative or infer acceptance from a link.
     fields["reference_status"] = "unknown"
     out["meeting_inputs"] = fields
     return out
@@ -74,13 +60,11 @@ def manifest_meeting_fields(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def done_meeting_fields(task: dict[str, Any]) -> dict[str, Any]:
-    """Task-to-output/eval association, explicitly not a PASS verdict."""
     return {"meeting_inputs": normalize_meeting_task(task)["meeting_inputs"],
             "meeting_reference_evaluation": "unknown"}
 
 
 def validate_explicit_audio(segments: Any, base_dir: Path, *, ffprobe: str) -> Any:
-    """Validate and resolve supplied audio before any model request."""
     from ..audio.narration_probe import probe_audio
     if not isinstance(segments, list):
         return segments

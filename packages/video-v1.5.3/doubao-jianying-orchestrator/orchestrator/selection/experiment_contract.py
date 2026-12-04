@@ -1,4 +1,3 @@
-"""Evidence and topic boundaries for the same hygiene experiment."""
 from pathlib import Path
 import json
 import re
@@ -38,8 +37,6 @@ def validate_observation(row, frames, required):
     if row["verdict"] == "complete":
         if set(seen) != set(required) or not all(row[k] for k in ("same_product", "continuous_specimen", "no_splice")):
             raise ValueError("EXPERIMENT_COMPLETE_WITHOUT_EVIDENCE")
-        # Absorption may occur during pouring. Pressing must follow the pour;
-        # the tissue result must follow lifting rather than a prepared pose.
         if not (seen["pour"]["first_frame"] <= seen["absorb"]["first_frame"]
                 <= seen["press"]["first_frame"]
                 and seen["pour"]["last_frame"] <= seen["press"]["first_frame"]
@@ -91,7 +88,6 @@ def candidate_groups(timeline, roles, rules):
 
 
 def adjacency_hint(first, second):
-    """File order prioritizes retrieval only; it never proves experiment identity."""
     a,b=Path(first),Path(second)
     def sequence(path):
         match=re.search(r"(IMG|VID|DSC|DJI)[-_ ]?(\d+)$",path.stem,re.I)
@@ -155,12 +151,6 @@ PAIR_MAX_FOCUS_FRAMES = 6
 
 
 def pair_sample_ids(samples, a, b, focus=()):
-    """Frames shown to the pair observer.
-
-    Short windows keep the original 8 evenly spaced frames. Long windows get up
-    to 14 evenly spaced frames (<= ~4 s apart where possible), plus at most six
-    frames inside a located pour region, so a short pour is not skipped.
-    """
     frames = samples["frames"]
     span = max(0, int(frames[b]["pts_us"]) - int(frames[a]["pts_us"]))
     count = max(PAIR_BASE_FRAMES, min(PAIR_MAX_UNIFORM_FRAMES, -(-span // PAIR_UNIFORM_GAP_US) + 1))
@@ -170,7 +160,6 @@ def pair_sample_ids(samples, a, b, focus=()):
 
 
 def focus_frame_ids(samples, a, b, ranges_us, limit=PAIR_MAX_FOCUS_FRAMES):
-    """Evenly spaced frame ids inside located phase ranges (retrieval hint only)."""
     inside = []
     for lo, hi in ranges_us or ():
         inside += [i for i in range(a, b + 1) if lo <= samples["frames"][i]["pts_us"] <= hi]
@@ -181,7 +170,6 @@ def focus_frame_ids(samples, a, b, ranges_us, limit=PAIR_MAX_FOCUS_FRAMES):
 
 
 def validate_pair_evidence(manifest, evidence, *, require_disjoint_windows=True):
-    """One paired-source boundary for preview assembly and normal production."""
     from .. import ai_editor_contract as identity
     from ..media.temporal_samples import validate as validate_samples
     from ..vision.experiment_pair_review import input_binding, PROTOCOL

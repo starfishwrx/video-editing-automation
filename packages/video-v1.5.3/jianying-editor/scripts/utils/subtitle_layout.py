@@ -1,8 +1,3 @@
-"""Shared subtitle geometry for libass and editable native captions.
-
-Coordinates use the editor's half-canvas convention. Only display line breaks
-and, when necessary, font size/position change; cue text and timing are inputs.
-"""
 from functools import lru_cache
 from io import BytesIO
 import math
@@ -30,15 +25,11 @@ def font_file(font_name="Microsoft YaHei", bold=True, font_path=None):
     candidate = windows / names.get(font_name.lower(), font_name)
     if candidate.is_file():
         return str(candidate)
-    # The fallback is conservative for CJK (one em per character), rather than
-    # measuring the narrow missing-glyph box as if it were a real Chinese glyph.
     return "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
 
 
 @lru_cache(maxsize=64)
 def _font(path, size):
-    # FreeType retains open file handles on Windows. Load bytes so cached fonts
-    # neither lock collected media nor prevent a temporary draft being removed.
     source = BytesIO(Path(path).read_bytes()) if Path(path).is_file() else path
     return ImageFont.truetype(source, size)
 
@@ -67,7 +58,6 @@ def _phrases():
 
 
 def _wrap(text, measure, limit, protected_terms=()):
-    """Preserve phrases before balancing widths; preserve original characters."""
     output = []
     for paragraph in text.split("\n"):
         chars = _characters(paragraph)
@@ -108,7 +98,6 @@ def layout_subtitle(text, width, height, *, font_size_px=FONT_SIZE_PX,
     text = text.replace('\r\n', '\n').replace('\r', '\n')
     path = font_file(font_name, bold, font_path)
     safe = (width * margin, height * margin, width * (1 - margin), height * (1 - margin))
-    # A little spare width covers rasterizer/hinting differences and bold edges.
     padding = outline_px + max(1, font_size_px * .04)
     maximum = safe[2] - safe[0] - 2 * padding
     size = max(1, round(font_size_px))

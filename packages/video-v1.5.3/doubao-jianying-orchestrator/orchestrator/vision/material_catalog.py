@@ -1,4 +1,3 @@
-"""The task-independent interface between material observation and editing."""
 from .. import ai_editor_contract
 
 PROTOCOL = "material-observations-v1"
@@ -11,7 +10,6 @@ action_segments（每项为原片秒数 start、end、action、result）、confi
 
 
 def inputs(manifest):
-    """Keep file discovery and cache scope, never pass copy or shot preferences."""
     if ai_editor_contract.selection_mode(manifest) != "ai_editor":
         return manifest
     fields = ("product", "product_key", "product_id", "brand", "sku", "category",

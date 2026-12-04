@@ -1,4 +1,3 @@
-"""Bind the retained sentence audio before a recovery draft is written."""
 from __future__ import annotations
 
 import copy
@@ -19,8 +18,6 @@ def bind(manifest: dict, *, input_manifest: dict | None = None) -> dict:
     if not rows or len(rows) != len(segments):
         raise ValueError("RECOVERY_SENTENCE_TIMING_REQUIRED")
     retained_tts = set(result.get("retained_tts_audio", []))
-    # Old recovery reports already changed TTS to file mode. Recover its origin
-    # only from the original input that the caller has matched to this report.
     original_sentences = timing_contract.split_sentences(input_manifest) if input_manifest is not None else []
     original_bound = (len(original_sentences) == len(rows) and all(
         timing_contract.sentence_key(sentence, index) == row.get("key")
@@ -48,7 +45,6 @@ def bind(manifest: dict, *, input_manifest: dict | None = None) -> dict:
 
 
 def bind_and_record(manifest: dict, matched: dict, report_dir: Path) -> dict:
-    """Caller has validated the complete match and its original input binding."""
     if not manifest.get("narration_timing_file"):
         return manifest
     bound = bind(manifest, input_manifest=matched.get("input_manifest"))
@@ -64,7 +60,6 @@ def bind_and_record(manifest: dict, matched: dict, report_dir: Path) -> dict:
 
 
 def prepare_for_selection(manifest: dict, timing: dict, report_dir: Path, *, source_dir: Path | None = None) -> dict:
-    """Finalize cached paper TTS before rematching, never after selection."""
     from .. import rulepack
     from ..audio import narration_preparation
     from ..audio.narration_probe import probe_audio

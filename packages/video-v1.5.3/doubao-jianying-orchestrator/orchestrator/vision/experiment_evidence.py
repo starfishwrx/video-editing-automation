@@ -1,4 +1,3 @@
-"""Reusable observations of the same hygiene experiment, bound to source pixels."""
 from __future__ import annotations
 
 import copy
@@ -15,7 +14,6 @@ from . import evidence_store
 
 @contextlib.contextmanager
 def pair_lock(key):
-    """Coalesce concurrent lookups of the same experiment when the store is available."""
     if not key or not evidence_store.database():
         yield
         return
@@ -51,7 +49,6 @@ def _context_key(manifest):
 
 
 def pair_key(manifest, samples, windows):
-    """Use content and numbered frame clocks, never task id or source path."""
     context = _context_key(manifest)
     if not context or len(samples) != 2 or len(windows) != 2:
         return None
@@ -112,7 +109,6 @@ def remember_pair(manifest, key, pair):
 
 @evidence_store.optional(())
 def preferred_pairs(manifest, shots):
-    """Return in-scope retrieval hints; reuse_pair still checks every source and frame."""
     context = _context_key(manifest)
     if not context:
         return ()
@@ -127,8 +123,6 @@ def preferred_pairs(manifest, shots):
                 grouped.setdefault(row[0], []).append(payload)
         except (ValueError, TypeError):
             continue
-    # Ranking is only a retrieval hint. Avoid resolving every UNC path over the
-    # network here; the later source and sample validation is authoritative.
     def path_key(path):
         return os.path.normcase(os.path.abspath(str(path)))
 
@@ -151,8 +145,6 @@ def preferred_pairs(manifest, shots):
                 if (shot.get("source_sha256") != source["sha256"] and path != path_key(source["path"])):
                     continue
                 if allowed is not None and path not in allowed:
-                    # Only the matching candidate can need Windows 8.3 or link
-                    # resolution; common UNC spellings remain purely lexical.
                     if allowed_resolved is None:
                         allowed_resolved = {path_key(Path(p).resolve()) for p in allowed}
                     if path_key(Path(shot["video"]).resolve()) not in allowed_resolved:
@@ -180,7 +172,6 @@ def reuse_pair(manifest, key, samples, directory):
                           (key,)).fetchall()
     try:
         payloads = [json.loads(row[0]) for row in rows]
-        # Contradictory or independently different observations require another look.
         if len(payloads) != 1 or payloads[0]["observation"]["verdict"] != "matched":
             return None
         data = payloads[0]

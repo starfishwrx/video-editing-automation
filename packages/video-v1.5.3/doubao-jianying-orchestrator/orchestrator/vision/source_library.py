@@ -1,4 +1,3 @@
-"""Find reusable source observations by the SHA-256 of the original footage."""
 from pathlib import Path
 import os
 

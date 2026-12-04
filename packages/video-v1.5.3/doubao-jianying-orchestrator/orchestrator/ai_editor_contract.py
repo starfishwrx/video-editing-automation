@@ -1,8 +1,3 @@
-"""Versioned, window-bound observations for the AI editor.
-
-This contract validates identity and coverage, never Chinese keyword overlap.
-It is an observation receipt, not an independent-QC or delivery permission.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -81,15 +76,12 @@ def file_sha256(path: str | Path) -> str:
 
 
 def source_identity(path: str | Path) -> dict:
-    """Cheap stale-media detection for local editing, not a content signature."""
     source = Path(path).resolve(strict=True)
     info = source.stat()
     return {"path": str(source), "size": info.st_size, "mtime_ns": info.st_mtime_ns}
 
 
 def _rulepack():
-    # production_eval loads this contract as a standalone file. Load the sibling
-    # rulepack from the same runtime, never an unrelated installed package.
     if __package__:
         from . import rulepack
     else:
@@ -133,7 +125,6 @@ def unverified_absorption_indices(manifest, segments, *, allow_reviewed=True):
 
 
 def reviewed_experiment_phase(manifest, group, observation):
-    """Only the observed physical cut of a certified hygiene group has this speed policy."""
     window = playback.experiment_phase_window(observation)
     if not window or not continuity.is_experiment(group):
         return False
@@ -186,7 +177,6 @@ def selection_mode(manifest: dict | None = None) -> str:
 
 
 def selection_mode_facts(manifest: dict | None = None) -> dict:
-    """Explain the actual selection policy without hiding a legacy override."""
     manifest = manifest or {}
     explicit = manifest.get("selection_mode")
     configured = os.environ.get("JY_SELECTION_MODE", "").strip()
@@ -214,7 +204,6 @@ def _old_queue_reuse(manifest: dict) -> bool:
 
 
 def max_source_reuse(manifest: dict | None) -> int | None:
-    """An explicit task limit counts physical cuts; a validated continuity group is one use."""
     m = manifest or {}
     raw = m.get("max_source_reuse")
     if raw is None:
@@ -240,7 +229,6 @@ def max_source_reuse(manifest: dict | None) -> int | None:
 
 
 def source_reuse_limit(manifest: dict | None) -> int | None:
-    """Old queue defaults and unversioned recovery retain their original AI behavior."""
     m = manifest or {}
     limit = max_source_reuse(m)
     policy = m.get("source_reuse_policy")
@@ -248,8 +236,6 @@ def source_reuse_limit(manifest: dict | None) -> int | None:
         raise ValueError("SOURCE_REUSE_POLICY_INVALID")
     if policy == "strict-v1":
         return limit
-    # Historical workers inserted exactly 2 even when no operator requested
-    # a limit. A different explicit value in a fresh build still takes effect.
     if (_old_queue_reuse(m) and limit == 2) or m.get("recovery_stage"):
         return None
     return limit
@@ -282,7 +268,6 @@ def source_reuse_conflict_details(segments: list[dict], limit: int | None) -> li
 
 
 def source_reuse_indices(segments: list[dict], source: str) -> list[int]:
-    """Return original sentence positions using an already normalized source."""
     indices = []
     for index, segment in enumerate(segments, 1):
         for part in segment.get("span_parts") or [segment]:
@@ -295,7 +280,6 @@ def source_reuse_indices(segments: list[dict], source: str) -> list[int]:
 
 def sequence_conflict_details(segments: list[dict], *, source_reuse_limit: int | None = None,
                               ai_only: bool = False) -> list[tuple]:
-    """Identify exact conflicting parts/windows so a repair cannot swap one conflict for another."""
     errors: list[tuple] = []
     used: list[tuple[str, str, int, int, int, int, bool]] = []
     for index, segment in enumerate(segments, 1):
@@ -336,7 +320,6 @@ def sequence_errors_all(segments: list[dict], *, manifest: dict | None = None, a
 
 
 def sequence_errors(segments: list[dict], *, manifest: dict | None = None, ai_only: bool = False) -> list[str]:
-    """Preserve the public first-error contract."""
     return sequence_errors_all(segments, manifest=manifest, ai_only=ai_only)[:1]
 
 
@@ -353,7 +336,6 @@ def _window(item: dict) -> dict[str, int]:
 
 def make_receipt(segment: dict, *, index: int, sentence: dict, observation: dict,
                  source_identity: dict, identity: dict, task_speed_cap: float | None = None) -> dict:
-    """Record the actual observation and solved cut without a self-signature."""
     receipt = {
         "schema": RECEIPT_SCHEMA, "policy_version": POLICY_VERSION,
         "index": index, "text": str(segment.get("text") or ""),
@@ -388,7 +370,6 @@ def make_receipt(segment: dict, *, index: int, sentence: dict, observation: dict
 
 
 def catalog_cut_matches(part, candidate, catalog_id):
-    """Verify the selected facts against the archived input table."""
     receipt = part.get("ai_selection") or {}
     ref = receipt.get("catalog_reference") or {}
     facts = {f"{candidate['shot_id']}/{i}": fact for i, fact in enumerate(candidate["facts"], 1)}
@@ -400,7 +381,6 @@ def catalog_cut_matches(part, candidate, catalog_id):
 
 
 def _preview_illustration_projection(segment, manifest):
-    """Validate the display receipt without turning its missing claims into proof."""
     if not isinstance(segment, dict) or not isinstance(manifest, dict):
         return None
     receipt = segment.get("ai_selection")
@@ -433,11 +413,6 @@ def _preview_illustration_projection(segment, manifest):
 
 def validate_preview_illustration_receipt(segment: dict, *, index: int | None = None,
                                            verify_source: bool = False, manifest: dict | None = None) -> dict:
-    """Check an explicitly preview-only illustration without approving its claims.
-
-    Catalog membership must still be checked with ``catalog_cut_matches``; this
-    validates the receipt and, when requested, the source identity and hash.
-    """
     projection = _preview_illustration_projection(segment, manifest)
     if projection is None:
         return {"ok": False, "reasons": ["PREVIEW_ILLUSTRATION_INVALID"]}
@@ -445,7 +420,6 @@ def validate_preview_illustration_receipt(segment: dict, *, index: int | None = 
 
 
 def has_context_evidence(segments: list[dict]) -> bool:
-    """Identify new context-bearing receipts without changing legacy receipts."""
     return isinstance(segments, list) and any(
         isinstance(row, dict) and isinstance(row.get("ai_selection"), dict)
         and ("context_evidence" in row["ai_selection"]
@@ -455,14 +429,6 @@ def has_context_evidence(segments: list[dict]) -> bool:
 
 def validate_context_evidence(segments: list[dict], table: dict, *, manifest: dict | None = None,
                               placed_cuts: dict | None = None) -> dict:
-    """Bind optional adjacent-sentence references to the cuts actually selected.
-
-    A context reference is not new pixel evidence: it can only name facts that
-    a neighboring sentence already selected in this catalog and retained in a
-    physical cut. Explicit sentence indices avoid treating a missing sentence
-    as if it were adjacent. Historical selections without this field are left
-    unchanged.
-    """
     if not isinstance(segments, list):
         return {"ok": False, "reasons": ["CONTEXT_EVIDENCE_SEGMENTS_INVALID"]}
     owners = []
@@ -556,9 +522,6 @@ def validate_context_evidence(segments: list[dict], table: dict, *, manifest: di
                         checked[index] = None
                         return None
                     if actual is not None and not actual["start_us"] <= interval["start"] < interval["end"] <= actual["end_us"]:
-                        # Only facts that survived placement can be borrowed.
-                        # Other trimmed facts are handled by the ordinary
-                        # per-sentence final-evidence gate.
                         continue
                     selected[fact["id"]] = fact
         except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
@@ -652,12 +615,8 @@ def validate_segment_receipt(item: dict, *, text: str | None = None,
         window = _window(item)
         target_seconds = (item.get("window_solution") or {}).get("segment_s", item.get("segment_s", 0))
         target = item.get("segment_us") or round(float(target_seconds) * 1e6)
-        # Older receipts may omit target duration; their declared speed is still
-        # revalidated, and the writer independently checks final audio timing.
         if not target and type(speed) in (int, float) and math.isfinite(speed) and speed > 0:
             target = round((window["end"] - window["start"]) / speed)
-        # The parent of a multi-shot sentence summarizes semantic coverage;
-        # playback belongs to each physical part, checked recursively below.
         recorded_cap = playback.task_absorb_speed_cap({"max_absorb_demo_speed": receipt.get("task_absorb_speed_cap")})
         phase = receipt.get("playback_observation") or {}
         phase_allowed = reviewed_experiment_phase(manifest, receipt.get("continuity_group"), phase)

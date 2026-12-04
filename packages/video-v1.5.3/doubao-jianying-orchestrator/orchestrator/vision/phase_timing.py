@@ -1,10 +1,3 @@
-"""动作相位打点（v1.5.2）：对命中场景规则的镜头密集抽帧，让视觉模型标出各阶段起止时间。
-
-常规视觉分析每个镜头只看 mid / end 两帧，判断不了「倒水从哪一秒开始、纸巾擦完在哪一秒」。
-吸水实验、撕包装、荧光测试这些要求完整动作的场景，在选定镜头后再单独看一遍：
-在场景窗口内均匀抽最多 20 帧拼成一张图，模型只能从这些帧的时间里选起止点。
-结果按素材签名 + 窗口 + 场景缓存，同一镜头不重复花钱。
-"""
 from __future__ import annotations
 
 import hashlib
@@ -96,10 +89,6 @@ complete 只有在所有阶段（{names}）都完整出现时才为 true。
 
 def validate(payload: Any, scene: dict[str, Any], times: list[float],
              bounds: Optional[tuple[float, float]] = None) -> dict[str, Any]:
-    """把模型输出收紧成可用的阶段区间；起止各向外扩半个抽帧间隔，保证动作不被截掉。
-
-    ``bounds`` 是镜头自身的起止，外扩不能越过它。
-    """
     if not isinstance(payload, dict):
         return {"ok": False, "reason": "PHASE_RESPONSE_INVALID"}
     expected = [p["name"] for p in scene.get("phases") or []]
@@ -180,7 +169,6 @@ def locate(shot: dict[str, Any], scene: dict[str, Any], report_dir: Path, *,
             })
         if len(items) < 2:
             return {"ok": False, "reason": "PHASE_FRAME_EXTRACT_FAILED"}
-        # Keep timestamps monotonic after quality-gate swaps.
         items.sort(key=lambda row: float(row["timestamp"]))
         times = [item["timestamp"] for item in items]
         sheet = temp_dir / "phase_sheet.jpg"

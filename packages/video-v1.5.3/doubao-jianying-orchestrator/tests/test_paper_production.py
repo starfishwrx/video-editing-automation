@@ -1,4 +1,3 @@
-"""Paper production integration; synthetic model responses do not measure vision accuracy."""
 import copy
 import json
 from pathlib import Path

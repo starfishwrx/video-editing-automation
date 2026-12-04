@@ -1,6 +1,3 @@
-"""Readable visual information is required before a display shot can be ranked."""
-
-
 def is_display(request):
     return (not request.get('require_action') and not request.get('require_result')
         and any(c.get('type')=='display' for c in request.get('checks',[])))
@@ -55,7 +52,6 @@ def covers(facts,start,end):
 
 
 def intersect_observations(blind,target,request,bounds):
-    """The semantic observer may narrow a readable view, never widen it."""
     assess(blind,request,bounds,check_relation=False)
     assess(target,request,bounds)
     intervals=[]

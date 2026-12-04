@@ -1,4 +1,3 @@
-"""Default routing, fixed cuts and failure boundaries; no model or UI calls."""
 import contextlib
 import io
 import json
@@ -224,7 +223,6 @@ class DefaultHeadlessTests(unittest.TestCase):
             engine.ffprobe=shutil.which('ffprobe')
             engine.ffmpeg=shutil.which('ffmpeg')
             stat=audio.stat()
-            # A real old conservative audio entry must not survive the new ruler.
             engine._probe_cache[str(audio.resolve())]={'duration':1.083625,
                 'probe_kind':'material_us_v1',
                 'signature':[str(audio.resolve()),stat.st_size,stat.st_mtime_ns,'material_us_v1']}

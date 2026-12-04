@@ -1,11 +1,6 @@
-"""视频片段出场动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class OutroType(EffectEnum):
-    """视频/图片出场动画类型"""
-
-    # 免费特效
     Kira游动             = AnimationMeta("Kira游动", False, 2.267, "7312343337199997450", "34389264", "2cefeb684db271dc288ec225f0854264")
     冰雪融化             = AnimationMeta("冰雪融化", False, 2.830, "7447044440864068122", "96136047", "c3806ca50307f798df80d69543b14233")
     向上滑动             = AnimationMeta("向上滑动", False, 0.500, "6798333612958683656", "624737", "43ef6ea305ccdd352da4b99ad32e38db")
@@ -28,7 +23,6 @@ class OutroType(EffectEnum):
     轻微放大             = AnimationMeta("轻微放大", False, 0.500, "6800268611807089166", "629083", "fb575b5c3655a74e8cccb6bdf5d54230")
     镜像翻转             = AnimationMeta("镜像翻转", False, 0.500, "6738353628215513613", "645999", "a24594428fdd0c8078b74659fc1f2679")
 
-    # 付费特效
     _2024                = AnimationMeta("2024", True, 1.000, "7311958876406944266", "34158075", "93bcb64554588e6f3a0a4ffffa0bb3b5")
     _2025                = AnimationMeta("2025", True, 1.000, "7446306392748593714", "95801179", "2717769c8ba0483349180e1c46e95baf")
     PASSION              = AnimationMeta("PASSION", True, 1.500, "7432237078710063643", "88544141", "ed1934d9148fbc73e8edf76c7ddb45cd")

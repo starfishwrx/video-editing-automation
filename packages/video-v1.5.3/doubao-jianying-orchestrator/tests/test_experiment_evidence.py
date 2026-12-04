@@ -1,4 +1,3 @@
-"""Portable pair evidence must retain its visual and source boundaries."""
 import copy
 import json
 import os

@@ -1,4 +1,3 @@
-"""Recall a reviewed source window, then let the normal placement and QC gates run."""
 from __future__ import annotations
 
 import json
@@ -11,7 +10,6 @@ from ..vision import evidence_store as store
 
 
 def _terms(text):
-    # Retrieval only. Overlap cannot establish a new visual claim.
     words = re.findall(r"[\u3400-\u9fff]+|[A-Za-z0-9]+", text.casefold())
     return {s[i:i+2] for s in words for i in range(max(1, len(s)-1))}
 
@@ -21,8 +19,6 @@ def _canonical(text):
 
 
 def _equivalent_claim(text):
-    # These wording variants preserve the action, object, result and sequence.
-    # Unrecognised words and all numeric/environmental qualifiers stay in the key.
     phrase = _canonical(text)
     for before, after in (("纸巾表面", "纸面"), ("重新摊开", "重新展开"),
                           ("不会掉絮", "不掉絮"), ("吸收水分", "吸水"),
@@ -38,7 +34,6 @@ def _needs_duration_evidence(text):
         return False
     if not re.search(absorption, text):
         return True
-    # A separate timed action still needs evidence when the same sentence also describes absorption.
     action = r"(?:按压|按住|揉搓|擦拭|提起|静置)"
     for clause in re.split(r"[，,。；;！？!?、]|然后|接着|随后", text):
         if re.search(unit, clause) and re.search(action, clause):
@@ -48,7 +43,6 @@ def _needs_duration_evidence(text):
 
 
 def _gap(text, facts):
-    # Conditions which commonly change the meaning of a demonstration.
     conditions = (("湿水", r"湿水|沾水|浸湿|打湿|遇水|浸水|湿润", r"湿水|沾水|浸湿|打湿|遇水|浸水|湿润"),
                   ("揉搓", r"揉搓|揉过|揉完|揉捏", r"揉搓|揉过|揉完|揉捏"),
                   ("展开", r"展开|摊开", r"展开|摊开"),
@@ -64,15 +58,11 @@ def _gap(text, facts):
 
 
 def _paper_equivalent(text, observed):
-    # Closed grammar for a visible sequence. Additional adjectives, quantities,
-    # wet conditions and negation cannot pass via a substring match.
     phrase = _canonical(text)
     if not re.fullmatch(r"(?:纸巾|纸张|纸面)?(?:揉过|揉完|揉搓后|揉搓过后|揉过后)"
                         r"(?:再|重新)?(?:展开|摊开)(?:后)?(?:纸面|纸巾|纸张|表面)"
                         r"(?:还是|仍然|仍|依然)?(?:完整|完好)(?:的)?", phrase):
         return False
-    # A positive ordered observation, with the same physical object, is required.
-    # Reject competing phases or uncertainty instead of token-matching them.
     return bool(re.fullmatch(
         r"(?:双手|手)(?:拿取|拿起|拿着)?(?:一张)?(?:白色)?纸巾(?:进行|反复|用力|进行反复)?"
         r"揉搓(?:、挤压)?(?:动作)?[，,]随后(?:将)?纸巾(?:重新)?展开(?:平铺)?(?:展示)?[，,]"
@@ -81,7 +71,6 @@ def _paper_equivalent(text, observed):
 
 
 def _mapped_claims(answer, facts, points):
-    """Admit a text-only paraphrase only when every point maps to a verified old anchor."""
     if not isinstance(answer, dict) or answer.get("entire_sentence_supported") is not True or answer.get("missing") != []:
         return {}
     old = {p["id"]: p for p in facts["claims"]}
@@ -95,8 +84,6 @@ def _mapped_claims(answer, facts, points):
             return {}
         new, prior = row.get("id"), row.get("prior_point")
         if isinstance(prior, str) and prior not in old:
-            # Model responses sometimes return the old label verbatim. Resolve it
-            # only when exactly one stored ID has that complete label.
             aliases = [key for key, point in old.items() if point.get("text") == prior]
             prior = aliases[0] if len(aliases) == 1 else None
         if (not isinstance(new, str) or new not in requested or new in mapped
@@ -116,8 +103,6 @@ def _eligible(manifest, sentence):
                                                    "shot_notes","material_index_sha256")))
 
 
-# Pure appearance is a presentation claim. Extra specifications, actions, or
-# qualified designs must never disappear when the surrounding narration changes.
 _LOOK_WORDS = re.compile(r"(?:这款|这个|这种|这|它的|的|包装|外观|颜值|设计|真的|真是|真|"
                          r"也|太|非常|很|好|高|可爱|好看|漂亮|精美|戳我|戳人|了|啦|啊|呀|/)+")
 _LOOK_FEATURE = re.compile(r"图案|卡通|印花|外观|配色|设计|(?:粉|白|红|蓝|绿|黄|紫|黑)色")
@@ -125,7 +110,6 @@ _LOOK_DOUBT = re.compile(r"不清|看不|看不到|不可见|无法|模糊|遮�
 
 
 def _shows_front(detail, observation=""):
-    """Use a local view, or an unambiguous single-view description, for aesthetic copy."""
     if not isinstance(detail, str) or re.search(r"背面|反面|侧面|底面", detail):
         return False
     text = detail
@@ -140,7 +124,6 @@ def _shows_front(detail, observation=""):
 
 
 def _information_panel(observation, design):
-    """A filmed instruction, barcode or license panel does not establish a style."""
     if "正面" in design and not _LOOK_DOUBT.search(design):
         return False
     text = observation + design
@@ -183,7 +166,6 @@ def appearance_requirement(manifest, sentence, shot=None):
 
 
 def appearance_prompt(manifest, source_sha, start_us, end_us, samples):
-    """One visual question per SKU, source window, sampler and editorial protocol."""
     identity = {k: manifest.get(k) for k in ("product", "product_id", "product_key", "sku", "brand")}
     return contract.policy_prompt(manifest) + "\n" + json.dumps({
         "question": "packaging-appearance-v1", "product": identity, "source_sha256": source_sha,
@@ -201,7 +183,6 @@ sample_us 必须取 frame_times_us 中实际看清它们的一帧。多个可用
 
 
 def bind_appearance(answer, requirement, point_id, start_us, end_us, samples):
-    """Answer only the current appearance question from a source-bound visual read."""
     if (not isinstance(answer, dict) or type(answer.get("same_product")) is not bool
             or type(answer.get("confidence")) not in (float, int)
             or not 0 <= answer["confidence"] <= 1 or not isinstance(answer.get("observation"), str)
@@ -221,8 +202,6 @@ def bind_appearance(answer, requirement, point_id, start_us, end_us, samples):
         if (any(type(n) is not int for n in (a,b,t)) or not start_us <= a < b <= end_us):
             continue
         if t not in samples and t % 1000 == 0:
-            # Contact sheets print seconds to three decimals. Resolve only a
-            # unique printed time, then carry the original microsecond anchor.
             printed = [v for v in samples if f"{v / 1e6:.3f}" == f"{t / 1e6:.3f}"]
             if len(printed) == 1:
                 t = printed[0]
@@ -231,8 +210,6 @@ def bind_appearance(answer, requirement, point_id, start_us, end_us, samples):
         design, style, label = (view.get(k) for k in ("design","cute_detail","collaboration_text"))
         if not isinstance(design, str) or not design.strip():
             continue
-        # In a pure aesthetic line a clear product front is sufficient, even
-        # when the inventory suggested a character as an example of the style.
         observation = answer["observation"] if len(answer["views"]) == 1 else ""
         if cute and _shows_front(design, observation):
             possible.append((b-a, a, b, t, design if "正面" in design else observation))
@@ -244,10 +221,6 @@ def bind_appearance(answer, requirement, point_id, start_us, end_us, samples):
         if cute and (not style.strip() or _LOOK_DOUBT.search(style) or re.search(r"未|无|不|仅", style)):
             continue
         if partner:
-            # An aesthetic brief can specify a named package design. Require
-            # its readable name plus the identifiable character in this view,
-            # or an explicit collaboration mark. Spoken licensing claims do
-            # not enter this path.
             named_character = partner in _canonical(style) and re.search(r"图案|卡通|角色|形象|插画|头像", style)
             collaboration = re.search(r"联名|聯名|collab|\s[x×]\s", label, re.I)
             if (partner not in _canonical(label) or _LOOK_DOUBT.search(label)
@@ -267,7 +240,6 @@ def bind_appearance(answer, requirement, point_id, start_us, end_us, samples):
 
 
 def appearance_review(manifest, sentence, shot, rows, *, dense_sheet=None):
-    """Reuse a witnessed design at its original times; selection still places the cut."""
     requirement = appearance_requirement(manifest, sentence, shot)
     if requirement is None or shot.get("_review_focus_window"):
         return None
@@ -275,7 +247,6 @@ def appearance_review(manifest, sentence, shot, rows, *, dense_sheet=None):
     durations = sentence.get("audio_durations_us") or []
     if not durations or any(type(d) is not int or d <= 0 for d in durations):
         return None
-    # Keep explicit failed reads scoped to overlapping reviewed windows.
     blocked = []
     matches = []
     for row in rows:

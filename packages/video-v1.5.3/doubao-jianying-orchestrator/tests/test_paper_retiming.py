@@ -1,4 +1,3 @@
-"""Partial speed fits preserve the full shot, original-speed evidence and sentence."""
 import copy
 from fractions import Fraction
 import json
@@ -118,8 +117,6 @@ class PaperRetimingTests(unittest.TestCase):
         self.assert_valid(result)
         self.assertEqual([p["segment_us"] for p in result["parts"] if not p["locked"]], [1, 2, 1])
         self.assertEqual(result["timeline_us"], 6)
-        # Three one-microsecond source phases cannot each acquire half a
-        # microsecond. Their real individual speeds, not only the average, gate.
         impossible = plan_retiming(0, 5, [(1, 2), (3, 4)], 4)
         self.assertFalse(impossible["ok"])
 

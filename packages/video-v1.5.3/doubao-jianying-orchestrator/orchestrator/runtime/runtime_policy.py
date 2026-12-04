@@ -1,4 +1,3 @@
-"""One host/account resource budget shared by every production entry point."""
 from __future__ import annotations
 
 import json
@@ -47,11 +46,6 @@ _LEGACY = {
 
 
 def load_policy() -> RuntimePolicy:
-    """Explicit policy is authoritative; legacy env can only reduce defaults.
-
-    Missing/malformed explicit files fail closed instead of silently restoring
-    an independently chosen account budget in a child process.
-    """
     defaults = RuntimePolicy(source_prep_slots=8)
     path = os.environ.get("JY_CONCURRENCY_POLICY_FILE", "").strip()
     if path:
@@ -71,12 +65,10 @@ def load_policy() -> RuntimePolicy:
                 value = float(raw)
             except ValueError:
                 continue
-            # Zero meant unlimited in older callers. It must not disable limits.
             if value > 0:
                 data[key] = min(value, getattr(defaults, key))
         if os.environ.get("JY_SLOT_DIR", "").strip():
             data["slot_dir"] = os.environ["JY_SLOT_DIR"].strip()
-    # Existing explicit budgets also bound source preparation until opted in.
     if "prep_slots" in data:
         data.setdefault("source_prep_slots", data["prep_slots"])
     values = defaults.to_dict()
@@ -108,7 +100,6 @@ def vision_slot(timeout: float | None = None) -> Iterator[SlotHandle]:
 def media_slot(timeout: float | None = None, *, cold_source: bool = False) -> Iterator[SlotHandle]:
     policy = load_policy()
     capacity = policy.source_prep_slots if cold_source else policy.prep_slots
-    # An expanded cold pool leaves slot zero available to ordinary media/QC.
     first_index = 1 if cold_source and capacity > policy.prep_slots else 0
     with slot("vision_prepare", capacity, prefer_high=cold_source, first_index=first_index,
               timeout=_remaining_timeout(policy.task_timeout if timeout is None else timeout),
@@ -125,7 +116,6 @@ def _remaining_timeout(timeout: float) -> float:
 
 
 def active_vision_slots() -> int:
-    """Sample native locks; abandoned lock files do not count as in flight."""
     policy = load_policy()
     busy = 0
     for index in range(policy.vision_slots):

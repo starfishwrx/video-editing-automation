@@ -1,4 +1,3 @@
-"""Offline ready-candidate scheduling, backpressure and fail-closed behavior."""
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory

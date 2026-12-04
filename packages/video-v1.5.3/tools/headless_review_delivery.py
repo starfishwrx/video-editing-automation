@@ -53,8 +53,6 @@ def deliver_review(build, headless_root, timeline_path, report_dir, *, publish=F
             raise ValueError("HEADLESS_DRAFT_FILES_CHANGED")
         document = codec._decrypt_metadata_in_memory(folder / backend.nd.TIMELINE_FILE)
         metadata = codec._decrypt_metadata_in_memory(folder / "draft_meta_info.json")
-        # Read every current mirror through the native codec. Never substitute
-        # an old plaintext sidecar for an unreadable active timeline.
         mirrors = [folder / "template-2.tmp", folder / (backend.nd.TIMELINE_FILE + ".bak")]
         active = folder / "Timelines" / record["timeline_id"]
         mirrors += [active / backend.nd.TIMELINE_FILE, active / "template-2.tmp",

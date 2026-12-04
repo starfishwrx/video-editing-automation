@@ -1,12 +1,7 @@
-"""字体资源元数据"""
-
 from .effect_meta import EffectEnum
 from .effect_meta import EffectMeta
 
 class FontType(EffectEnum):
-    """字体资源类型"""
-
-    # 免费特效
     _3D_만화               = EffectMeta("3D 만화", False, "6841117833447870990", "20402387", "9d79db0486d90980a54240b3313ea156", [])
     A1明朝               = EffectMeta("A1明朝", False, "7246698168547545602", "20403949", "6eca3b3507bab16aac9ad557fa17a46e", [])
     AlexBrush            = EffectMeta("AlexBrush", False, "7241838813960475173", "14864426", "6be278d4aef1173e6ca44f9ff96f913a", [])
@@ -486,7 +481,6 @@ class FontType(EffectEnum):
     ﾓｰﾀﾞﾗｲﾄ       = EffectMeta("ﾓｰﾀﾞﾗｲﾄ", False, "6841480712739099150", "20403133", "d0ba57c8c707a5aee48cfbe5214017cf", [])
     ﾚｷﾞｭﾗｰ         = EffectMeta("ﾚｷﾞｭﾗｰ", False, "6841482701082464776", "20403061", "97c3fa9b7e660481c34e3991449e0886", [])
 
-    # 付费特效
     Aa之云体             = EffectMeta("Aa之云体", True, "7501533851718521394", "115474299", "c2d2b3f676344b6c60abb1c86490a81a", [])
     Aa乌日莫             = EffectMeta("Aa乌日莫", True, "7501234570835006003", "115375585", "3c3abd1d591cebc922f726ca6757bd83", [])
     Aa人间蹉跎           = EffectMeta("Aa人间蹉跎", True, "7501532931635024434", "115473709", "3cb617e2815bc9933189305a24d97c4d", [])

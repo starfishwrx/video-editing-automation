@@ -1,4 +1,3 @@
-"""Shared formal-delivery checks, run before any distribution side effect."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -28,7 +27,6 @@ def mode_issues(task: dict, done: dict) -> list[str]:
 
 
 def local_preview(task: dict, qc_result: dict) -> bool:
-    """Retain an explicitly uncertified preview; this never permits delivery."""
     return (requested_mode(task) == "preview" and qc_result.get("status") == "UNCERTIFIED"
             and isinstance(qc_result.get("report"), dict)
             and qc_result["report"].get("delivery_mode") == "preview"
@@ -38,7 +36,6 @@ def local_preview(task: dict, qc_result: dict) -> bool:
 
 
 def qc_statuses(task_dir: Path, done: dict, draft_root: Path, *, task=None) -> list[str]:
-    """Revalidate each actual report and its output identity, never its label alone."""
     drafts = done.get("drafts") or []
     refs = done.get("qc_reports") or []
     if not isinstance(drafts, list) or not isinstance(refs, list):

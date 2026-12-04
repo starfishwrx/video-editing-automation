@@ -1,9 +1,3 @@
-"""Safe handoff for JianYing encrypted drafts.
-
-The skill never decrypts, rewrites, or copies private JianYing ciphertext.  This
-module only opens the official client and verifies a user-created copy when the
-client has finished its own migration.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -33,13 +27,6 @@ def _tree_snapshot(root: Path) -> dict:
 
 
 def migrate_encrypted(source_draft: Path, new_name: str, *, wait_seconds: int = 0) -> dict:
-    """Launch JianYing for an explicitly named official-copy operation.
-
-    A successful result is emitted only when a new plain/migrated directory is
-    observed and the source tree's stat snapshot is unchanged.  Without a real
-    Windows desktop UI session the command returns an actionable status instead
-    of pretending that keyboard automation succeeded.
-    """
     source = Path(source_draft).expanduser().resolve()
     if not source.is_dir():
         return {"status": "MIGRATION_SOURCE_NOT_FOUND", "source_draft": str(source)}

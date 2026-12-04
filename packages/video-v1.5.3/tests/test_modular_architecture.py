@@ -1,4 +1,3 @@
-"""Architecture and compatibility regressions; no models or production services."""
 from __future__ import annotations
 
 import importlib
@@ -20,7 +19,6 @@ sys.path.insert(0, str(SKILL))
 
 class ArchitectureTests(unittest.TestCase):
     def boundary_fixture(self, directory):
-        """Small valid graph for fault injection; current_boundaries scans the real tree."""
         root = Path(directory) / "orchestrator"
         layout = {"features": {"application": ["engine", "cli"], "selection": ["ai_editor"],
                                "media": ["frames"]}, "anchored": ["ai_editor_contract"]}

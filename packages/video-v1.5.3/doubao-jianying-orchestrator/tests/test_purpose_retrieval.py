@@ -82,8 +82,6 @@ class PurposeRetrievalTests(unittest.TestCase):
         final=selection.allocate(requests,{1:[],2:[]},entries)
         self.assertEqual([final[i][0]['shot_id']for i in (1,2)],['package','package'])
         self.assertFalse(final[1][0]['generic_reservoir'])
-        # Available actual packaging must still reject if pixel review says
-        # it is the wrong product; ranking is not visual eligibility.
         from orchestrator.selection import purpose_selection
         candidates=[{'source':'package','plan':{'ok':False,'reason':'EVIDENCE_UNKNOWN'}}]
         self.assertEqual(purpose_selection.eligible(candidates,[]),[])

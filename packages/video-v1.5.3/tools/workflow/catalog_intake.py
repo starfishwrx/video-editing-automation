@@ -1,4 +1,3 @@
-"""Run catalog draft admission and recovery through the normal worker."""
 from __future__ import annotations
 
 import json
@@ -14,7 +13,6 @@ from tools.acceptance.catalog_draft import (QC_VERSION, is_catalog, spec, select
 
 
 def adopt(task: dict, task_dir: Path, draft_root: Path) -> Path:
-    """Use a root-local draft or collect an external one without overwriting."""
     source, _, _ = spec(task)
     draft_root = draft_root.resolve()
     draft_root.mkdir(parents=True, exist_ok=True)
@@ -43,8 +41,6 @@ def adopt(task: dict, task_dir: Path, draft_root: Path) -> Path:
     if not target.exists():
         from tools.draft_delivery import archive_shared_copy
         archive_shared_copy(source, target)
-    # A crash after import but before completion is safe to resume, but only
-    # when the actual imported timeline and selected media still match.
     if pe.output_identity([source]) != identity:
         raise ValueError("CATALOG_ADOPTION_SOURCE_CHANGED")
     windows_check(task, target)
@@ -59,7 +55,6 @@ def _undelivered(done: dict) -> bool:
 
 
 def revision_allowed(task: dict, task_dir: Path, done: dict) -> bool:
-    """Permit a new selected draft only for the identical, undelivered order."""
     try:
         task = {key: value for key, value in task.items() if not key.startswith("_dispatch_")}
         if not is_catalog(task) or not _undelivered(done):
@@ -86,7 +81,6 @@ def revision_allowed(task: dict, task_dir: Path, done: dict) -> bool:
 
 
 def _activate(task: dict, task_dir: Path, run_id: str, worker, previous: dict) -> dict:
-    """Freeze first; a pending marker makes a two-file revision resumable."""
     from orchestrator.runtime.file_safety import atomic_write_text
     active = task_dir / "eval" / "active_contract.json"
     pending_path = task_dir / "catalog_revision_pending.json"
@@ -116,14 +110,12 @@ def _activate(task: dict, task_dir: Path, run_id: str, worker, previous: dict) -
     else:
         frozen = pe.freeze(task, run_id, selected_inputs(task), pe.runtime_identity(runtime_root), mode="enforce")
         pe.write_once(task_dir / "eval" / run_id / "contract.json", frozen)
-    # A crash between these writes is repaired by the pending record above.
     worker._save_frozen_task(task_dir, task, frozen)
     atomic_write_text(active, json.dumps(frozen, ensure_ascii=False, indent=2))
     return frozen
 
 
 def process(task: dict, *, stage: str, worker) -> dict:
-    """Run one catalog task in the regular worker, preserving frozen recovery."""
     from orchestrator.runtime.file_safety import atomic_write_text
     from tools.acceptance import catalog_cut_qc
 
@@ -176,7 +168,6 @@ def process(task: dict, *, stage: str, worker) -> dict:
             raise ValueError("CATALOG_FROZEN_INPUT_DRIFT")
         if pe.runtime_identity(Path(os.environ.get("JY_EVAL_RUNTIME_ROOT", str(worker.PIPE_ROOT)))) != frozen["runtime"]:
             raise ValueError("CATALOG_RUNTIME_DRIFT")
-        # The current draft is validated again before any QC reuse or delivery.
         checked = windows_check(task, output)
         report_dir = report_root / output.name
         report_dir.mkdir(parents=True, exist_ok=True)
@@ -229,7 +220,6 @@ def process(task: dict, *, stage: str, worker) -> dict:
                     manifest_sha256=worker._payload_sha256(task), runtime=runtime, task_log=str(report_root)))
                 payload.update(status="PARTIAL", failures=[failure], resume_stage="delivery")
             atomic_write_text(task_dir / "done.json", json.dumps(payload, ensure_ascii=False, indent=2))
-        # This receipt describes the real catalog run, not a simulated build.
         result_dir = report_root / ("catalog-run-" + run_id + "-" + attempt_id)
         result_dir.mkdir(parents=True, exist_ok=True)
         atomic_write_text(result_dir / "result.json", json.dumps(payload, ensure_ascii=False, indent=2))
@@ -237,8 +227,6 @@ def process(task: dict, *, stage: str, worker) -> dict:
             "status": payload.get("status"), "ts": time.time()}, ensure_ascii=False) + "\n")
         return payload
     except Exception as exc:
-        # Preserve any retained draft and receipt; an exception is never a
-        # successful production outcome and does not trigger a replacement cut.
         failure = {"phase": "catalog_intake", "type": "error", "message": str(exc),
                    "retryable": False}
         receipt = worker._batch_result_contract("PARTIAL" if output else "ERROR", run_id=run_id,

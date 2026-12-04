@@ -1,14 +1,14 @@
 class JyError(Exception):
-    """Base error for JianYing skill scripts."""
+    pass
 
 
 class UserInputError(JyError):
-    """Invalid user input/arguments."""
+    pass
 
 
 class InfraError(JyError):
-    """Infrastructure/runtime dependency failures."""
+    pass
 
 
 class DataError(JyError):
-    """Data format or content invalid."""
+    pass

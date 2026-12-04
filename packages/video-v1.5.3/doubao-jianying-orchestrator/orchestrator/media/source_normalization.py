@@ -1,10 +1,3 @@
-"""Upright high-quality working copies with an unchanged relative source clock.
-
-v4 encoded the whole source losslessly (QP 0), which inflated typical 15-20 Mbps
-phone footage to ~165 Mbps and made draft write, NAS ship and archive hashing
-IO-bound. v5 encodes at visually transparent quality capped near the source
-bitrate. v4 receipts in already-built drafts stay readable and verifiable.
-"""
 from __future__ import annotations
 
 from fractions import Fraction
@@ -23,7 +16,6 @@ VERSION = "upright-source-v5"
 LEGACY_VERSIONS = ("upright-source-v4",)
 ACCEPTED_VERSIONS = (VERSION, *LEGACY_VERSIONS)
 QUALITY_MODE = "high_quality"
-# Average target and hard peak relative to the source video bitrate.
 TARGET_RATIO, PEAK_RATIO = 1.2, 1.5
 MIN_SOURCE_BITRATE = 2_000_000
 RECEIPT_FILE = "prepared_sources.json"
@@ -58,7 +50,6 @@ def rotation(facts) -> int:
 
 
 def source_video_bitrate(facts) -> int:
-    """Video bitrate of the camera original (bps), falling back to file size."""
     try:
         value = int(_video(facts).get("bit_rate") or 0)
     except (TypeError, ValueError):
@@ -80,14 +71,11 @@ def _clock(path, ffprobe) -> list[int]:
 
 
 def check_compatibility(facts) -> int:
-    """Reject known unsupported rotation metadata before any transcode begins."""
     angle = rotation(facts)
     if not angle:
         return 0
     stream = _video(facts)
     pixel_format = stream.get("pix_fmt")
-    # 90-degree rotation must preserve the chroma sampling axes too. Do not
-    # silently convert 4:2:2, RGB, or unsupported bit depths to 8-bit 4:2:0.
     if pixel_format not in {"yuv420p", "yuvj420p", "yuv444p", "yuv420p10le", "yuv444p10le"}:
         raise ValueError(f"SOURCE_ROTATION_PIXEL_FORMAT_UNSUPPORTED:{pixel_format}")
     if pixel_format == "yuvj420p" and stream.get("color_range") != "pc":
@@ -131,12 +119,8 @@ def normalize_video(source, directory, *, ffmpeg="ffmpeg", ffprobe="ffprobe", pr
                 pass
         temporary = directory / f".{target.stem}-{uuid.uuid4().hex}.mp4"
         try:
-            # FFmpeg applies the input display matrix to pixels. Keep frame
-            # timestamps and native audio; do not resize, trim or resample video.
             source_rate = source_video_bitrate(facts)
             target_rate, peak_rate = round(source_rate * TARGET_RATIO), round(source_rate * PEAK_RATIO)
-            # yuvj420p is the full-range 8-bit 4:2:0 representation. H.264
-            # encoders accept yuv420p plus an explicit full-range signal.
             encoder_format = "yuv420p" if pixel_format == "yuvj420p" else pixel_format
             output_color = ["-color_range", "pc"] if pixel_format == "yuvj420p" else []
             encoder, _ = run_h264_encode(str(ffmpeg), ["-y", "-hide_banner", "-loglevel", "error",
@@ -187,7 +171,6 @@ def _encoding_contract_ok(row) -> bool:
 
 
 def matches_prepared_source(actual_path, expected: dict, records: list[dict]) -> bool:
-    """Recognize draft-owned byte copies of an explicitly normalized source."""
     try:
         before = identity(actual_path)
         for row in records:

@@ -1,4 +1,3 @@
-"""Versioned audio lookup metadata, separate from host caches and credentials."""
 from __future__ import annotations
 
 import csv
@@ -17,7 +16,7 @@ CATALOG_FIELDS = {
 
 
 class RuntimeCatalogError(RuntimeError):
-    """A missing/broken runtime resource, rather than an unknown voice or track."""
+    pass
 
 
 def catalog_signature(name: str) -> tuple[str, int, int]:
@@ -65,8 +64,6 @@ def _read_rows(signature: tuple[str, int, int], name: str) -> tuple[dict, ...]:
 
 
 def read_catalog(name: str) -> tuple[dict, ...]:
-    # Check existence/version before every cache lookup; removing or repairing
-    # a file must not leave a process using an old successful lookup table.
     return _read_rows(catalog_signature(name), name)
 
 

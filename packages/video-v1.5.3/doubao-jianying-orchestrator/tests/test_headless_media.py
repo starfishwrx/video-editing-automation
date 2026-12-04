@@ -1,4 +1,3 @@
-"""Real media at non-millisecond lengths, rotation and source identity boundaries."""
 import copy
 import json
 import os
@@ -62,7 +61,6 @@ class HeadlessMediaTests(unittest.TestCase):
         return [line.split(",")[-1].strip() for line in output.splitlines() if not line.startswith("#")]
 
     def ssim(self, reference, candidate):
-        # Both inputs are display-oriented after FFmpeg autorotate.
         result = subprocess.run([FFMPEG, "-hide_banner", "-i", str(reference), "-i", str(candidate),
                                  "-lavfi", "[0:v][1:v]ssim", "-f", "null", "-"],
                                 capture_output=True, text=True, check=True, timeout=120)
@@ -74,7 +72,6 @@ class HeadlessMediaTests(unittest.TestCase):
         before = normalization.identity(source)
         output = audio_loudness.normalized_path(source, self.root / "processed")
         output.parent.mkdir()
-        # A cache path containing a previous 44.1kHz artifact must not survive.
         self.command("-i", source, "-ar", "44100", output)
         first = audio_loudness.normalize_narration(source, output, ffmpeg=FFMPEG, ffprobe=FFPROBE)
         facts = probe_media(output, ffprobe=FFPROBE)
@@ -87,7 +84,7 @@ class HeadlessMediaTests(unittest.TestCase):
         self.assertTrue(second["reused"])
         self.assertEqual(output.stat().st_mtime_ns, stamp)
         damaged = output.read_bytes()
-        output.write_bytes(damaged[:len(damaged) // 2])  # Intact WAV header, incomplete PCM payload.
+        output.write_bytes(damaged[:len(damaged) // 2])
         repaired = audio_loudness.normalize_narration(source, output, ffmpeg=FFMPEG, ffprobe=FFPROBE)
         self.assertFalse(repaired.get("reused", False))
         with wave.open(str(output), "rb") as stream:
@@ -182,7 +179,6 @@ class HeadlessMediaTests(unittest.TestCase):
         bound = recovery_audio.bind({"segments": segments, "narration_timing_file": str(timing)})
         self.assertEqual(bound["retained_tts_audio"], [str(voice)])
         self.assertEqual([s["audio_mode"] for s in bound["segments"]], ["file", "file"])
-        # Pre-upgrade draft_write persisted file mode without any TTS marker.
         legacy = copy.deepcopy(bound)
         legacy.pop("retained_tts_audio")
         matched = {"ok": True, "input_manifest": {"segments": segments},

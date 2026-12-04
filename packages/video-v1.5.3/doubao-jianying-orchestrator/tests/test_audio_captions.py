@@ -1,4 +1,3 @@
-"""Script subtitles use measured final narration boundaries, with no recognizer."""
 import json
 from pathlib import Path
 import sys

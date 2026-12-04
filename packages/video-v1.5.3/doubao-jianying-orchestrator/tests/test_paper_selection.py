@@ -1,4 +1,3 @@
-"""Cached paper replay must prefer readable fits and reject uncertain evidence."""
 import copy
 import json
 from pathlib import Path

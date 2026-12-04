@@ -1,4 +1,3 @@
-"""Persisted QC must pass the response contract at every automatic consumer."""
 import json
 from pathlib import Path
 import sys

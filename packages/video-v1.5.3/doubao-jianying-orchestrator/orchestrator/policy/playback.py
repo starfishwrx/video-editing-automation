@@ -1,8 +1,3 @@
-"""Production playback constraints, independent of model and editor capability.
-
-Old observations remain useful evidence, but do not establish which part of an
-action may be accelerated. Missing phase information therefore means real time.
-"""
 from __future__ import annotations
 
 import math
@@ -26,12 +21,6 @@ PROMPT = f"""生产画面速度规则：计时证明保持原速；普通完整�
 
 
 def task_absorb_speed_cap(manifest) -> float | None:
-    """Validate an explicit task cap without widening any playback permission.
-
-    Ordinary AI observations do not yet establish whether every physical
-    window is unrelated to an absorb demonstration. Callers must conservatively
-    apply this cap to unknown AI windows rather than classify from keywords.
-    """
     raw = (manifest or {}).get("max_absorb_demo_speed")
     if raw is None:
         return None
@@ -64,7 +53,6 @@ def process_window(value) -> tuple[int, int] | None:
 
 
 def placement_fit_window(value) -> tuple[int, int] | None:
-    """A reviewed short crop may speed up only inside that crop, and only to 2x."""
     if not isinstance(value, dict) or value.get("schema") != OBSERVATION_SCHEMA:
         return None
     if value.get("kind") != "placement_fit" or not str(value.get("observed") or "").strip():
@@ -88,12 +76,9 @@ def experiment_phase_window(value) -> tuple[int, int] | None:
 
 
 def speed_range(*, time_sensitive=False, observation=None, override=None) -> tuple[float, float]:
-    """Overrides may narrow reviewed permissions; never grant new permissions."""
     if time_sensitive and not experiment_phase_window(observation):
         return 1.0, 1.0
     if experiment_phase_window(observation):
-        # A positive integer-microsecond target is the only mathematical
-        # bound here; task and group authorization are checked by the caller.
         a, b = experiment_phase_window(observation)
         lo, hi = 1.0, float(b - a)
     elif placement_fit_window(observation):
@@ -114,7 +99,6 @@ def speed_range(*, time_sensitive=False, observation=None, override=None) -> tup
 
 def conflicts(*, start_us, end_us, target_us, speed, time_sensitive=False,
               observation=None, index=None, task_speed_cap=None) -> list[dict]:
-    """Use actual source/output durations, not a cached policy/version claim."""
     base = {"index": index, "policy_version": VERSION,
             "source_start_us": start_us, "source_end_us": end_us, "target_us": target_us}
     if (any(type(v) is not int for v in (start_us, end_us, target_us))
@@ -127,7 +111,6 @@ def conflicts(*, start_us, end_us, target_us, speed, time_sensitive=False,
     window = process_window(observation) or placement_fit_window(observation) or experiment_phase_window(observation)
     if window and not window[0] <= start_us < end_us <= window[1]:
         hi = lo = 1.0
-    # Integer-microsecond rounding only. A whole frame must not authorize excess speed.
     tolerance = max(1e-8, 2 / target_us)
     if min(speed, actual) < lo - tolerance or max(speed, actual) > hi + tolerance:
         return [{**base, "code": "PLAYBACK_SPEED_CONFLICT", "actual_speed": actual,

@@ -1,8 +1,3 @@
-"""Current-output validation and evidence aggregation for Windows tasks.
-
-Paths and validators are explicit inputs. This module neither builds drafts nor
-ships them; final delivery remains a separate authorized workflow.
-"""
 from __future__ import annotations
 
 import json
@@ -16,7 +11,6 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
                   qc_reports: list[dict], frozen: dict, *,
                   draft_root: pathlib.Path, runtime_root: pathlib.Path,
                   package_validator: Callable, read_json: Callable) -> dict:
-    """Persist current-output evidence before any final distribution/table gate."""
     pe.verify_contract(frozen)
     if (not drafts or any(not isinstance(name, str) or name in {"", ".", ".."}
                           or pathlib.Path(name).name != name for name in drafts)
@@ -100,13 +94,6 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
 
 def validate_draft_package(draft_dir: pathlib.Path, *,
                            video_extensions: Iterable[str]) -> dict:
-    """Hard gate the package before NAS shipping.
-
-    A successful build or a timed-out visual model call is not evidence that
-    JianYing contains usable video.  Verify the draft graph and the resolved
-    local media paths first; otherwise shipping would turn an unverified
-    audio-only/empty draft into a false delivery.
-    """
     video_extensions = tuple(video_extensions)
     try:
         from tools.native_drafts import timeline

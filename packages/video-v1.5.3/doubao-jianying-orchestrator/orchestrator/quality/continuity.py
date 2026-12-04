@@ -1,4 +1,3 @@
-"""Recheck actual runtime cuts and editable draft parameters for sentence groups."""
 from __future__ import annotations
 
 import filecmp
@@ -77,7 +76,6 @@ def runtime_errors(clips, segments):
 
 
 def draft_errors(draft_dir, clips, *, source_overrides=None):
-    """Read actual active native/plain document, not the plan passed to a writer."""
     grouped = [c for c in clips if c.continuity_group]
     if not grouped:
         return []
@@ -112,7 +110,6 @@ def draft_errors(draft_dir, clips, *, source_overrides=None):
             expected = Path((source_overrides or {}).get(str(Path(clip.video).resolve()), clip.video))
             pair = (str(path.resolve()), str(expected.resolve()))
             if pair not in checked:
-                # Copies in editable drafts are expected; a different source is not.
                 if not path.is_file() or not expected.is_file() or (path.resolve() != expected.resolve()
                         and not filecmp.cmp(path, expected, shallow=False)):
                     raise ValueError("CONTINUITY_DRAFT_SOURCE_CHANGED")

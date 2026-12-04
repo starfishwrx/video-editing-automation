@@ -1,4 +1,3 @@
-"""Process-only selection of the supported direct vision services."""
 from __future__ import annotations
 
 import os
@@ -10,7 +9,7 @@ def _valid_url(value: str) -> bool:
         if any(char.isspace() for char in value):
             return False
         parsed = urlsplit(value)
-        _ = parsed.port  # Reject non-numeric and out-of-range ports.
+        _ = parsed.port
         return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
     except ValueError:
         return False
@@ -33,7 +32,6 @@ def model() -> str:
 
 
 def facts() -> dict:
-    """Diagnostics must survive invalid configuration so a failure can be saved."""
     try:
         return {"vision_transport": transport(), "vision_model": model() or None}
     except ValueError as exc:
@@ -42,7 +40,6 @@ def facts() -> dict:
 
 
 def missing_required(manifest: dict | None = None) -> list[str]:
-    """Check presence only; never return credential values or contact a service."""
     route = transport()
     if route == "qwen":
         missing = []

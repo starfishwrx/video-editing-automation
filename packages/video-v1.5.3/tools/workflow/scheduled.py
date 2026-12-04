@@ -48,7 +48,6 @@ def _write(path: Path, value: dict) -> None:
 
 @contextmanager
 def _pipeline_lock(work: Path):
-    """OS-owned byte lock survives abandoned lock files, never stale PID guesses."""
     work.mkdir(parents=True, exist_ok=True)
     with (work / ".pipeline.lock").open("a+b") as stream:
         stream.seek(0)
@@ -94,8 +93,6 @@ def _active_task(task_dir: Path) -> bool:
     path = task_dir / ".task_run.lock"
     if not path.exists():
         return False
-    # Reuse the worker's signal-free Windows process-identity check. Unknown
-    # ownership stays occupied; only a confirmed exited/reused PID is stale.
     from tools.process_liveness import assert_process_alive
     try:
         owner = _read(path)
@@ -139,8 +136,6 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
         if (differs or pending.get("status") == "PENDING") and catalog_intake.revision_allowed(task, directory, done):
             return "build", "CATALOG_NEW_DRAFT_REVISION"
     if prior and prior.get("input_key") != _input_key(task):
-        # A scheduled tick is not permission to overwrite a frozen run. Queue
-        # edits require a new record or explicit, targeted recovery/reset.
         return None, "TASK_INPUT_CHANGED_REQUIRES_RESET"
     if done.get("status") == "OK":
         return None, "ALREADY_COMPLETED"
@@ -270,7 +265,6 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             if dispatcher is _default_dispatcher:
                 kwargs["on_task_start"] = record_start
             else:
-                # Injected offline dispatchers model immediate task admission.
                 for task, _ in selected:
                     record_start(task, stage)
             submitted = [dict(task, _dispatch_edit_batch=batch, _dispatch_history_root=str(history_root))
@@ -283,7 +277,6 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 outcomes = [item for item in result if isinstance(item, dict)
                             and item.get("record_id") == task["record_id"]]
                 row.update(status="DISPATCHED" if outcomes else "UNKNOWN", results=outcomes)
-                # A caught dispatcher exception must not invent retryability.
                 prior = records.setdefault(task["record_id"].casefold(), {"input_key": _input_key(task)})
                 prior["retryable"] = any(
                     item.get("retryable") is True for item in outcomes)
@@ -292,8 +285,6 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 if (control_outcomes and all((item.get("stage") == "preflight" and item.get("status") == "BLOCKED")
                         or (item.get("preflight_only") is True and item.get("status") == "ERROR")
                         for item in control_outcomes)):
-                    # No build or QC began. Any completed material preparation
-                    # remains cached; retry the blocked step through this entry.
                     prior = records[task["record_id"].casefold()]
                     attempt_key = stage + "_attempts"
                     if "attempt" in row and not row.get("material_started"):
@@ -308,11 +299,6 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
 
 def run_once(queue_path, work_root, *, dry_run: bool = False, dispatcher=None,
              record_id: str | None = None) -> dict:
-    """Run an admitted local queue once; dry-run only writes its local summary.
-
-    ``dispatcher`` accepts batch_dispatch.dispatch's ``tasks, work`` and optional
-    ``resume_stage`` arguments. It exists for offline tests, not alternate gates.
-    """
     queue_path, work = Path(queue_path).resolve(), Path(work_root).resolve()
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:12]
     summary = {"schema_version": 1, "run_id": run_id, "started_at": _now(),
@@ -375,7 +361,6 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--record-id")
     args = parser.parse_args(argv)
-    # Both supported entry points share the installed package cache.
     cache = os.environ.setdefault("JY_VISION_CACHE_DIR", str(Path(__file__).resolve().parents[2] / "work" / ".cache"))
     os.environ.setdefault("JY_MATERIAL_EVIDENCE_DB", str(Path(cache) / "material_evidence.sqlite3"))
     result = run_once(args.queue, args.work_root, dry_run=args.dry_run, record_id=args.record_id)

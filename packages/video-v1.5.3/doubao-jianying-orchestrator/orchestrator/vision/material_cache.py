@@ -1,8 +1,3 @@
-"""Reusable media preparation for a product, before any model requests.
-
-Entries use normal source stat metadata and the preparation parameters. They
-are accelerators, not quality certificates; visual and text gates still run.
-"""
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -51,13 +46,6 @@ def product_key(manifest: dict, sources: list[Path]) -> str:
 
 def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe, ffmpeg,
                       probe=None, on_confirmed=None) -> dict | None:
-    """Refresh only the media-duration ruler; keep cached pixel observations.
-
-    A sub-millisecond legacy rounding difference does not alter any cached
-    representative frame. The solver receives the exact source limit and must
-    re-review evidence that crossed it. A larger discrepancy invalidates this
-    source's preparation, rather than silently trusting stale scene geometry.
-    """
     from ..selection import timing_contract
     if prepared.get("duration_contract") == DURATION_CONTRACT or not ffprobe:
         return prepared
@@ -84,7 +72,6 @@ def _refresh_duration(prepared: dict, source: Path, signature: dict, *, ffprobe,
 
 
 def _duration_protocol(ffprobe) -> str | None:
-    """Identify the two binaries used to establish the shared Windows bound."""
     from ..selection import timing_contract
     from . import evidence_store
 
@@ -107,7 +94,6 @@ def _duration_source_key(source, source_sha):
 
 
 def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg) -> dict:
-    """Recheck supplied/recovery candidates without revisiting visual observations."""
     from ..runtime.runtime_policy import load_policy, media_slot
     from . import evidence_store
 
@@ -159,7 +145,6 @@ def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg
 
 
 def _restore_product_observations(manifest, result, prior):
-    """Seed unchanged shot facts when a rerun has only its product report."""
     from . import vision_analyzer as vision
     if not isinstance(prior, dict):
         return
@@ -264,7 +249,6 @@ def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
 
 
 def _prepare_sources(sources, prepare, workers):
-    """Observe failures as jobs finish, but return rows in manifest order."""
     if workers <= 1:
         return [prepare(source) for source in sources]
     jobs = iter(enumerate(sources))
@@ -282,11 +266,6 @@ def _prepare_sources(sources, prepare, workers):
 
 def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=None,
                     ffprobe=None, threshold=.30, min_shot_s=.45, vision=True) -> dict:
-    """Serialize one product's cold dependency, while reusing each unchanged source.
-
-    The lock covers media preparation and observations. A waiter never starts
-    cutting the same product while its producer is already calling the API.
-    """
     from ..selection import shot_analyzer
     from . import evidence_store, vision_analyzer
     from ..runtime.runtime_policy import load_policy
@@ -360,8 +339,6 @@ def cached_frames(shot: dict, report_dir: Path, prepare: Callable[[Path], list[d
             frames = record["frames"]
             if _present([f.get("path", "") for f in frames]):
                 return frames
-        # Leave all older pixels and their model receipts available. Validate unsigned legacy
-        # frames against fresh pixels before retaining their exact paths and call budgets.
         target = directory / sha if record is not None else directory
         target.mkdir(parents=True, exist_ok=True)
         frames = prepare(target)
@@ -378,7 +355,6 @@ def cached_frames(shot: dict, report_dir: Path, prepare: Callable[[Path], list[d
 
 
 def cached_sheet(items: list[dict], report_dir: Path, *, prefix: str, prepare, parameters: dict) -> Path | None:
-    """Reuse the same labelled pixels; callers retain purpose-specific prompts."""
     identity = {"items": [{**row, "source_stat": contract.source_identity(row["path"])} for row in items],
                 "parameters": parameters, "protocol": "labelled-sheet-v1"}
     path = cache_root(report_dir) / "sheets" / f"{prefix}_{contract.digest(identity)}.jpg"

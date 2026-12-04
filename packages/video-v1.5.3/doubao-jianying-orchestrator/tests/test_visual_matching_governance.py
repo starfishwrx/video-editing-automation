@@ -1,9 +1,4 @@
 # -*- coding: utf-8 -*-
-"""参考片校准规则的最小回归集。
-
-这些用例只验证匹配门禁的治理边界，不生成草稿，也不启动远程视觉模型：
-相关产品特写可以降级承接功能卖点，但不能伪装成 direct evidence。
-"""
 import sys
 import json
 import tempfile

@@ -20,7 +20,6 @@ class SubtitleUnitTests(unittest.TestCase):
     def test_brand_names_count_as_one(self):
         self.assertEqual(text_units("心相印"), 1)
         self.assertEqual(text_units("七度空间"), 1)
-        # 心相印(1) + 和 + 七度空间(1) + 都是品牌 = 1+1+1+4 = 7
         self.assertEqual(text_units("心相印和七度空间都是品牌"), 7)
 
     def test_plain_characters_still_count(self):
@@ -33,11 +32,9 @@ class SubtitleUnitTests(unittest.TestCase):
 
         root = Path(tempfile.mkdtemp(prefix="subtitle_gate_"))
         eng = OrchestrationEngine({}, root, root / "report", capacity_guard=False)
-        # raw len=18，units=6（HelloKitty/联名/云感/抽纸）
         ok = Clip(video="a.mov", source_start=0.0, duration=2.0,
                   text="与HelloKitty联名的云感抽纸")
         self.assertIsNone(eng._script_segment_length_gate([ok]))
-        # 无整词、31 字 → 硬闸
         long = Clip(video="a.mov", source_start=0.0, duration=2.0,
                     text="一" * 31)
         blocked = eng._script_segment_length_gate([long])

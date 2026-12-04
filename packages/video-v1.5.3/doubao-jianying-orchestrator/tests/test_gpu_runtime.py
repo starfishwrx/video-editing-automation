@@ -1,4 +1,3 @@
-"""GPU 运行时：槽位超时、显存不足、JY_GPU_DISABLE 都走 CPU，统计与调用日志可审计。"""
 import io
 import json
 import os
@@ -296,11 +295,8 @@ class EncodeRoutingTests(unittest.TestCase):
 
 
 class DecodeRouteTests(unittest.TestCase):
-    """默认全部走 GPU；收窄 CODECS / 关闭单帧时才回 CPU。"""
-
     def setUp(self):
         isolate_gpu_runtime(self)
-        # 默认是 *；本套用例先钉成 hevc，方便测 codec 收窄。
         env = mock.patch.dict(os.environ, {"JY_GPU_DECODE_CODECS": "hevc",
                                            "JY_GPU_SINGLE_FRAME": "0"})
         env.start()

@@ -1,16 +1,3 @@
-"""生产路径上的 H.264 视频编码参数。
-
-只负责「把画面编成剪映能打开的 H.264」。抽帧、场景探测、静帧和黑场
-走 ``video_decode``。音频响度、ffprobe 时长不要走这里，避免改掉它们的参数。
-
-优先 NVIDIA ``h264_nvenc``，其次 AMD ``h264_amf``、Intel ``h264_qsv``。
-编码器没编进 ffmpeg，或运行时打不开 GPU，就回退 ``libx264``，并打印一行
-当前实际用的编码器。再不行才用 Windows MediaFoundation / mpeg4，避免
-剪映自带的精简 ffmpeg 把整条生产打停。
-
-GPU 编码那一次要占 ``gpu_runtime.gpu_slot("encode")``；``JY_GPU_DISABLE``、显存不足或
-槽位排队超时就跳过 GPU，直接试 libx264。实际编码器和耗时记进 ``gpu_runtime``。
-"""
 from __future__ import annotations
 
 import os
@@ -24,15 +11,11 @@ from typing import NamedTuple, Optional
 
 from . import gpu_runtime
 
-# 探测行形如 `` V....D h264_nvenc           NVIDIA ...``。
-# 说明行 `` V..... = Video`` 的第二列不是编码器名，不会命中。
 _ENCODER_LINE = re.compile(r"^\s*[A-Z.]{6}\s+([A-Za-z0-9_]+)\s+")
 
 GPU_ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv")
-# Visually transparent working-copy quality (upright source normalization).
 QUALITY_NVENC_CQ = 19
 QUALITY_X264_CRF = 18
-# libx264 是明确的 CPU 回退；后两个只在 libx264 也没有时保住占位片。
 CPU_FALLBACKS = ("libx264", "h264_mf", "mpeg4")
 
 
@@ -48,7 +31,6 @@ _lock = threading.Lock()
 
 
 def clear_encoder_cache() -> None:
-    """测试用：清掉探测缓存和已打印的编码器说明。"""
     with _lock:
         _probe_cache.clear()
         _announced.clear()
@@ -64,7 +46,6 @@ def parse_encoder_names(text: str) -> set[str]:
 
 
 def probe_video_encoders(ffmpeg: str) -> set[str] | None:
-    """返回 ffmpeg 声明支持的编码器名。探测失败时返回 None，调用方再按顺序试。"""
     key = str(ffmpeg or "ffmpeg")
     with _lock:
         if key in _probe_cache:
@@ -88,7 +69,6 @@ def probe_video_encoders(ffmpeg: str) -> set[str] | None:
 
 
 def h264_codec_args(name: str) -> list[str]:
-    """剪映可打开的 H.264 参数。nvenc 不用 libx264 的 -preset ultrafast / -crf。"""
     if name == "h264_nvenc":
         return [
             "-c:v", "h264_nvenc",
@@ -140,11 +120,6 @@ def h264_codec_args(name: str) -> list[str]:
 
 
 def find_libx264_ffmpeg(primary: str) -> str | None:
-    """当前 ffmpeg 没有 libx264 时，另找一份有 libx264 的可执行文件。
-
-    剪映捆绑的 ffmpeg 经常带 NVENC、不带 libx264。CPU 回退必须换到
-    PATH / WinGet 那份，否则 GPU 一失败就只剩 mpeg4。
-    """
     try:
         primary_resolved = str(Path(primary).resolve()) if Path(primary).is_file() else str(primary)
     except OSError:
@@ -178,7 +153,6 @@ def find_libx264_ffmpeg(primary: str) -> str | None:
 
 
 def encoder_plan(ffmpeg: str) -> list[EncodeAttempt]:
-    """第一个是首选。GPU 运行失败后再试 libx264，最后才是 h264_mf / mpeg4。"""
     primary = str(ffmpeg or "ffmpeg")
     available = probe_video_encoders(primary)
     names: list[str] = []
@@ -246,11 +220,6 @@ def run_h264_encode(
     quality_maxrate: int | None = None,
     pixel_format: str | None = None,
 ) -> tuple[str, subprocess.CompletedProcess]:
-    """按 encoder_plan 依次编码。成功打印一行编码器；全部失败才抛错。
-
-    ``leading`` 是视频编码器参数之前的参数（含 ``-y`` 和输入），
-    ``trailing`` 是其后的参数（例如音频 ``-c:a``），输出路径由本函数追加。
-    """
     dest = Path(output)
     tail = list(trailing or [])
     plan = encoder_plan(str(ffmpeg or "ffmpeg"))
@@ -259,32 +228,28 @@ def run_h264_encode(
     started = time.monotonic()
     waited = 0.0
     skipped: Optional[str] = None
-    # 被跳过的 GPU 尝试排到队尾：CPU 全部失败时才不占槽位再试一次。
     queue: list[tuple[EncodeAttempt, bool]] = [(item, False) for item in plan]
     for item, forced in queue:
         name, codec_args, ffmpeg_bin = item.encoder, item.args, item.ffmpeg
         if lossless:
             if name == "h264_nvenc":
                 if lossless_pixel_format not in {"yuv420p", "yuv444p"}:
-                    continue  # H.264 NVENC cannot preserve 10-bit samples.
+                    continue
                 codec_args = ["-c:v", name, "-preset", "p4", "-tune", "lossless",
                               "-rc", "constqp", "-qp", "0", "-pix_fmt", lossless_pixel_format, "-tag:v", "avc1"]
             elif name == "libx264":
                 codec_args = ["-c:v", name, "-preset", "ultrafast", "-qp", "0",
                               "-pix_fmt", lossless_pixel_format, "-tag:v", "avc1"]
             else:
-                continue  # Never replace a lossless working copy with a lossy fallback.
+                continue
         elif quality_bitrate:
-            # High-quality working copy sized like the camera original: constant
-            # quality, capped near the source bitrate. Only encoders with a real
-            # quality/rate-cap mode are allowed; never hand this to MF/mpeg4.
             fmt = pixel_format or "yuv420p"
             rate = int(quality_bitrate)
             peak = int(quality_maxrate or rate)
             caps = ["-maxrate", str(peak), "-bufsize", str(peak * 2)]
             if name == "h264_nvenc":
                 if fmt not in {"yuv420p", "yuv444p"}:
-                    continue  # H.264 NVENC cannot preserve 10-bit samples.
+                    continue
                 codec_args = ["-c:v", name, "-preset", "p5", "-tune", "hq", "-rc", "vbr",
                               "-cq", str(QUALITY_NVENC_CQ), "-b:v", str(rate), *caps,
                               "-pix_fmt", fmt, "-tag:v", "avc1"]

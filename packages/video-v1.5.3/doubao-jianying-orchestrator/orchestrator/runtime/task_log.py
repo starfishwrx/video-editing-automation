@@ -1,4 +1,3 @@
-"""Structured, append-only task logs for troubleshooting."""
 from __future__ import annotations
 
 import hashlib
@@ -21,11 +20,10 @@ _VERSION_FILE = SKILL_ROOT / "VERSION"
 
 
 class TaskAlreadyRunningError(RuntimeError):
-    """Raised when the same report directory already has a live run."""
+    pass
 
 
 def _pid_alive(pid: int) -> bool:
-    """Windows 上 ``os.kill(pid, 0)`` 会发送 CTRL_C_EVENT，不能用来探活。"""
     if pid <= 0:
         return False
     try:
@@ -38,14 +36,14 @@ def _pid_alive(pid: int) -> bool:
     if sys.platform.startswith("win"):
         import ctypes
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
-            return ctypes.GetLastError() == 5  # 拒绝访问说明进程存在
+            return ctypes.GetLastError() == 5
         try:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return True
-            return code.value == 259  # STILL_ACTIVE
+            return code.value == 259
         finally:
             kernel32.CloseHandle(handle)
     try:
@@ -60,7 +58,6 @@ def _pid_alive(pid: int) -> bool:
 
 
 def runtime_version() -> str:
-    """Read the version shipped with this orchestrator instead of a stale default."""
     try:
         value = _VERSION_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -69,7 +66,6 @@ def runtime_version() -> str:
 
 
 def runtime_facts(manifest: dict | None = None) -> dict[str, Any]:
-    """Return safe, reproducible runtime identity facts for every task receipt."""
     from ..ai_editor_contract import selection_mode_facts
     media = {"ffmpeg": os.environ.get("FFMPEG_BIN") or shutil.which("ffmpeg"),
              "ffprobe": os.environ.get("FFPROBE_BIN") or shutil.which("ffprobe")}
@@ -103,12 +99,6 @@ def result_contract(result: dict[str, Any], *, task_id: str, run_id: str,
                     version: str | None = None,
                     manifest_sha256: str | None = None,
                     runtime: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Attach the stable terminal/recovery contract to a task result.
-
-    The original status remains intact for compatibility.  The additional fields
-    tell a monitor whether a result is terminal, retryable, and safe to follow
-    with another task.
-    """
     payload = dict(result or {})
     status = str(payload.get("status") or "ERROR").strip().upper()
     text = _result_text(payload).lower()
@@ -133,10 +123,6 @@ def result_contract(result: dict[str, Any], *, task_id: str, run_id: str,
         ("env_error", "environment", "ENV_ERROR"),
     ):
         if marker.replace("_", " ") in marker_text:
-            # A generic caller may have supplied ``unknown`` before the
-            # contract sees the concrete marker.  Known markers must win so
-            # VISION_CALL_FAILED/INVALID_ARGUMENT never get flattened into a
-            # generic error class.
             if not failure_class or failure_class == "unknown":
                 failure_class = kind
             failure_code = code
@@ -264,16 +250,11 @@ def _safe(value: Any) -> Any:
 
 
 class TaskLogger:
-    """One task folder containing immutable metadata, events and final result."""
-
     def __init__(self, report_dir: Path, manifest: dict, *, version: str | None = None,
                  parent_run_id: str | None = None):
         self.report_dir = Path(report_dir)
         self.task_id = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
         self.run_id = self.task_id
-        # ``version`` remains accepted for old callers, but the receipt always
-        # reflects the package actually executing.  This closes the historical
-        # v1.3.13 default/version-drift path.
         self.version = runtime_version()
         self.parent_run_id = parent_run_id or str(manifest.get("parent_run_id") or "").strip() or None
         self.manifest_task_id = str(manifest.get("task_id") or manifest.get("record_id") or "").strip() or None
@@ -420,7 +401,6 @@ class TaskLogger:
         return path
 
     def finalize(self, result: dict) -> dict:
-        """Write one normalized terminal result and return the same payload."""
         payload = result_contract(
             result,
             task_id=self.task_id,

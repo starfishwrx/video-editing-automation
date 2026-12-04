@@ -1,11 +1,6 @@
-"""视频片段入场动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class IntroType(EffectEnum):
-    """视频/图片入场动画类型"""
-
-    # 免费特效
     Kira游动             = AnimationMeta("Kira游动", False, 2.267, "7311984593387655731", "34176967", "05daa2cb2b53e1830a0e657ede749daf")
     上下抖动             = AnimationMeta("上下抖动", False, 0.500, "6739418390030455300", "431652", "bff95de5e1e4803ea64a52632bcfb361")
     动感放大             = AnimationMeta("动感放大", False, 0.500, "6740867832570974733", "431662", "3d880239a1fa70fbaedcc7fd20794e22")
@@ -45,7 +40,6 @@ class IntroType(EffectEnum):
     雨刷                 = AnimationMeta("雨刷", False, 0.500, "6802871256849846791", "634681", "3d08753b4ef1c5b6cd560872c13f25ad")
     雨刷_II              = AnimationMeta("雨刷 II", False, 0.500, "6805748897768542727", "640101", "aef16d1fb0f1275265a780b309628d32")
 
-    # 付费特效
     _2024                = AnimationMeta("2024", True, 1.500, "7309774750677471794", "33056565", "d68370ce25f28ec80d9c0bb7e51e2324")
     _2025                = AnimationMeta("2025", True, 1.500, "7446306216038371891", "95801149", "58944f40a06bd8f495878ecdcb571345")
     PASSION              = AnimationMeta("PASSION", True, 2.000, "7432237078705869362", "88544178", "a080de8fb1526e31a9dee3e45e459c4e")

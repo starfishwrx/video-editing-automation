@@ -1,4 +1,3 @@
-"""The media adapter is independently usable and preserves legacy patch points."""
 from __future__ import annotations
 
 import json

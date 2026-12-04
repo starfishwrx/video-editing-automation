@@ -1,4 +1,3 @@
-"""Compile observed event boundaries into editing policy, independently of narration length."""
 import re
 from copy import deepcopy
 
@@ -6,12 +5,10 @@ from .experiment_retiming import validate_motion,windows,fit_group,boundary
 
 
 def allows_absorption_focus(text):
-    """A visible pour tail suffices unless the narration also calls for the pour or its volume."""
     return bool(text) and not re.search(r"倒|整[杯瓶]|毫升|ml|(?:全程|完整)计时", text.replace("一倒就", ""), re.I)
 
 
 def validate_focus(sentences, roles, observations, *, allow_phase_speedup=False, members=None):
-    """Check that the observed pour coverage supports the absorption sentences."""
     if (not isinstance(observations, list) or len(observations) != 2 or not isinstance(observations[0], dict)
             or not isinstance(observations[0].get("segments"), list)):
         raise ValueError("EXPERIMENT_MOTION_MEMBER_COVERAGE")
@@ -28,14 +25,11 @@ def validate_focus(sentences, roles, observations, *, allow_phase_speedup=False,
 
 
 def compile_events(row,member):
-    """The observer states visible facts; this function chooses speedable middle phases."""
     if not isinstance(row,dict) or row.get('verdict')!='observed':
         raise ValueError('EXPERIMENT_EVENTS_UNCERTAIN')
     events=row.get('events');window=row.get('effective_window_frame_ids')
     if not isinstance(events,list) or not all(isinstance(e,dict) for e in events):
         raise ValueError('EXPERIMENT_EVENTS_CHAIN_REQUIRED')
-    # An observer may describe the immediately preceding preparation while
-    # declaring a selected window that already starts at actual contact.
     if (member['part']=='B' and isinstance(window,list) and len(window)==2 and isinstance(events,list)
             and events and events[0].get('kind')=='context'):
         context=events[0]
@@ -59,8 +53,6 @@ def compile_events(row,member):
         if (type(a)is not int or type(b)is not int or a!=cursor or b<a or b>window[1]
                 or not isinstance(fact,str) or not fact.strip()):
             raise ValueError('EXPERIMENT_EVENTS_COVERAGE_INVALID')
-        # Use source PTS: original speed alone does not make a one-frame
-        # absorption result readable. Reject a short state, never pad/freeze it.
         tail=2 if kind=='press' else 1
         if kind=='absorb':
             end=boundary(member['samples'],b+1,window[1])
@@ -84,12 +76,6 @@ def compile_events(row,member):
 
 
 def fit_phase_windows(members,observations,result_frames,target_us,phase_boundary_us,*,fps=30,max_speed=3.0,allow_phase_speedup=False):
-    """Select a continuous absorption-focused tail, then solve each clause's budget.
-
-    This never omits an internal interval or claims to show the full pour.
-    Actual observed phase boundaries remain unchanged; only the source in-point
-    may advance inside the already observed pour, retaining >=400 ms of flow.
-    """
     windows(members,observations,result_frames,fps=fps,allow_phase_speedup=allow_phase_speedup)
     observed=deepcopy(observations)
     b_selection=None

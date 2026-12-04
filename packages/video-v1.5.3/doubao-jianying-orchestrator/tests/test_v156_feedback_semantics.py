@@ -1,4 +1,3 @@
-"""人工审稿语义回流：只测观察、合同与规则，不调用模型或媒体。"""
 from __future__ import annotations
 
 import sys

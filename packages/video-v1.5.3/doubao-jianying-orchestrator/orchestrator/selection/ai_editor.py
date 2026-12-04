@@ -1,8 +1,3 @@
-"""Pixel-grounded candidate review followed by selling-point-first editing.
-
-Legacy semantic scores only retrieve candidates. No legacy claim gate is used
-here, and failure never falls back to a keyword-selected packaging shot.
-"""
 from __future__ import annotations
 
 import copy
@@ -26,8 +21,6 @@ from .editorial_actions import window_action
 from .ai_editor_recovery import WindowFailure, failed_index, failure_fields, proposed_window, repairable_index
 
 ROUND_SIZE = 8
-# Explore at most one additional round for an editorial alternative after a
-# feasible selling-point match. Matching and evidence still take precedence.
 ALTERNATIVE_REVIEW_LIMIT = 2 * ROUND_SIZE
 
 
@@ -35,7 +28,6 @@ _ANALYSIS_CACHE_TELEMETRY = {"cache_wait_s", "cache_path"}
 
 
 def _analysis_digest(analysis: dict, *, legacy_cache_path: bool = False) -> str:
-    """Bind the observations without their operational cache location or wait."""
     payload = {k: v for k, v in analysis.items() if k != "ai_editor_plan"}
     vision = payload.get("vision_analysis")
     if isinstance(vision, dict):
@@ -56,7 +48,6 @@ def _save(path: Path, data: dict) -> None:
 
 
 def snapshot_previous_analysis(analysis: dict, report_dir: Path) -> None:
-    """Save only an analysis whose full digest belongs to the existing plan."""
     from ..runtime.file_safety import atomic_write_text
     directory = report_dir / "ai_editor"
     try:
@@ -68,8 +59,6 @@ def snapshot_previous_analysis(analysis: dict, report_dir: Path) -> None:
             return
         path = directory / f"previous_analysis_{digest}.json"
         if path.exists():
-            # Preserve the first receipt; a corrupt existing one must not be
-            # silently replaced and will fail its digest check on resume.
             return
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
     except (OSError, ValueError, TypeError):
@@ -77,7 +66,6 @@ def snapshot_previous_analysis(analysis: dict, report_dir: Path) -> None:
 
 
 def _duration_migration_equivalent(previous: dict, current: dict) -> bool:
-    """Compare all facts apart from duration ruler and cache telemetry."""
     def normalize(analysis):
         result = copy.deepcopy({k: v for k, v in analysis.items() if k != "ai_editor_plan"})
         for row in result.get("shots", []):
@@ -106,11 +94,7 @@ def _duration_resume_safe(previous: dict, resume_identity: dict, analysis: dict,
                 or not _matches_analysis_snapshot(snapshot, digest)
                 or not _duration_migration_equivalent(snapshot, analysis)):
             return False
-        # A saved digest can include old cache telemetry. The verified snapshot
-        # establishes whether the actual material boundaries are still identical.
         identity_only = _analysis_digest(snapshot) == _analysis_digest(analysis)
-        # Joint groups and reviewed subwindows must be rebuilt if their reviewed
-        # range crosses a new physical boundary; old facts stay in the snapshot.
         shots = {str(s["shot_id"]): s for s in analysis.get("shots", [])}
         for row in previous.get("rows", []):
             group_key = row.get("continuity_key")
@@ -144,8 +128,6 @@ def _scene_ids(value, manifest: dict, error: str) -> tuple[list, list]:
     if not isinstance(value, list) or any(not isinstance(sid, str) for sid in value):
         raise ValueError(error)
     if not known:
-        # This auxiliary taxonomy is inapplicable to e.g. weipin. Dropping it
-        # grants no visual support; the actual pixel review still decides that.
         return [], value
     if any(sid not in known for sid in value):
         raise ValueError(error)
@@ -166,10 +148,6 @@ _review_request_images: ContextVar[dict[str, str] | None] = ContextVar("review_r
 
 
 def _source_frame_us(shot: dict) -> int:
-    """Duration of one source frame from ffprobe (fastest stream rate).
-
-    Unknown rates return zero: no endpoint adjustment is permitted.
-    """
     path = str(shot.get("video") or "")
     if path in _FRAME_US_CACHE:
         return _FRAME_US_CACHE[path]
@@ -212,9 +190,6 @@ def _call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
 def _editor_request_binding(prompt: str, sheet: Path | None):
     from ..vision import vision_analyzer as vision
     transport = vision._vision_transport()
-    # Pixel reviews (a sheet) use the text-read Qwen route. Text-only edit
-    # planning stays on the visual GLM route. Completed reviews stay valid
-    # when only the model route changes.
     editor_qwen = transport == "qwen" or os.environ.get("JY_AI_EDITOR_QWEN", "").strip() == "1"
     text_cfg = (vision._qwen_settings() if transport == "qwen" else
                 vision._text_settings() if sheet is not None or editor_qwen else None)
@@ -274,9 +249,7 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
         json.dumps(payload, allow_nan=False)
         return True
     shared = material_cache.cache_root(path.parent) / "editor_calls" / f"{contract.digest(identity)}.json"
-    # One transport owns retries and account slots, including after restart.
     with file_lock(shared.with_suffix(".editor"), timeout=7200):
-        # Parse timeout from environment, accepting float-formatted seconds such as "360.0".
         raw_timeout = os.environ.get("JY_AI_EDITOR_TIMEOUT_S", os.environ.get("JY_VISION_TIMEOUT", "360"))
         try:
             timeout_s = int(float(str(raw_timeout).strip()))
@@ -395,9 +368,6 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
             if item in known:
                 resolved.append(item)
                 continue
-            # Some models abbreviate a source_###_shot_### ID to source_###.
-            # Only a unique exact source prefix is unambiguous; all candidates
-            # still go through the same independent pixel review afterwards.
             matches = ([shot_id for shot_id in known
                         if re.fullmatch(re.escape(item) + r"_shot_\d+", shot_id)]
                        if re.fullmatch(r"source_\d+", item) else [])
@@ -457,15 +427,11 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
     display, ignored_display, resolved_display = resolve_ids(display)
     display.sort(key=history.__getitem__)
     result = [by_index[i] for i in range(1, len(rows) + 1)]
-    # Each hook/intro has its own retrieval hints. Combine those with the
-    # common product-display shortlist before falling back to the full pool.
     line_hints = [display, *(row["candidate_ids"] for row in found if row["kind"] != "selling_point")]
     display_hints = []
     for rank in range(ROUND_SIZE):
         display_hints.extend(line[rank] for line in line_hints if rank < len(line))
     display = sorted(dict.fromkeys(display_hints), key=history.__getitem__)
-    # Keep the review budget fixed. When all first-round hints are repeats,
-    # give one previously unused file a chance to qualify on actual pixels.
     display = list(dict.fromkeys([*display, *history]))
     if len(display) >= ROUND_SIZE and all(history[sid][0] for sid in display[:ROUND_SIZE]):
         fresh = next((sid for sid in history if history[sid][0] == 0), None)
@@ -477,8 +443,6 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
         row["inventory_ignored_display_ids"] = ignored_display
         row["inventory_resolved_display_ids"] = resolved_display
         if row["kind"] != "selling_point":
-            # Keep the line's action recall ahead of the common pool. Replacing
-            # it here used to erase every intro/hook's distinct first eight.
             row["candidate_ids"] = list(dict.fromkeys(priorities[row["index"]]
                 + display + [str(s["shot_id"]) for s in shots]))
             if len(row['candidate_ids']) >= ROUND_SIZE and all(history[sid][0] for sid in row['candidate_ids'][:ROUND_SIZE]):
@@ -506,7 +470,6 @@ def _review_media(shot: dict, directory: Path, *, dense: bool = False, fit: bool
     last = end - min(.04, (end - start) / 10)
     times = [start + (last - start) * n / (count - 1) for n in range(count)]
     protocol = f"candidate-even-window-{count}-v1"
-    # Cached phase descriptions retrieve extra timestamps, never certify a cut.
     hints = []
     segments = shot.get("action_segments")
     for row in (segments if isinstance(segments, list) else [])[:3]:
@@ -556,8 +519,6 @@ def _review_media(shot: dict, directory: Path, *, dense: bool = False, fit: bool
         return frames
     if sha:
         protocol += ":content:" + sha
-    # NOTE: Frame preparation stamps the sampled copy. The selector's bound
-    # material analysis must retain the identity recorded before pixel review.
     sampled = dict(shot)
     frames = material_cache.cached_frames(sampled, directory, prepare_frames, protocol=protocol)
     expected_hashes = {shot[key] for key in ("source_sha256", "prepared_source_sha256", "sampled_source_sha256")
@@ -595,7 +556,6 @@ def _iter_review_round(ids, shots, directory, review, *, dense=False, on_error=N
     from ..runtime.ready_work import iter_ready
     policy = load_policy()
     def prepare(sid):
-        # The API worker consumes exactly the sheet produced here.
         return _prepare_review_media(shots[sid], directory, dense)
     def error(sid, exc):
         if not isinstance(exc, (ValueError, OSError, TypeError, KeyError, TimeoutError)):
@@ -608,7 +568,6 @@ def _iter_review_round(ids, shots, directory, review, *, dense=False, on_error=N
 
 
 def _shot_value_request(sentence: dict) -> dict | None:
-    """Only exact spoken phrases may be assessed; paraphrases remain unscored."""
     text = str(sentence.get("text") or "")
     if sentence.get("index") == 0 and sentence.get("kind") == "product_intro":
         return {"text": text, "display_goal": "general_product",
@@ -624,12 +583,6 @@ def _shot_value_request(sentence: dict) -> dict | None:
 
 
 def _feedback_for_shot(sentence: dict, shot_id) -> dict:
-    """Scope old QC feedback to the shot it was written about.
-
-    A same-shot recut window and the old cut's observation describe the
-    previous shot only. Another candidate must be judged from its own pixels,
-    so the recut window is removed and the feedback is marked as foreign.
-    """
     feedback = sentence.get("qc_feedback")
     if not isinstance(feedback, dict):
         return sentence
@@ -647,7 +600,6 @@ def _feedback_for_shot(sentence: dict, shot_id) -> dict:
 
 
 def _evidence_intervals(value):
-    """Accept equivalent JSON pair notation without changing any timestamp."""
     def pair(row):
         return isinstance(row, (list, tuple)) and len(row) == 2 and all(type(v) is int for v in row)
     if pair(value):
@@ -704,8 +656,6 @@ def _pixel_review(manifest: dict, sentence: dict, shot: dict, directory: Path, *
                       and not sentence.get("selling_points") and not sentence.get("qc_feedback")
                       and not sentence.get("action_continuation"))
     if shared_display:
-        # This observation answers a product/window question. Placement and
-        # dense refinement still use each task's actual narration below.
         review_context = {"source_identity": contract.digest(before),
                           "product_identity": {k: manifest.get(k) for k in ("product_id", "product_key", "brand", "sku")},
                           "sentence": {"index": 0, "kind": "product_intro",
@@ -804,7 +754,6 @@ shot_value_request非空时，可额外返回shot_value_observation，逐项评�
             result = evidence_recall.bind_appearance(answer, requirement, sentence["selling_points"][0]["id"],
                                                      start_us, end_us, samples)
         except ValueError:
-            # Keep the original review available if the provider cannot return this schema.
             result = _call(prompt, output, sheet)
     else:
         result = _call(prompt, output, sheet)
@@ -883,11 +832,9 @@ shot_value_request非空时，可额外返回shot_value_observation，逐项评�
                         and fact.get("result_seen") is True
                         and isinstance(fact.get("result_observed"), str) and fact["result_observed"].strip()
                         and type(a) is int and type(b) is int and round(start * 1e6) <= a <= b <= round(end * 1e6)):
-                    # Keep both visually confirmed anchors through assembly and speed fitting.
                     last_frame_end = b + (_source_frame_us(shot) or 1)
                     cut_end = round(end * 1e6)
                     if required and media.get("frame_clock") == "decoded_source_pts":
-                        # A decoded terminal picture can be visible up to a fractional cut boundary.
                         last_frame_end = min(last_frame_end, cut_end)
                     if b < last_frame_end <= cut_end:
                         intervals.append({"start": a, "end": last_frame_end})
@@ -914,7 +861,7 @@ shot_value_request非空时，可额外返回shot_value_observation，逐项评�
             if process is None or not round(start * 1e6) <= process[0] < process[1] <= round(end * 1e6):
                 raise ValueError("AI_EDITOR_PLAYBACK_OBSERVATION_INVALID")
     raw_value = result.pop("shot_value_observation", None)
-    result.pop("selling_point_value", None)  # Only our validated assessment may use this key.
+    result.pop("selling_point_value", None)
     usability = result.pop("shot_usability_observation", None)
     result.pop("usability", None)
     if value_request is not None and raw_value is not None and result["verdict"] == "matched":
@@ -922,8 +869,6 @@ shot_value_request非空时，可额外返回shot_value_observation，逐项评�
         try:
             value = shot_value.assess(raw_value, value_request,
                 {"start": round(start * 1e6), "end": round(end * 1e6)})
-            # The optional assessment cannot invent support not present in the
-            # main review. Generic display is deliberately not a spoken claim.
             if (sentence.get("index") == 0 or
                     set(value["supported_ids"]) <= set(result.get("supported_point_ids") or [])):
                 result["selling_point_value"] = value
@@ -935,7 +880,7 @@ shot_value_request非空时，可额外返回shot_value_observation，逐项评�
                     result["shot_value_conflict"] = sorted(contradicts)
                     result["verdict"] = "uncertain"
         except (ValueError, TypeError, KeyError):
-            pass  # Older or uncertain observations remain usable, unranked.
+            pass
     if usability is not None and result["verdict"] == "matched":
         from . import shot_usability
         try:
@@ -1000,7 +945,6 @@ def _reviewed_allocations(manifest, shots, group, duration):
 
 
 def _cached_row_feasible(manifest, analysis, plan, sentence, narration_timing, *, validate_groups):
-    """Validate selected narrow observations before asking for more paid reviews."""
     from . import shot_analyzer
     try:
         index = sentence["index"]
@@ -1049,7 +993,6 @@ def _cached_row_feasible(manifest, analysis, plan, sentence, narration_timing, *
 
 
 def _cached_reviews_feasible(manifest, sentence, shots, reviews, audio):
-    """Validate timing using existing pixels; never invoke a model."""
     from . import shot_analyzer
     required = {p["id"] for p in sentence["selling_points"]}
     excluded = qc_rejected_shots(manifest).get(sentence["index"], set())
@@ -1074,7 +1017,6 @@ def _cached_reviews_feasible(manifest, sentence, shots, reviews, audio):
 
 
 def _retain_selected_evidence_for_placement(plan, sentence):
-    """Let a frozen, supported cut reach its normal placement repair first."""
     index = sentence["index"]
     coverage = plan["coverage"].get(str(index), {})
     if (coverage.get("evidence_found") is not True
@@ -1096,7 +1038,6 @@ def _retain_selected_evidence_for_placement(plan, sentence):
 
 
 def qc_rejected_shots(manifest: dict) -> dict[int, set[str]]:
-    """Keep post-draft pixel rejections scoped to their original sentence."""
     out = {}
     raw = manifest.get("qc_rejected_shots")
     if not isinstance(raw, dict):
@@ -1118,7 +1059,6 @@ def _first_look_review(manifest, sentence, shot, directory):
 
 
 def _locate_window(manifest, sentence, shot, directory):
-    """Locate a demonstration on the first-look timeline, then review the proposed crop."""
     sid = shot["shot_id"]
     phases = shot.get("action_segments") or []
     hints = [h for h in sentence.get("candidate_windows") or []
@@ -1152,8 +1092,6 @@ start/end覆盖一次动作的关键接触到结果首次展示。可给结果�
     if (found.get("found") is not True or type(a) not in (int, float) or type(b) not in (int, float)
             or not start <= a < b <= end):
         return None
-    # The location pass can miss the landing by a frame. Show adjacent footage
-    # for confirmation, and bind the resulting evidence to its actual source times.
     durations = sentence.get("audio_durations_us") or []
     pad = max(.35, (max(durations, default=0) / 1e6 - (b - a)) / 2 + .2)
     from . import shot_analyzer
@@ -1162,8 +1100,6 @@ start/end覆盖一次动作的关键接触到结果首次展示。可给结果�
         ("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD)))
     pad = max(pad, min(1.2, (b - a) / 2), (max(durations, default=0) / 1e6 + guard - (b - a)) / 2 + .05)
     windows = [(max(start, a - pad), min(end, b + pad), a, b)]
-    # A coarse scan can stop at the last squeeze. Re-observe the transition
-    # into the next recorded phase at a density suitable for the real audio.
     duration = max(durations, default=0) / 1e6
     if duration > 0:
         boundary = next((phase["start"] for phase in phases if isinstance(phase, dict)
@@ -1233,7 +1169,6 @@ def _guarded_review_result(previous: dict, refined: dict) -> dict:
 
 
 def _verified_review_hashes(ids: list[str], shots: dict) -> set[str] | None:
-    """Previously prepared sources must still have distinct content for evidence reuse."""
     from ..vision import evidence_store
 
     hashes = [shots[sid].get("prepared_source_sha256") for sid in ids]
@@ -1249,7 +1184,6 @@ def _verified_review_hashes(ids: list[str], shots: dict) -> set[str] | None:
 
 
 def _join_required_review_rounds(ids, shots, reviewed):
-    """Join required rounds until later footage could observe a prior round's writes."""
     pending = []
     used = set()
     start = 0
@@ -1273,8 +1207,6 @@ def _join_required_review_rounds(ids, shots, reviewed):
 
 
 class _RequiredReviewCheckpoint:
-    """Checkpoint completed reviews within a required round or wave."""
-
     def __init__(self, directory, binding):
         self.path = directory / "required_review_resume" / (binding[:24] + ".json")
         self.binding = binding
@@ -1320,7 +1252,7 @@ class _RequiredReviewCheckpoint:
         try:
             _save(self.path, {"binding": self.binding, "rows": self.rows})
         except (OSError, ValueError):
-            pass  # The normal per-request ledger remains available for recovery.
+            pass
         self.dirty = 0
 
 
@@ -1334,7 +1266,6 @@ class _ReviewPass(NamedTuple):
 
 def _review_distinct_sources(manifest, sentence, ids, shots, initial_shots, directory, checkpoint,
                              save_final=None):
-    """Preserve each candidate's review sequence while independent candidates progress."""
     from ..runtime.ready_work import iter_ready
     from ..runtime.runtime_policy import load_policy
 
@@ -1400,13 +1331,7 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                  excluded_ids: set[str] | None = None,
                  early_window_repair: bool = False, stop_at_short_alternative: bool = False,
                  resume_identity: dict | None = None) -> tuple[list[dict], dict]:
-    """Review candidates until selling-point evidence is matched or the pool ends.
-
-    ``early_window_repair`` is retained for call-site compatibility. Matched
-    evidence always stops further search so placement can try a short crop,
-    mild speed-up, or sentence group instead of scanning the rest of the pool.
-    """
-    _ = early_window_repair  # API compatibility only; evidence-stop is unconditional.
+    _ = early_window_repair
     from . import shot_analyzer
     paper_checks = (contract.rules_identity(manifest)["category"] == "zhipin"
                     and paper_claims.checks_by_id(sentence.get("selling_points") or []))
@@ -1416,8 +1341,6 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         return _cached_reviews_feasible(manifest, sentence, shots, good, audio)
 
     def display_variety_ready(good):
-        # Neutral lines still need a varied fallback when they cannot join a
-        # neighbor. Their lengths do not become mandatory feasibility gates.
         durations = sentence.get("audio_durations_us") or []
         if (sentence["index"] != 0 or len(durations) < 2 or len(reviewed_by_id) >= ALTERNATIVE_REVIEW_LIMIT
                 or len(reviewed_by_id) == len(ids)):
@@ -1442,8 +1365,6 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                       and not failure_fields(str(row.get("error", ""))).get("retryable")}
     ids = [sid for sid in sentence["candidate_ids"] if sid not in (excluded_ids or set())]
     required = {p["id"] for p in sentence["selling_points"]}
-    # Both entry points use the same first-pass shortlist. Only a fresh
-    # pixel review can populate the evidence used by the placement solver.
     located = []
     hints = sentence.get("first_look_ids") or []
     for sid in dict.fromkeys(hints):
@@ -1519,16 +1440,11 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                   or (not required and len(existing_good) >= min(3, len(ids))))
         if not exhaustive and enough and (not required or feasible(existing_good)) and display_variety_ready(existing_good):
             break
-        # Matched selling-point evidence ends the search. Timing fit is a
-        # separate placement path (short crop, mild speed, sentence group);
-        # do not keep paying to scan the rest of the pool for a shorter match.
         if not exhaustive and evidence_found and not feasible(existing_good):
             break
         chunk = [sid for sid in candidates if sid not in reviewed_by_id]
         if not chunk:
             continue
-        # The current round is already required. Independent sources can finish
-        # their followups before another candidate's initial review returns.
         if (not exhaustive or stop_at_short_alternative) and len(chunk) > 1:
             can_overlap = _verified_review_hashes(chunk, shots) is not None
         round_shots = dict(shots)
@@ -1565,7 +1481,6 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         if can_overlap:
             progress = None
             if resume_key is not None:
-                # Earlier waves may have written evidence for a source in this wave.
                 binding = contract.digest([resume_key, offset, chunk,
                                            [reviewed_by_id[sid] for sid in ids if sid in reviewed_by_id]])
                 progress = _RequiredReviewCheckpoint(directory, binding)
@@ -1598,7 +1513,6 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
                     return _dense_review_result(reviewed_by_id[sid], refined)
                 reviewed_by_id.update(_iter_review_round(
                     dense_ids, shots, directory, dense_review, dense=True, on_error=dense_error))
-            # Re-observe evidence inside the usable scene when the trim excludes it.
             guarded = {sid: cropped for sid in chunk
                        if (cropped := _guarded_review_shot(manifest, shots[sid], reviewed_by_id[sid])) is not None}
             if guarded:
@@ -1623,8 +1537,6 @@ def _review_pool(manifest: dict, sentence: dict, shots: dict, directory: Path, a
         covered = {p for r in good for p in r.get("supported_point_ids", [])}
         evidence_found = bool(required) and contract.points_supported(required, covered)
         if stop_at_short_alternative and any(feasible([review]) for review in good if review["shot_id"] in chunk):
-            # This fresh window can cover the current points and audio on its own.
-            # Assembly still checks neighboring shots, presentation and actual trims.
             break
         if not exhaustive and evidence_found and feasible(good):
             if (len(good) >= 2 or len(reviewed) >= min(ALTERNATIVE_REVIEW_LIMIT, len(ids))
@@ -1664,11 +1576,6 @@ def _scene_preference(manifest: dict, sentence: dict, review: dict) -> float:
 
 
 def _placement_fit_observation(review: dict) -> dict | None:
-    """Let a suitable short crop play up to 2x inside the pixels already reviewed.
-
-    The placement pass certifies the crop. It does not have to call the action a
-    pure process. Speed stays as close to 1x as the evidence span allows.
-    """
     if review.get("placement_review") is not True or review.get("time_sensitive"):
         return None
     if contract.playback.process_window(review.get("playback_observation")):
@@ -1688,9 +1595,7 @@ def _placement_fit_observation(review: dict) -> dict | None:
 
 def _observed_shot(shot: dict, review: dict) -> dict:
     shot = dict(shot)
-    shot.pop("presentation_observation", None)  # Analysis descriptions are not pixel reviews.
-    # These estimates belong to the original scene, even after a requested
-    # in-point moves. A reviewed placement already certifies the exact crop.
+    shot.pop("presentation_observation", None)
     clean_edges = None
     exact_cut = review.get("placement_review") or review.get("continuity_key") or review.get("action_continuation")
     if not exact_cut and (shot.get("head_waste") or shot.get("tail_waste")):
@@ -1703,8 +1608,6 @@ def _observed_shot(shot: dict, review: dict) -> dict:
                 or not round(float(shot["source_start"]) * 1e6) <= window["start"] < window["end"]
                    <= round(float(shot["source_end"]) * 1e6)):
             raise ValueError("AI_EDITOR_REVIEW_WINDOW_INVALID")
-        # Local pixel review certifies only this source window. Both the
-        # candidate solver and final assembly must use those same boundaries.
         shot = {**shot, "source_start": window["start"] / 1e6, "source_end": window["end"] / 1e6}
     evidence = [{"start": ev["start"] / 1e6, "end": ev["end"] / 1e6,
                  "claim": review["observation"], "evidence_source": "ai_editor_pixel_review"}
@@ -1735,7 +1638,6 @@ def _observed_shot(shot: dict, review: dict) -> dict:
 
 
 def _assemble_segments(manifest, analysis, plan, narration_timing, verify_sources, *, only_index=None):
-    """Solve individual cuts with their evidence. Whole-script constraints follow in _assemble."""
     from . import shot_analyzer
     if {k: plan.get("identity", {}).get("editorial_rules", {}).get(k) for k in ("category", "versions")} != contract.rules_identity(manifest):
         raise ValueError("AI_EDITOR_RULES_CHANGED")
@@ -1794,8 +1696,6 @@ def _assemble_segments(manifest, analysis, plan, narration_timing, verify_source
         good = {r["shot_id"]: r for r in reviews if r["verdict"] == "matched"}
         group = continuity_groups.get(row.get("continuity_key"))
         if group:
-            # Joint pixels may establish a previously unreviewed member phase.
-            # Keep that permission scoped to this validated complete group.
             member_review = next(r for r in group["review"]["members"] if r["index"] == index)
             good[group["input"]["shot_id"]] = {**member_review,
                 "source_identity": group["input"]["source_identity"]}
@@ -1850,15 +1750,12 @@ def _assemble_segments(manifest, analysis, plan, narration_timing, verify_source
             observed = _observed_shot(original_shot, review)
             observed["speed_range_override"] = list(shot_analyzer._fit_speed_range(
                 observed, manifest=manifest, time_sensitive=review["time_sensitive"]))
-            # A continuation requests a later in-point; it must retain every
-            # evidence interval, otherwise the technical check rejects it.
             if "source_start_us" in part:
                 if type(part["source_start_us"]) is not int:
                     raise ValueError("AI_EDITOR_INPOINT_INVALID")
                 observed["source_start"] = max(float(observed["source_start"]), part["source_start_us"] / 1e6)
             cfg = {**manifest, "tail_pad_s": manifest.get("tail_pad_s", 0) if n == len(parts) - 1 else 0}
             if "source_start_us" in part or window_key:
-                # The guard belongs to the original scene, not the requested in-point.
                 guard = max(0.0, shot_analyzer._number(manifest.get("head_trim_s"), shot_analyzer.DEFAULT_HEAD_TRIM_S))
                 offset = observed["source_start"] - float(original_shot["source_start"])
                 cfg["head_trim_s"] = max(0.0, guard - offset)
@@ -1866,8 +1763,6 @@ def _assemble_segments(manifest, analysis, plan, narration_timing, verify_source
                                           - (float(original_shot["source_end"]) - float(shot["source_end"])))
             group = continuity_groups.get(row.get("continuity_key"))
             if group:
-                # The group solver already protects the original scene edges;
-                # internal sentence boundaries are a continuous cut, not waste.
                 cfg.update(head_trim_s=0, tail_trim_s=0)
             solution = shot_analyzer.candidate_window(observed, audio_duration_us=part["audio_duration_us"],
                 manifest=cfg, time_sensitive=review["time_sensitive"])
@@ -1929,15 +1824,12 @@ def _assemble_segments(manifest, analysis, plan, narration_timing, verify_source
                           "time_sensitive": any(r["time_sensitive"] for r in used_reviews),
                           "observation": segment["visual_description"], "reason": row.get("reason") or used_reviews[0]["reason"]}
         segment["time_sensitive"] = overall_review["time_sensitive"]
-        receipt_sentence = sentence  # Keep requirements even in an uncertified partial preview.
+        receipt_sentence = sentence
         segment["ai_selection"] = contract.make_receipt(segment, index=index, sentence=receipt_sentence,
             observation=overall_review, source_identity=good[first["shot_id"]]["source_identity"], identity=plan["identity"],
             task_speed_cap=contract.playback.task_absorb_speed_cap(manifest))
         check = contract.validate_segment_receipt(segment, index=index, manifest=manifest)
         if not check["ok"]:
-            # A single-shot playback conflict belongs to this sentence. Keep
-            # its identity so a separately reviewed continuity group is not
-            # discarded when a later sentence needs its own timing repair.
             if check["reasons"] == ["PLAYBACK_SPEED_CONFLICT"] and len(parts) == 1:
                 raise WindowFailure(index, first["shot_id"], "PLAYBACK_SPEED_CONFLICT")
             raise ValueError(";".join(check["reasons"]))
@@ -2031,7 +1923,6 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
                 candidate["presentation_observation"] = phase
             candidate["presentation_status"] = review.get("presentation_status", "not_observed")
             value = review.get("selling_point_value")
-            # A broad reviewed scene cannot lend its value to a different crop.
             intervals = value.get("evidence_intervals_us") if isinstance(value, dict) else None
             allowed_ids = {p["id"] for p in sentence.get("selling_points", [])}
             if sentence.get("kind") != "selling_point":
@@ -2070,8 +1961,6 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
                     packaging_recall_priority(candidate.get("observation") or "")
                     if sentence["kind"] in {"hook", "product_intro"} else 0,
                     candidate["prior_source_tasks"], candidate["prior_scene_tasks"])
-        # Concurrent tasks can see the same empty ledger. Break equal-quality
-        # ties reproducibly by task and sentence without changing the evidence.
         task = manifest.get("record_id") or manifest.get("ledger_task") or manifest.get("task_id")
         def editorial_rank(candidate):
             seed = (contract.digest([task, sentence["index"], shots[candidate["shot_id"]]["video"]])
@@ -2088,7 +1977,6 @@ def _build_edit_inventory(manifest: dict, analysis: dict, plan: dict,
 
 
 def _matched_parent_review(plan: dict, sentence: dict, shot_id: str) -> dict | None:
-    """Return the sentence's already-matched observation for this shot, if any."""
     rows = (plan.get("reviews", {}).get(str(sentence["index"]), [])
             if sentence.get("kind") == "selling_point" else plan.get("display_reviews", []))
     required = {p["id"] for p in sentence.get("selling_points", [])}
@@ -2102,12 +1990,6 @@ def _matched_parent_review(plan: dict, sentence: dict, shot_id: str) -> dict | N
 
 def _review_placement_window(manifest: dict, sentence: dict, shot: dict, directory: Path,
                              *, parent: dict) -> dict:
-    """Review a crop's completeness, plus explicit sentence fit when requested.
-
-    Selling-point support is already certified by ``parent``. This pass must not
-    re-litigate instrument purpose, label claims, or other semantic gates.
-    A generic parent has no such sentence certificate and must earn a new one.
-    """
     media = _review_media(shot, directory, dense=True)
     start, end, before, times, sheet = (media[k] for k in ("start", "end", "before", "times", "sheet"))
     for fact in parent.get("claim_checks") or []:
@@ -2201,8 +2083,6 @@ suitable=裁切内是一段完整、未拦腰切断关键动作/结果的可用�
             if (phase.get('change') and any(refined_phase['change'].get(k) != phase['change'].get(k)
                                            for k in ('kind', 'actor') if k in phase['change'])):
                 raise ValueError('PRESENTATION_CROP_CHANGED_ACTION_KIND')
-            # A later readable landing is conservative when it remains inside
-            # the parent's usable end. It does not authorize reset footage.
             if refined_phase['end_us'] > phase['end_us']:
                 raise ValueError('PRESENTATION_CROP_WIDENED_PARENT')
         else:
@@ -2216,9 +2096,6 @@ suitable=裁切内是一段完整、未拦腰切断关键动作/结果的可用�
                 raise ValueError("AI_EDITOR_PLACEMENT_EVIDENCE_INVALID")
             s, e = ev["start"], ev["end"]
             if s < lo_us or e > hi_us:
-                # A boundary at most one source frame outside the reviewed crop
-                # names the crop's own edge frame; clamp it. Larger overshoot
-                # means the action continues past the crop: still rejected.
                 frame_us = frame_us or _source_frame_us(shot)
                 if lo_us - frame_us <= s < lo_us:
                     s = lo_us
@@ -2247,7 +2124,6 @@ suitable=裁切内是一段完整、未拦腰切断关键动作/结果的可用�
                     raise ValueError("AI_EDITOR_CROP_OMITS_RESULT_FRAME")
                 intervals.append({"start": a, "end": result_end})
     mapped = "matched" if verdict == "suitable" else ("mismatch" if verdict == "unsuitable" else "uncertain")
-    # Inherit certified selling-point identity; placement must not rewrite it.
     return {
         **result,
         "verdict": mapped,
@@ -2275,15 +2151,11 @@ suitable=裁切内是一段完整、未拦腰切断关键动作/结果的可用�
 
 
 def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *, attempt_metadata=None):
-    """Spend the persistent sentence budget only on new, actual window pixels."""
     index = sentence["index"]
     limit = shot.get("material_duration_us")
     if type(limit) is int and limit > 0 and window[1] > limit:
         return None
     source = contract.source_identity(shot["video"])
-    # Display and hook cuts still need a dense look at the new pixels. Placement
-    # review only inherits a selling point that was already matched. Generic
-    # placement additionally needs a bounded parent and new sentence semantics.
     matched_parent = _matched_parent_review(plan, sentence, shot["shot_id"])
     reviewed_bounds=(matched_parent or {}).get('review_window_us') or {}
     generic_crop=(type(reviewed_bounds.get('start')) is int and type(reviewed_bounds.get('end')) is int
@@ -2318,19 +2190,14 @@ def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *
     attempts = plan.setdefault("window_repair_attempts", {})
     resume_review = False
     if key in attempts:
-        # A process may stop after saving a valid review but before attaching
-        # it to the selected part. Resume only the exact persisted evidence.
         attempt = attempts[key]
         saved = plan.get("window_reviews", {}).get(key) or {}
         if not isinstance(attempt, dict):
             return None
-        # Transient vision outages must not permanently burn this crop key.
         if (attempt.get("status") == "failed"
                 and failure_fields(str(attempt.get("reason") or "")).get("retryable")):
             del attempts[key]
         elif attempt.get("status") == "reviewing":
-            # The window was registered before requesting pixels. Finish the same
-            # review using its bound response or remaining transport budget.
             if any(attempt.get(field) != proposal.get(field)
                    for field in ("index", "shot_id", "window_us", "mode", "review_protocol", "phase")):
                 return None
@@ -2377,7 +2244,6 @@ def _review_proposed_window(manifest, plan, directory, sentence, shot, window, *
             return None
     if not resume_review:
         prior = [v for v in attempts.values() if isinstance(v, dict) and v.get("index") == index]
-        # Failed crops of this sentence's own shot do not spend the one look at the previous action.
         if continuation:
             if any(v.get("mode") == mode and v.get("review_protocol") == continuation_protocol for v in prior):
                 return None
@@ -2446,8 +2312,6 @@ def _repair_selected_window(manifest: dict, analysis: dict, plan: dict, director
                 and type(duration) is int and duration > 0
                 and max(ev["end"] for ev in intervals) > physical_end
                 and start + duration > physical_end):
-            # Move the proposed window only for a fresh pixel review. The old
-            # evidence is never shortened or relabelled as a new observation.
             scene_start = round(float(shot["source_start"]) * 1e6)
             start = max(scene_start, physical_end - duration)
             adjusted_start = True
@@ -2469,7 +2333,6 @@ def _repair_selected_window(manifest: dict, analysis: dict, plan: dict, director
 
 
 def _fabric_comfort_sentence(sentence: dict) -> bool:
-    """面料手感句可以换一条不同的抚摸镜头；吸收、防漏、干爽不走这条裁切。"""
     if sentence.get("kind") != "selling_point":
         return False
     text = str(sentence.get("text") or "")
@@ -2482,7 +2345,6 @@ def _fabric_comfort_sentence(sentence: dict) -> bool:
 
 
 def _single_part_end(manifest, analysis, plan, narration_timing, index):
-    """Solve one already selected part. Returns the shot and where that cut ends."""
     from . import shot_analyzer
     sentence = next(s for s in plan["sentences"] if s["index"] == index)
     row = next(r for r in plan["rows"] if r["index"] == index)
@@ -2532,12 +2394,6 @@ def _single_part_end(manifest, analysis, plan, narration_timing, index):
 
 
 def _grouped_cut_end(analysis, plan, index):
-    """Source end of the last sentence in a continuity group.
-
-    A grouped sentence has no single solved part. The tail after that group's
-    final cut can still carry a following line that has no selling point.
-    Footage already given to a later member of the same group is not free.
-    """
     row = next((r for r in plan.get("rows") or [] if isinstance(r, dict) and r.get("index") == index), None)
     key = (row or {}).get("continuity_key")
     group = (plan.get("continuity_reviews") or {}).get(key) if key else None
@@ -2558,7 +2414,6 @@ def _grouped_cut_end(analysis, plan, index):
 
 
 def _presentation_limit(plan, index, sid):
-    """Find conservative usable bounds of the review actually used by a row."""
     row = next((r for r in plan.get('rows', []) if r.get('index') == index), {})
     sentence = next((s for s in plan.get('sentences', []) if s.get('index') == index), {})
     parts, observed = row.get('parts') or [], []
@@ -2577,13 +2432,6 @@ def _presentation_limit(plan, index, sid):
 
 
 def _extend_previous_action(manifest, analysis, plan, directory, failure, narration_timing) -> bool:
-    """A short line with no selling point may keep playing the previous action.
-
-    The extra picture has to already be in that shot, at the previous cut, and
-    long enough at original speed. A pixel review still has to accept the tail.
-    The previous sentence may be the last line of a continuity group; the cut
-    is that group's final source end, not a new slice inside the group.
-    """
     if not isinstance(failure, WindowFailure):
         return False
     sentence = next((s for s in plan.get("sentences", []) if s.get("index") == failure.index), None)
@@ -2650,7 +2498,6 @@ def _extend_previous_action(manifest, analysis, plan, directory, failure, narrat
 
 
 def _repair_display_duplicate_window(manifest, analysis, plan, directory, narration_timing, index, baseline, before):
-    """New original-speed display pixels may resolve an otherwise repeated cut."""
     from . import shot_analyzer
     sentence = next(s for s in plan["sentences"] if s["index"] == index)
     if sentence["kind"] not in {"hook", "product_intro"} or sentence.get("selling_points"):
@@ -2729,7 +2576,7 @@ def _repair_display_duplicate_window(manifest, analysis, plan, directory, narrat
                 seen_sources.add(source_key)
             if key is None:
                 if len(attempts) > checked_before:
-                    break  # Diversify sources after a real negative observation.
+                    break
                 continue
             candidate = {"index": index, "parts": [{"shot_id": shot["shot_id"],
                 "audio_duration_us": row["parts"][0]["audio_duration_us"],
@@ -2746,7 +2593,6 @@ def _repair_display_duplicate_window(manifest, analysis, plan, directory, narrat
 
 
 def _presentation_focus(shot, window):
-    """Old action hints locate pixels; the resulting crop grants no permit."""
     hints = [h for h in shot.get('action_segments', []) if isinstance(h, dict)
         and type(h.get('start')) in (int, float) and type(h.get('end')) in (int, float)
         and math.isfinite(h['start'] + h['end']) and 0 <= h['start'] < h['end']]
@@ -2772,7 +2618,6 @@ def _presentation_media(shot, parent, directory):
 
 
 def _observe_presentation(window, media, directory):
-    """Fill only missing temporal facts from the already prepared pictures."""
     key = contract.digest([contract.presentation.VERSION, media["before"], window,
                            media["times"]])[:24]
     prompt = ("只观察商品展示动作的时间阶段，不重新判断口播、标称或功能卖点。"
@@ -2817,7 +2662,6 @@ def _presentation_candidate_key(shots, parent):
 
 
 def _ordered_presentation_observations(pending, shots, directory):
-    """Review independent sources concurrently and expose results in edit order."""
     from ..runtime.ready_work import iter_ready
     from ..runtime.runtime_policy import load_policy
 
@@ -2854,12 +2698,6 @@ def _ordered_presentation_observations(pending, shots, directory):
 
 
 def _prepare_presentations(analysis, plan, directory):
-    """One bounded pass over useful candidates, reusing same-pixel phase facts.
-
-    A missing optional field in a semantic response is not proof of a static
-    shot. Look at those pixels specifically instead of repeatedly asking the
-    whole claim question. Frozen pre-phase plans are not silently reinterpreted.
-    """
     if plan.get("_legacy_presentation_frozen"):
         return
     shots = {s["shot_id"]: s for s in analysis["shots"]}
@@ -2902,10 +2740,8 @@ def _prepare_presentations(analysis, plan, directory):
             continue
         window = parent["review_window_us"]
         if source_windows.get(source) == window and not parent.get("local_action_review"):
-            # Applying the earlier result fills the same verified window on every matching row.
             continue
         if pending and (source in source_windows or key in pending or key in saved):
-            # A prior result can already fill this source's matching windows.
             flush()
             key = _presentation_candidate_key(shots, parent)
             if key is None:
@@ -2919,7 +2755,6 @@ def _prepare_presentations(analysis, plan, directory):
 
 
 def _repair_comfort_duplicate_window(manifest, analysis, plan, directory, narration_timing, index, baseline, before):
-    """Two fabric-feel lines may each keep a different already-seen touch."""
     sentence = next(s for s in plan["sentences"] if s["index"] == index)
     if not _fabric_comfort_sentence(sentence):
         return False
@@ -3008,7 +2843,6 @@ def _repair_distinct_window(manifest, analysis, plan, directory, narration_timin
 
 def _repair_repeated_window(manifest: dict, analysis: dict, plan: dict, directory: Path,
                             narration_timing: dict | None, index: int, expanded: set[int]) -> bool:
-    """Try already pixel-reviewed single-shot alternatives; add at most one review round."""
     row = next((r for r in plan.get("rows", []) if isinstance(r, dict) and r.get("index") == index), None)
     sentence = next((s for s in plan.get("sentences", []) if s.get("index") == index), None)
     if (not row or row.get("continuity_key") or index in plan.get("_frozen_segments", {})
@@ -3071,7 +2905,6 @@ def _repair_repeated_window(manifest: dict, analysis: dict, plan: dict, director
     new_ids = [sid for sid in all_ids if sid not in seen][:ROUND_SIZE]
     if not new_ids:
         return _repair_distinct_window(manifest, analysis, plan, directory, narration_timing, index, baseline, before)
-    # Keep all previous observations, and cap newly reviewed candidates to one round.
     retained = [r for r in reviews if isinstance(r, dict)
                 and not failure_fields(str(r.get("error", ""))).get("retryable")]
     target_sentence = {**sentence, "candidate_ids": new_ids,
@@ -3097,7 +2930,6 @@ def _repair_repeated_window(manifest: dict, analysis: dict, plan: dict, director
 
 
 def _short_complete_rows(manifest, analysis, plan, index, narration_timing):
-    """Only already reviewed evidence may replace an infeasible selected row."""
     from . import shot_analyzer
     sentence = next(s for s in plan["sentences"] if s["index"] == index)
     reviews = (plan["reviews"].get(str(index), []) if sentence["kind"] == "selling_point"
@@ -3151,7 +2983,6 @@ def _short_complete_rows(manifest, analysis, plan, index, narration_timing):
 
 
 def _try_other_presentation_window(manifest, analysis, plan, directory, index, narration_timing, *, sentence_bound=False):
-    """Spend the existing crop budget on another matched action, not a short repeat."""
     sentence=next(s for s in plan['sentences'] if s['index']==index)
     if sentence_bound:
         sentence={**sentence,'require_sentence_fit':True}
@@ -3172,8 +3003,6 @@ def _try_other_presentation_window(manifest, analysis, plan, directory, index, n
         if not phase:continue
         core=phase['readable_end_us']-phase['start_us']
         if duration<=0 or core>2*duration:continue
-        # Dense sampling ends before the requested boundary. Leave review context
-        # for that last frame; it is not permission to extend the observed action.
         need=min(max(duration,core)+80_000,2*duration,phase['end_us']-phase['start_us'])
         if need<max(duration,core):continue
         options.append(((core>duration,-min(core,duration),-float(review.get('confidence',0))),sid,
@@ -3195,7 +3024,6 @@ def _try_other_presentation_window(manifest, analysis, plan, directory, index, n
 
 
 def _compose_reviewed_short_displays(manifest, analysis, plan, directory, index, narration_timing):
-    """Use two complete seen actions when no one short action can fill a line."""
     sentence=next(s for s in plan['sentences'] if s['index']==index)
     if sentence['kind'] not in {'hook','product_intro'} or sentence.get('selling_points'):
         return False
@@ -3255,7 +3083,6 @@ def _row_has_presentation(plan, row):
 
 
 def _revalidate_rows(manifest, analysis, plan, *, narration_timing=None):
-    """Re-solve cached rows; replace only failing sentences, without API calls."""
     attempted = set()
     while True:
         try:
@@ -3273,8 +3100,6 @@ def _revalidate_rows(manifest, analysis, plan, *, narration_timing=None):
             attempted.add(key)
             replaced = False
             for candidate in _short_complete_rows(manifest, analysis, plan, failure.index, narration_timing):
-                # Let the outer bounded pixel/group repairs see this action's
-                # failure before a cheap static substitute erases that context.
                 if _row_has_presentation(plan, old) and not _row_has_presentation(plan, candidate):
                     continue
                 if (failure.index, contract.digest(candidate["parts"])) in attempted:
@@ -3297,7 +3122,6 @@ def _revalidate_rows(manifest, analysis, plan, *, narration_timing=None):
 
 
 def _prefer_reviewed_actions(manifest, analysis, plan, directory, narration_timing):
-    """Try real, complete action windows before accepting a plain display row."""
     from . import shot_notes
     if manifest.get('shot_notes_general'):
         return
@@ -3306,9 +3130,6 @@ def _prefer_reviewed_actions(manifest, analysis, plan, directory, narration_timi
     for sentence in plan['sentences']:
         index=sentence['index']
         row=next((r for r in plan.get('rows',[]) if r['index']==index),{})
-        # This is only an optional generic-display preference. A misclassified
-        # quantity/spec sentence must keep its prior evidence, not borrow a
-        # generic product action as proof of the spoken number or specification.
         factual = re.search(r'\d|[一二三四五六七八九十百千万两双单半俩全每]|正装|试用装|规格|尺寸|加厚|加大|大包|小包|大码|小码|送|赠',sentence['text'])
         promotional = re.search(r'赶紧|赶快|快来|活动|直播间|大促|冲|抢|看看|看下',sentence['text'])
         if (sentence['kind'] not in {'hook','product_intro'} or sentence.get('selling_points')
@@ -3335,12 +3156,6 @@ def _prefer_reviewed_actions(manifest, analysis, plan, directory, narration_timi
 
 
 def _retrieve_empty_selection(manifest, analysis, plan, failure, narration_timing):
-    """An empty model choice must not hide a known, reviewed timing conflict.
-
-    Retrieve a complete feasible candidate first. A long reviewed candidate is only
-    a repair proposal, never a certified selection; normal assembly still rejects it
-    until a short-window or joint pixel review and the timing checks succeed.
-    """
     from . import shot_analyzer
     if isinstance(failure, WindowFailure):
         return False
@@ -3376,8 +3191,6 @@ def _retrieve_empty_selection(manifest, analysis, plan, failure, narration_timin
                     timing_contract.REASON_EVIDENCE_OUT_OF_RANGE}:
                 continue
             part = {"shot_id": shot["shot_id"], "audio_duration_us": duration}
-            # Evidence that starts inside the head/tail guard still needs a real
-            # short-window re-review; seed an in-guard start so placement can run.
             if solution.reason == timing_contract.REASON_EVIDENCE_OUT_OF_RANGE:
                 head = timing_contract.us_of(manifest.get("head_trim_s"), 300_000)
                 scene_start = round(float(shot["source_start"]) * 1e6)
@@ -3408,11 +3221,6 @@ def _duplicate_repair_focus(plan, failure):
 
 
 def _place_empty_matched_evidence(manifest, analysis, plan, directory, narration_timing) -> bool:
-    """Fill empty matched-evidence rows and run their short-window placement first.
-
-    Assemble walks sentences in order, so an earlier SPAN placement can burn the
-    vision budget before a later empty OUT_OF_RANGE row is ever retrieved.
-    """
     changed = False
     for sentence in plan.get("sentences") or []:
         index = sentence.get("index")
@@ -3431,11 +3239,6 @@ def _place_empty_matched_evidence(manifest, analysis, plan, directory, narration
         part = (row.get("parts") or [None])[0]
         if not isinstance(part, dict) or not part.get("shot_id"):
             continue
-        # A cached short window is already reviewed and feasible. Placement
-        # review is only for an out-of-range seed, and it must run before an
-        # earlier long crop spends the vision budget. A merely long crop stays
-        # in the normal repair order so one failed short review can still
-        # become a sentence group.
         if str(row.get("reason") or "").startswith("short complete"):
             continue
         if "source_start_us" not in part:
@@ -3453,7 +3256,6 @@ _ABSORB_MARK = re.compile(r"瞬吸|秒吸|吸收|下渗|渗透|倒水|倒液")
 
 
 def _absorb_sentence_phase(text: str) -> str:
-    """Wipe claims use the press; seep and absorb stay on the pour-to-absorb span."""
     raw = str(text or "")
     if _WIPE_MARK.search(raw):
         return "wipe"
@@ -3492,12 +3294,6 @@ def _line_audio_us(manifest, sentence, narration_timing) -> int:
 
 def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timing,
                              _excluded_candidates=None, _only_group=None) -> bool:
-    """Put adjacent absorb claims on one experiment shot, cut by phase.
-
-    下渗/渗透 stay with the pour and absorb. A tissue-press line uses the wipe
-    phase of that same shot. A phase the shot does not contain keeps the
-    sentence's own shot and is recorded, instead of borrowing another experiment.
-    """
     from .. import rulepack
     from ..policy import scene_rules
     from ..vision import phase_timing
@@ -3520,8 +3316,6 @@ def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timi
         groups = [{"positions": [positions[s["index"]] for s in group]}
                   for group in experiment_groups.groups(sentences, require_rewet=False)]
     else:
-        # Historical plans keep their existing recall hints. They still need
-        # phase pixels and the same joint continuity certificate to install.
         groups = [g for g in scene_rules._split_groups(
             segments, rules, {}, category=str(manifest.get("category") or ""))
             if g.get("scene", {}).get("id") == "absorb_test" and len(g.get("positions") or []) >= 2]
@@ -3543,8 +3337,6 @@ def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timi
         if any(rows.get(s["index"], {}).get("continuity_key") for s in members):
             continue
         rejected = qc_rejected_shots(manifest)
-        # A directed repair must retain accepted neighboring sentences; this
-        # optional group rewrite cannot establish cross-file experiment identity.
         if rejected or manifest.get("ai_refill_indices"):
             continue
         candidates = []
@@ -3611,8 +3403,6 @@ def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timi
         for sentence in members:
             phase = phase_by_index[sentence["index"]]
             index = sentence["index"]
-            # Directed QC repairs must not silently replace already accepted
-            # neighboring sentences in the same experiment group.
             if rejected and index not in rejected:
                 continue
             audio = _line_audio_us(manifest, sentence, narration_timing)
@@ -3665,10 +3455,6 @@ def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timi
             placed_any = (_place_absorb_experiment(manifest, analysis, plan, directory, narration_timing,
                           excluded_candidates, group_id) or placed_any)
             continue
-        # A source file may contain several unrelated demonstrations.  The
-        # existing continuity contract is the only certificate that links all
-        # selected windows to one observed demonstration; individual reviews
-        # and phase timestamps do not establish that relationship.
         from ..policy import continuity
         allocations = []
         for sentence in members:
@@ -3740,13 +3526,6 @@ def _place_absorb_experiment(manifest, analysis, plan, directory, narration_timi
 
 
 def _speed_fit_reviewed_evidence(manifest, analysis, plan, directory, failure, narration_timing=None) -> bool:
-    """Play matched evidence up to 2x when a shorter crop is not available.
-
-    The short-window look runs first. If that look cannot be made, and the
-    evidence already reviewed still fits inside twice the spoken line, keep
-    every reviewed frame and speed the cut. Time-sensitive proof and anything
-    over 2x stay blocked. This does not call the model or crop the result.
-    """
     if failure.reason != timing_contract.REASON_EVIDENCE_SPAN_TOO_LONG:
         return False
     sentence = next((s for s in plan.get("sentences") or []
@@ -3788,8 +3567,6 @@ def _speed_fit_reviewed_evidence(manifest, analysis, plan, directory, failure, n
     material = shot.get("material_duration_us")
     if type(material) is int and material > 0:
         hi = min(hi, material)
-    # The 2x crop stays on the reviewed evidence. A few frames of slack inside
-    # the same shot let the frame grid cover that evidence without clipping it.
     crop_start, crop_end = start, min(hi, start + budget)
     if crop_end < end:
         crop_end = end
@@ -3830,14 +3607,6 @@ def _speed_fit_reviewed_evidence(manifest, analysis, plan, directory, failure, n
 
 
 def _repair_reviewed_rows(manifest, analysis, plan, directory, narration_timing, duplicate_expanded):
-    """Drain useful local repairs without spending text-editor retry rounds.
-
-    Every loop must change the selected rows. The existing persistent per-sentence
-    pixel-review budgets still apply; a separate finite step ceiling is defensive
-    against faulty repair helpers, while repeated states stop immediately.
-    """
-    # Empty OUT_OF_RANGE / SPAN seeds must place before earlier sentences spend
-    # the vision budget on their own short-window repairs.
     experiment_groups.repair(manifest, analysis, plan, directory, narration_timing)
     _place_empty_matched_evidence(manifest, analysis, plan, directory, narration_timing)
     _prefer_reviewed_actions(manifest,analysis,plan,directory,narration_timing)
@@ -3865,8 +3634,6 @@ def _repair_reviewed_rows(manifest, analysis, plan, directory, narration_timing,
             continue
         if _retrieve_empty_selection(manifest, analysis, plan, failure, narration_timing):
             continue
-        # A hook with no row has no WindowFailure to drive compact-window repair.
-        # Try a sentence-bound pixel check before giving up its unused budget.
         missing = re.fullmatch(r"AI_EDITOR_NO_SELECTION:(\d+)", str(failure))
         if missing:
             from . import shot_notes
@@ -3897,8 +3664,6 @@ def _repair_reviewed_rows(manifest, analysis, plan, directory, narration_timing,
         if isinstance(failure, WindowFailure):
             if _seed_unplaced_hooks(manifest, analysis, plan, directory, narration_timing, failed_index=failure.index):
                 continue
-            # A recrop that still cannot hold the evidence used to count as
-            # progress and skip the previous-shot tail. Look at that tail first.
             sentence = next((s for s in plan.get("sentences") or []
                              if isinstance(s, dict) and s.get("index") == failure.index), {})
             short_without_point = (
@@ -3932,7 +3697,6 @@ def _repair_reviewed_rows(manifest, analysis, plan, directory, narration_timing,
 
 
 def _clear_incomplete_groups(plan):
-    """Unselect orphaned group members; never promote old group observations."""
     rows = plan.get('rows') or []
     keys = {r.get('continuity_key') for r in rows if isinstance(r, dict) and r.get('continuity_key')}
     for key in keys:
@@ -3947,7 +3711,6 @@ def _clear_incomplete_groups(plan):
 
 
 def _restore_interrupted_groups(manifest, analysis, plan, previous, narration_timing):
-    """Recover a validated group split by an unsuccessful partial edit."""
     if not any(row.get('message') == 'CONTINUITY_INPUT_CHANGED'
                for row in previous.get('issues', []) if isinstance(row, dict)):
         return
@@ -3973,7 +3736,6 @@ def _restore_interrupted_groups(manifest, analysis, plan, previous, narration_ti
 
 
 def _replace_focused_row(plan, index, revised):
-    """A partial edit dissolves the old group and reselects other members."""
     old = next((r for r in plan['rows'] if r.get('index') == index), None)
     key = old.get('continuity_key') if old else None
     if key:
@@ -3992,7 +3754,6 @@ def _replace_focused_row(plan, index, revised):
 
 
 def _prefer_presentation_groups(manifest, analysis, plan, directory, narration_timing):
-    """Try a joint action before an individually feasible static replacement."""
     from . import shot_analyzer
     shots = {s['shot_id']: s for s in analysis['shots']}
     for sentence in sorted(plan['sentences'], key=lambda s: (s['kind'] != 'selling_point', s['index'])):
@@ -4025,14 +3786,12 @@ def _prefer_presentation_groups(manifest, analysis, plan, directory, narration_t
             if solution.ok or solution.reason not in {timing_contract.REASON_EVIDENCE_SPAN_TOO_LONG,
                     timing_contract.REASON_EVIDENCE_SPEED_CONFLICT, timing_contract.REASON_EVIDENCE_OUT_OF_RANGE}:
                 continue
-            # The repair enumerates all group proposals for this sentence.
             sentence_continuity.repair(manifest, analysis, plan, directory,
                 WindowFailure(index, sid, solution.reason), narration_timing, presentation_only=True)
             break
 
 
 def _linked_hooks(plan):
-    """Yield neighbouring indices bound by an accepted continuous-window review."""
     for join in plan.get("camera_continuous_groups", []):
         indices = join["indices"]
         yield from zip(indices, indices[1:])
@@ -4048,7 +3807,6 @@ def _linked_hooks(plan):
 
 
 def _mix_repeated_displays(manifest, analysis, plan, timing, inventory):
-    """Replace plain repeated displays only when the complete alternate edit validates."""
     from . import shot_notes
     if not inventory or manifest.get("shot_notes_general"):
         return
@@ -4094,7 +3852,6 @@ def _mix_repeated_displays(manifest, analysis, plan, timing, inventory):
 
 
 def _vary_shared_comfort(manifest, analysis, plan, timing, inventory):
-    """Change an ordinary fabric cut only if an equivalent solved cut avoids reuse."""
     from . import shot_notes, shot_value, shot_usability, usage_ledger
     eligible = {s["index"]: s for s in plan["sentences"] if _fabric_comfort_sentence(s)
                 and not s.get("scene_ids") and not s.get("qc_feedback")
@@ -4149,7 +3906,6 @@ def _vary_shared_comfort(manifest, analysis, plan, timing, inventory):
 
 
 def _vary_repeated_actions(manifest, analysis, plan, timing, inventory, *, directory=None):
-    """Prefer a new action over a restart, only among equivalent, reviewed cuts."""
     from . import shot_notes, shot_value, shot_usability
     if plan.get("_frozen_segments") or manifest.get("shot_notes_general") or not any(
             len({c["window_action_hint"] for c in m["candidates"] if c.get("window_action_hint")}) > 1
@@ -4160,8 +3916,6 @@ def _vary_repeated_actions(manifest, analysis, plan, timing, inventory, *, direc
     segments = _assemble(manifest, analysis, plan, narration_timing=timing, verify_sources=True)["segments"]
     original = timing_contract.split_sentences(manifest)
     protected = {i for pair in _linked_hooks(plan) for i in pair}
-    # A physical gesture alone cannot decide whether two claims or two
-    # experiment stages convey the same information. Keep their planned cuts.
     for sentence in plan["sentences"]:
         if (sentence["kind"] == "selling_point" or sentence.get("selling_points") or sentence.get("scene_ids")
                 or sentence.get("experiment_role") in {"absorption", "rewet", "followup", "bridge"}):
@@ -4218,8 +3972,6 @@ def _vary_repeated_actions(manifest, analysis, plan, timing, inventory, *, direc
             cut = edit["segments"][index - 1]
             if window_action(shots[candidate["shot_id"]], cut["source_start"], cut["source_end"]) != other:
                 continue
-            # A shared product-display judgment cannot certify this sentence's
-            # facts, even when basis/confidence match the previous candidate.
             if directory is None:
                 continue
             sentence=next(s for s in plan['sentences'] if s['index']==index)
@@ -4228,7 +3980,7 @@ def _vary_repeated_actions(manifest, analysis, plan, timing, inventory, *, direc
                     shots[candidate['shot_id']],(round(cut['source_start']*1e6),round(cut['source_end']*1e6)))
             except (ValueError,OSError) as exc:
                 if failure_fields(str(exc)).get('failure_class') == 'vision':
-                    return  # Optional variety must not invalidate a complete edit.
+                    return
                 raise
             if not key:
                 continue
@@ -4249,7 +4001,6 @@ def _vary_repeated_actions(manifest, analysis, plan, timing, inventory, *, direc
 
 
 def _hook_neighbor(manifest, original, sentence, row):
-    """Resolve a neutral line's proposed neighbor under the actual script and notes."""
     from . import shot_notes
     index = sentence["index"]
     side = row.get("hook_neighbor", sentence.get("hook_neighbor"))
@@ -4278,7 +4029,6 @@ def _hook_requests(manifest, plan):
 
 
 def _hook_cut(manifest, plan, directory, sentence, side, shot, edge, anchor_text, duration):
-    """Review the exact original-speed interval touching the neighbor's cut."""
     from . import shot_analyzer
     index = sentence["index"]
     if shot["shot_id"] in qc_rejected_shots(manifest).get(index, set()):
@@ -4320,7 +4070,6 @@ def _touching(segments, index, neighbor):
 
 
 def _seed_unplaced_hooks(manifest, analysis, plan, directory, timing, *, failed_index=None):
-    """Try an adjoining cut for an empty line or a standalone cut that failed to fit."""
     rows = plan.get("rows")
     if (not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows)
             or (failed_index is None and not any(r.get("parts") == [] for r in rows))):
@@ -4340,19 +4089,18 @@ def _seed_unplaced_hooks(manifest, analysis, plan, directory, timing, *, failed_
         try:
             anchors, _ = _assemble_segments(manifest, analysis, plan, timing, True, only_index=neighbor)
         except (ValueError, TypeError, KeyError, OSError):
-            continue  # The ordinary repair loop may still repair this anchor.
+            continue
         anchor = anchors[0]
         edge = _anchor_receipt(anchor, side)
         candidate = _hook_cut(manifest, plan, directory, sentence, side, shots[edge["shot_id"]],
                               edge, anchor["text"], duration)
         if candidate and candidate["parts"] != row.get("parts"):
-            row.update(candidate)  # Full assembly must still validate the seam and source use.
+            row.update(candidate)
             changed = True
     return changed
 
 
 def _place_hook_neighbors(manifest, analysis, plan, directory, timing):
-    """Prefer a continuous cut over an already valid standalone display."""
     requests = list(_hook_requests(manifest, plan))
     if not requests:
         return
@@ -4374,7 +4122,7 @@ def _place_hook_neighbors(manifest, analysis, plan, directory, timing):
                                   edge, anchor["text"], segment["audio_duration_us"])
         except ValueError as exc:
             if failure_fields(str(exc)).get("failure_class") == "vision":
-                return  # Stop optional calls and retain the valid standalone edit.
+                return
             raise
         if candidate:
             trial = [candidate if r["index"] == index else r for r in plan["rows"]]
@@ -4409,7 +4157,6 @@ def _requested_displays(requested, searchable):
 
 def _edit_plan(manifest: dict, analysis: dict, plan: dict, directory: Path,
                narration_timing: dict | None = None) -> None:
-    """Compile current editing instructions from frozen, pixel-reviewed candidates."""
     shots = {str(s["shot_id"]): s for s in analysis.get("shots", [])}
     plan["ok"] = False
     instructions = """
@@ -4518,7 +4265,7 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
                 plan.setdefault("coverage", {})[key] = coverage
                 expanded = True
             if expanded:
-                continue  # second and final editor call sees the complete audited pool
+                continue
         try:
             sentence_continuity.clear_conflicting_presentations(manifest, plan)
             _prefer_presentation_groups(manifest, analysis, plan, directory, narration_timing)
@@ -4608,13 +4355,6 @@ def _selling_point_fallback_binding(manifest, plan, pending):
 
 
 def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_timing):
-    """Place matched evidence first; only then exhaust for a shorter alternative.
-
-    Search already stopped once selling-point evidence was matched. Local short
-    crop, mild speed, and sentence groups run inside edit/repair. If those still
-    cannot fit the audio, exhaust only that sentence's remaining pool so a later
-    short complete match can replace the long one—never trim old evidence.
-    """
     shots = {str(s['shot_id']): s for s in analysis['shots']}
     rejected = qc_rejected_shots(manifest)
     pending = plan.get("pending_selling_point_review") or {}
@@ -4681,8 +4421,6 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
                 if (not _hook_neighbor(manifest, original, sentence, {})
                         or plan.get("coverage", {}).get("display_pool", {}).get("exhausted")):
                     raise
-                # The neighbor could not carry this line. Resume the ordinary display search
-                # with its own duration, keeping other sentences' reviews and QC exclusions.
                 duration, _ = timing_contract.duration_for(narration_timing, index, segment=original[index - 1])
                 shared = {**sentence, "index": 0, "kind": "product_intro", "text": "同商品通用产品展示池",
                           "selling_points": [], "audio_durations_us": [duration]}
@@ -4709,7 +4447,6 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
 
 
 def _display_candidate_ids(sentences):
-    """Round-robin each line's priorities before the common broad recall tail."""
     first = [sid for n in range(ROUND_SIZE) for s in sentences for sid in s.get('candidate_ids', [])[n:n + 1]]
     return list(dict.fromkeys(first + [sid for s in sentences for sid in s.get('candidate_ids', [])[ROUND_SIZE:]]))
 
@@ -4743,7 +4480,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
             "presentation_policy_version": contract.presentation.VERSION,
             "policy_version": contract.POLICY_VERSION,
             "editorial_rules": contract.rules_identity(manifest)}
-        # Output naming and recovery controls do not alter observed pixels.
         logical_input = {k: v for k, v in manifest.items() if k not in {
             "draft_name", "force_overwrite", "parent_run_id", "recovery_stage", "shot_analysis_file", "_selection_attempt",
             "qc_rejected_shots"}}
@@ -4769,7 +4505,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
             identity_only_resume = _analysis_digest(snapshot) == _analysis_digest(analysis)
         resume_plan = previous.get("resume_identity") == resume_identity or duration_resume
         if resume_plan and plan["identity"]["editorial_rules"]["category"] == "zhipin":
-            # A saved composite ID cannot be reassigned to only one of its original facts.
             resume_plan = all(paper_claims.split_points(s["selling_points"]) == s["selling_points"]
                               for s in previous.get("sentences", []) if s.get("selling_points"))
             stale = {str(s["index"]) for s in previous.get("sentences", [])
@@ -4777,8 +4512,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                      and any(r.get("frame_clock") != "decoded_source_pts"
                              for r in previous.get("reviews", {}).get(str(s["index"]), []))}
             if stale:
-                # Preserve independent observations. A timeline built from an unlocated
-                # result must be placed again after that sentence has verified frames.
                 previous = {k: previous[k] for k in ("sentences", "reviews", "coverage", "display_reviews")
                             if k in previous}
                 previous["reviews"] = {k: [r for r in rows if k not in stale or r.get("frame_clock") == "decoded_source_pts"]
@@ -4847,7 +4580,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
             sentence["audio_durations_us"] = [timing_contract.duration_for(narration_timing,
                 sentence["index"], segment=original[sentence["index"] - 1])[0]]
         if (resume_plan and (not duration_resume or identity_only_resume) and plan.get("experiment_attempts")):
-            # Reuse a closed group's own visual proof before any member falls back to individual search.
             experiment_groups.repair(manifest, analysis, plan, directory, narration_timing, archived_only=True)
 
         @lru_cache(maxsize=1)
@@ -4864,8 +4596,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                     plan.setdefault("coverage", {}).setdefault(key, {}).update(
                         feasible=True, playback_policy_version=contract.playback.VERSION)
                     continue
-                # Coverage is a timing decision, not a reusable visual fact.
-                # Recompute it even for old successful plans, preserving reviews.
                 if (not excluded and plan.get("coverage", {}).get(key, {}).get("feasible")
                         and _cached_reviews_feasible(manifest, sentence, by_id,
                                                      plan["reviews"].get(key, []), narration_timing or {})):
@@ -4879,7 +4609,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                                                  existing_reviews=plan["reviews"].get(key, []), excluded_ids=excluded,
                                                  early_window_repair=True)
                 plan["reviews"][str(sentence["index"])] = reviews
-                # Ordinary continuity groups can depend on this sentence's new observations.
                 validate_frozen_groups.cache_clear()
                 plan["coverage"][str(sentence["index"])] = coverage
                 supported = {p for r in reviews if r["verdict"] == "matched" for p in r.get("supported_point_ids", [])}
@@ -4895,8 +4624,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
             timings = [timing_contract.duration_for(narration_timing, s["index"], segment=original[s["index"] - 1])
                        for s in displays]
             shared["audio_durations_us"] = [duration for duration, _ in timings]
-            # A neutral line can borrow its neighbor's edge. Do not exhaust the display pool
-            # looking for an independent cut of that exact length before the editor can try it.
             standalone = [duration for sentence, (duration, certainty) in zip(displays, timings)
                           if certainty == timing_contract.TIMING_CERTAINTY_ESTIMATED
                           or not _hook_neighbor(manifest, original, sentence, {})]
@@ -4918,7 +4645,6 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
         inventory = [{"index": s["index"], "text": s["text"], "kind": s["kind"],
             "selling_points": s["selling_points"], "audio_duration_us": timing_contract.duration_for(narration_timing, s["index"], segment=timing_contract.split_sentences(manifest)[s["index"] - 1])[0],
             "candidates": plan["reviews"].get(str(s["index"]), []) if s["kind"] == "selling_point" else plan["display_reviews"]} for s in plan["sentences"]]
-        # Do not pass paths or old gate/score fields to the editor.
         for row in inventory:
             row["candidates"] = [{k: r[k] for k in ("shot_id", "basis", "observation", "reason", "confidence", "supported_point_ids", "evidence_intervals_us", "time_sensitive") if k in r}
                                  for r in row["candidates"] if r["verdict"] == "matched"
@@ -4928,25 +4654,18 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                 for review in plan["reviews"].get(str(row["index"]), []) + plan.get("display_reviews", []):
                     if failure_fields(str(review.get("error", ""))):
                         raise ValueError(review["error"])
-                # Matched evidence that is currently too long still enters
-                # placement: short crop + mild speed, or a sentence group.
-                # Never trim the original evidence and relabel it as new.
                 if coverage.get("reason") == "KNOWN_WINDOWS_INFEASIBLE" and row["candidates"]:
                     continue
                 sentence = plan["sentences"][row["index"] - 1]
                 if (row["kind"] in {"hook", "product_intro"} and not row["selling_points"]
                         and _hook_neighbor(manifest, original, sentence, {})):
-                    continue  # An empty row still needs a reviewed adjoining cut in the edit.
+                    continue
                 if (contract.rules_identity(manifest)["category"] == "weipin"
                         and any(row["index"] in {s["index"] for s in group}
                                 for group in experiment_groups.groups(plan["sentences"]))):
-                    # Individual fragments may not certify the whole experiment.
-                    # Its bounded joint review will still have to pass before assembly.
                     continue
                 raise ValueError(f"AI_EDITOR_OBSERVATION_OR_WINDOW_PENDING:{row['index']}:{coverage.get('reason', 'UNKNOWN')}")
         plan["phase"] = "selection_edit"
-        # Evidence search already stopped on a matched selling point. Edit and
-        # local repair place it; timing conflict does not reopen the pool.
         _edit_with_review_fallback(manifest, analysis, plan, directory, narration_timing)
     except (ValueError, KeyError, TypeError, OSError) as exc:
         plan["ok"] = False
@@ -4984,7 +4703,6 @@ def match_manifest(manifest: dict, analysis: dict, *, narration_timing: dict | N
 
 
 def _heuristic_sentence(index: int, text: str) -> dict:
-    """Keep explicit clauses as separate possible points without inventing claims."""
     value = str(text or "").strip()
     parts = [part.strip() for part in re.split(r"[，,；;、]|以及|还有|并且|同时|和", value) if part.strip()]
     if len(parts) < 2 or any(len(part) < 2 for part in parts) or len(parts) > 6:
@@ -5000,11 +4718,6 @@ def _heuristic_sentence(index: int, text: str) -> dict:
 
 def _rule_shortlist_ids(matched: dict, analysis: dict, index: int, *, limit: int = 8,
                         min_duration_s: float = 0.0) -> list[str]:
-    """从规则匹配结果取该句短名单；不够时用更长的 ready 镜头补齐。
-
-    When ``min_duration_s`` is set, long-enough ready shots are placed first so
-    a full shortlist of short rule candidates cannot crowd out feasible windows.
-    """
     preferred: list[str] = []
     for rec in matched.get("recommendations") or []:
         if not isinstance(rec, dict):
@@ -5031,8 +4744,6 @@ def _rule_shortlist_ids(matched: dict, analysis: dict, index: int, *, limit: int
         for part in seg.get("span_parts") or []:
             if isinstance(part, dict) and str(part.get("shot_id") or "").strip():
                 preferred.append(str(part["shot_id"]).strip())
-    # Timing gaps are usually SOURCE_TOO_SHORT: prefer longer ready shots when
-    # padding so AI refill is not stuck reviewing the same short windows.
     ready_rows = [
         s for s in analysis.get("shots") or []
         if isinstance(s, dict) and s.get("status") == "ready_for_matching" and s.get("shot_id")
@@ -5056,7 +4767,6 @@ def _rule_shortlist_ids(matched: dict, analysis: dict, index: int, *, limit: int
         return bool(row) and _dur(row) >= floor
 
     ids: list[str] = []
-    # 1) rule/segment picks that already clear the duration floor
     if floor > 0:
         for sid in preferred:
             if sid and _long_enough_id(sid) and sid not in ids:
@@ -5069,14 +4779,12 @@ def _rule_shortlist_ids(matched: dict, analysis: dict, index: int, *, limit: int
                 ids.append(sid)
             if len(ids) >= limit:
                 return ids
-    # 2) other long ready shots (longest first)
     for row in long_enough:
         sid = str(row["shot_id"]).strip()
         if sid and sid not in ids:
             ids.append(sid)
         if len(ids) >= limit:
             return ids
-    # 3) remaining preferred (may be short — last resort for review coverage)
     for sid in preferred:
         if sid and sid not in ids:
             ids.append(sid)
@@ -5092,7 +4800,6 @@ def _rule_shortlist_ids(matched: dict, analysis: dict, index: int, *, limit: int
 
 
 def _reindex_ai_segment(segment: dict, index: int) -> dict:
-    """Keep the current observation receipt when a mini-manifest becomes S<n>."""
     result = copy.deepcopy(segment)
     result["index"] = index
     for item in [result, *(result.get("span_parts") or [])]:
@@ -5102,12 +4809,6 @@ def _reindex_ai_segment(segment: dict, index: int) -> dict:
 
 
 def _observed_text_shortlist(text: str, shots: dict, *, limit: int = 12) -> list[str]:
-    """Retrieve candidates only; descriptions never certify a visual match.
-
-    Prefer rare overlapping Chinese phrases, so a specific object such as a
-    paper holder is not buried behind hundreds of generic packaging clips.
-    The caller keeps the full pool for the pixel-review fallback.
-    """
     def terms(value: str) -> set[str]:
         result = set()
         for word in re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+", value.lower()):
@@ -5136,17 +4837,12 @@ def _observed_text_shortlist(text: str, shots: dict, *, limit: int = 12) -> list
         score = math.fsum(math.log((size + 1) / (frequency[word] + 1)) + 1 for word in words)
         if score > 0:
             ranked.append((sid, score))
-    ranked.sort(key=lambda row: -row[1])  # stable ties keep source order
+    ranked.sort(key=lambda row: -row[1])
     return [sid for sid, _ in ranked[:limit]]
 
 
 def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[int],
                    report_dir: Path, *, narration_timing: dict | None = None) -> dict:
-    """Recover only failed sentences, preserving the other selected windows.
-
-    Retrieval may use rule candidates, while the existing pixel review and
-    window contract make the decision. Repeated recovery reuses observations.
-    """
     wanted = sorted({int(i) for i in indices if int(i) >= 1})
     if not wanted:
         return matched
@@ -5156,9 +4852,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
              and s.get("shot_id") and s.get("text_pass") not in ("pending", "failed")}
     usage = _prior_use_by_shot(manifest, shots.values())
     task = manifest.get("record_id") or manifest.get("ledger_task") or manifest.get("task_id")
-    # Repeated text can identify several distinct narration positions. Keep
-    # every candidate position and validate any explicit index before reusing
-    # an existing selection; do not silently overwrite an earlier sentence.
     script_texts = ["".join(timing_contract.sentence_text(s).split()) for s in original]
     script_indices = {}
     for i, text in enumerate(script_texts, 1):
@@ -5188,10 +4881,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                     "refill_errors": [reason], "pending_items": [*(matched.get("pending_items") or []),
                         {"type": "AI_EDITOR_UNCERTIFIED", "message": reason}]}
         by_index[index] = row
-    # A reviewed sentence-continuity group is one allocation of one source
-    # across its members. Replacing any member releases the binding for all of
-    # them and re-plans each, instead of leaving neighbours bound to a group
-    # that no longer exists (CONTINUITY_GROUP_INCOMPLETE).
     from ..policy import continuity as continuity_policy
     expanded = set(wanted)
     for index in wanted:
@@ -5246,8 +4935,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                 and all(isinstance(feedback.get(k), str) and feedback[k].strip() for k in ("observed", "reason"))):
             sentence["qc_feedback"] = copy.deepcopy(feedback)
             previous = {str(sid) for sid in feedback.get("prior_shot_ids") or []}
-            # Existing catalog inventory is retrieval only; all returned IDs
-            # still pass independent image review and the usual evidence gates.
             hint = json.dumps({"old_qc_observed": feedback["observed"], "old_qc_reason": feedback["reason"]}, ensure_ascii=False)
             retrieval_manifest = {**manifest, "full_script": sentence["text"],
                 "segments": [{"text": sentence["text"], "visual_requirements": hint}],
@@ -5277,8 +4964,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                 continue
             recalled = inventory[0].get("candidate_ids") or []
             candidate_windows = inventory[0].get("candidate_windows") or []
-        # Give both retrieval signals room in the first review round. Existing
-        # QC feedback remains first, and none of these hints certify a shot.
         interleaved = [group[i] for i in range(ROUND_SIZE)
                        for group in (preferred, observed) if i < len(group)]
         ranked = [sid for sid in dict.fromkeys(
@@ -5293,12 +4978,9 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
         try:
             if not sentence["candidate_ids"]:
                 raise ValueError(f"AI_REFILL_NO_UNIQUE_CANDIDATES:{index}")
-            # An explicit QC repair must seek all points before considering a
-            # preview fallback; otherwise the first partial match ends review.
             explicit = any(str(raw).strip() == str(index) for raw in (manifest.get("ai_refill_indices") or []))
             review_manifest = ({**manifest, "allow_partial_selling_points": False}
                                if explicit and len(sentence["selling_points"]) > 1 else manifest)
-            # Give the failed source a placement attempt before examining alternatives.
             primary = [recut_id] if recut_id else sentence["candidate_ids"]
             remainder = [sid for sid in sentence["candidate_ids"] if sid not in primary]
             primary_shots = dict(shots)
@@ -5321,8 +5003,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                             and coverage.get("reason") != "KNOWN_WINDOWS_INFEASIBLE"):
                 raise ValueError(f"AI_REFILL_NO_MATCH:{index}")
             mini_manifest = {k: v for k, v in manifest.items() if k not in ("segments", "full_script", "script")}
-            # Keep this sentence's real audio and other input attributes. The
-            # one-sentence assembly replaces only its visual selection.
             mini_manifest.update(full_script=sentence["text"], selection_mode="ai_editor",
                                  segments=[copy.deepcopy(original[index - 1])],
                                  qc_rejected_shots={"1": sorted(excluded)})
@@ -5346,15 +5026,11 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                 return (0 if corrected else 1), rank, -float(review.get("confidence", 0)), usage[sid], seed
             ordered_good = sorted(good, key=candidate_order)
             if explicit and contract.presentation.promotion_motion(sentence["text"]):
-                # Refills describe the line as a selling point. Keep the
-                # original promotional motion requirement on the new cut.
                 for review in ordered_good[:ROUND_SIZE]:
                     if (not review.get("presentation_observation") and not review.get("time_sensitive")
                             and review.get("frame_times_us") and review.get("sheet") and review.get("review_window_us")):
                         review.update(_presentation_review(shots[review["shot_id"]], review, directory))
                 ordered_good.sort(key=lambda r: not bool(r.get("presentation_observation")))
-            # Singles stay first; multi-shot combinations are considered only
-            # when their real reviewed evidence covers the whole sentence.
             def candidate_groups(ordered_good):
                 for size in range(1, min(len(ordered_good), int(manifest.get("span_max_parts", 3))) + 1):
                     for group in combinations(ordered_good, size):
@@ -5366,8 +5042,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
             def placement_groups():
                 nonlocal coverage
                 yield from candidate_groups(ordered_good)
-                # A semantic match can still fail placement, source reuse, or the
-                # exact failed-window check. Search remaining candidates on demand.
                 seen = {r.get("shot_id") for r in reviews}
                 remaining = [sid for sid in sentence["candidate_ids"] if sid not in seen]
                 if remaining and (remainder or coverage.get("first_look_attempts")):
@@ -5382,8 +5056,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                     positions = [point_order[p] for p in review.get("supported_point_ids", []) if p in point_order]
                     return (min(positions), max(positions)) if positions else (len(point_order), len(point_order))
                 group = tuple(sorted(group, key=point_span))
-                # A point first shown after a later point would reverse the
-                # spoken progression even if the union covers every claim.
                 assignment = [next((i for i, review in enumerate(group)
                                     if point["id"] in review.get("supported_point_ids", [])), None)
                               for point in sentence["selling_points"]]
@@ -5448,9 +5120,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
                 raise ValueError(last_error)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             errors.append(str(exc))
-    # First-run TTS selections may not carry an audio field. During a QC
-    # refill the frozen input supplies each sentence's original audio; bind it
-    # to every retained row as well as the newly selected rows.
     ordered = []
     for i in sorted(by_index):
         row = by_index[i]
@@ -5488,8 +5157,6 @@ def refill_indices(manifest: dict, analysis: dict, matched: dict, indices: list[
             return True
         return False
     output_manifest = dict(matched.get("manifest") or manifest)
-    # Reuse the selected visual rows, not the prior run's writer controls.
-    # In particular a refill must never write into the previous draft name.
     for key in ("draft_name", "force_overwrite", "delivery_mode", "parent_run_id",
                 "recovery_stage", "run_id", "task_id", "_selection_attempt",
                 "variant_index", "variant_count", "ai_refill_indices", "ai_refill_feedback", "qc_rejected_shots"):

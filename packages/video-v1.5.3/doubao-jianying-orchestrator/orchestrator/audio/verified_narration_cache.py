@@ -1,4 +1,3 @@
-"""Cross-task cache of finalized narration with explicit synthesis identity."""
 from __future__ import annotations
 
 import hashlib
@@ -84,7 +83,6 @@ def remember(root, data, audio, *, provenance=None):
 
 
 def import_history(task_file, planned_file, timing_file, preflight_file, root):
-    """Import a prior task only when its text, voice and processed audio agree."""
     from ..selection.fixed_narration import fixed_narration_segments
     from ..policy.production_parameters import silence_edges, gap_errors
     from ..runtime.platform_env import find_ffmpeg

@@ -48,11 +48,6 @@ SHIP_FILES = (
 
 
 def require_ship_dependencies(root: Path) -> None:
-    """Raise a clear error when this root cannot run its bundled ship entrypoint.
-
-    This intentionally checks only files under ``root``. It never searches
-    other sys.path entries or site-packages for similarly named modules.
-    """
     root = Path(root)
     missing = [relative for relative in SHIP_FILES if not (root / relative).is_file()]
     if missing:
@@ -135,7 +130,6 @@ def _file_check(root: Path, relative: str, source: Path | None, *, confined: boo
 
 
 def diagnose(package: Path, pipeline: Path, skills: Path, *, all_declared: bool = False) -> dict[str, Any]:
-    """Compare required source files directly; no frozen per-file hash manifest."""
     package, pipeline, skills = (Path(p).resolve() for p in (package, pipeline, skills))
     version, declared, package_issues = _read_candidate(package, all_declared=all_declared)
     critical = sorted(set(PIPELINE_FILES) | set(SHIP_FILES) | (declared if all_declared else set()))

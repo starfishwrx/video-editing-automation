@@ -1,4 +1,3 @@
-"""Choose a real decoder frame for a fixed-duration real-time display window."""
 from bisect import bisect_left
 
 

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Doubao Skill launcher for the packaged orchestration CLI.
-
-The release package keeps the launcher beside the ``orchestrator`` package so
-the Windows task template and the published ``entrypoint`` resolve to the
-same executable surface.
-"""
 from __future__ import annotations
 
 import os

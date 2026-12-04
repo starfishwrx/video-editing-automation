@@ -5,9 +5,6 @@ import pyJianYingDraft as draft
 from utils.formatters import safe_tim, tim
 
 class VfxOpsMixin:
-    """
-    JyProject 的特效与转场 Mixin。
-    """
     def add_effect_simple(self, effect_name: str, start_time: Union[str, int] = None, duration: Union[str, int] = "3s", track_name: str = "EffectTrack"):
         if start_time is None:
             start_time = self.get_track_duration(track_name)
@@ -27,7 +24,6 @@ class VfxOpsMixin:
         duration: Union[str, int] = "1s",
         track_name: Optional[str] = None,
     ):
-        # 兼容调用：如果未直接给 segment，则尝试从指定轨道获取最后一个视频片段
         if video_segment is None and track_name:
             track = self.script.tracks.get(track_name)
             if not track or not getattr(track, "segments", None):

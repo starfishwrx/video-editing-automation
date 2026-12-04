@@ -47,8 +47,6 @@ def verify(root: Path) -> dict:
             raise ValueError("PACKAGE_SYMLINK_OR_PATH_ESCAPE")
         if not path.is_file():
             raise ValueError("PACKAGE_FILE_MISSING: " + row["path"])
-    # Verify target files with our maintained inventory policy. Do not execute
-    # Python from a directory that is merely being checked.
     inventory = builder(ROOT)
     inventory.require_runtime_resources(root)
     inventory.ROOT = root
@@ -80,7 +78,7 @@ def build(output: Path, checks: str) -> dict:
     with zipfile.ZipFile(archive) as zipped:
         if zipped.testzip() is not None:
             raise ValueError("ZIP_CRC_FAILED")
-        zipped.extractall(output / "clean-unpack")  # created locally above
+        zipped.extractall(output / "clean-unpack")
     fresh = output / "clean-unpack" / name
     received = verify(fresh)
     if received != source:

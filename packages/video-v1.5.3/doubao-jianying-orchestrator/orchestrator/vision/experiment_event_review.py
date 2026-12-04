@@ -1,4 +1,3 @@
-"""Observe event facts in numbered video, then refine boundaries against actual source frames."""
 import copy
 import json
 from pathlib import Path
@@ -32,12 +31,6 @@ _MARKERS=(('contact_first_frame','press'),('release_first_frame','lift'),('resul
 
 
 def boundary_ids(row):
-    """Boundaries the observer chooses: every event start plus the final end.
-
-    The contiguity rule fixes each interior ``last_frame`` to the next
-    ``first_frame - 1``; that derived frame need not itself be displayed.
-    Returns None when the chain is not contiguous (compile_events rejects it).
-    """
     events=row.get('events') if isinstance(row,dict) else None
     if not isinstance(events,list) or not events or not all(isinstance(e,dict) for e in events):return None
     for left,right in zip(events,events[1:]):
@@ -56,12 +49,6 @@ def unshown_boundaries(row,shown):
 
 
 def snap_boundaries(row,shown,tolerance=BOUNDARY_SNAP_FRAMES):
-    """Move an undisplayed boundary by at most ``tolerance`` frames onto a shown id.
-
-    The contiguity rule is preserved (previous last = new first - 1), and the
-    B contact/release/result markers and window edges follow their boundary.
-    Returns (row, moves) or (None, reason) when no consistent snap exists.
-    """
     if boundary_ids(row) is None:return None,'contiguity'
     shown=sorted(set(shown))
     if not shown:return None,'no_shown'
@@ -111,7 +98,6 @@ def _chain_note(exc):
 
 
 def settle_boundaries(row,shown,validate,reask):
-    """Accept shown boundaries, snap a <=1 frame miss, else ask once more."""
     missing=unshown_boundaries(row,shown)
     if not missing:return row,None
     snapped,moves=snap_boundaries(row,shown)
@@ -142,7 +128,6 @@ def review(manifest,pair,output,*,focus='complete_pour',ffmpeg='ffmpeg',ffprobe=
         guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']],
             output.with_name(output.stem+'-'+part+'-detail.json'),
             ('.jpg','.prompt.txt','.request.json','.facts.json','.candidate.json'))
-    # Validate every new destination against both members before making media.
     for samples in [m['samples'] for m in pair['members']]:
         for part in ('A','B'):
             guard_outputs(samples,output.with_name(output.stem+'-'+part+'-detail.json'),
@@ -204,8 +189,6 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
             if settled:save(target.with_name(target.stem+'-boundary.json'),settled)
         else:
             row=temporal_video.review(window,prompt,target,fps=10,validator=validate)
-        # Only uncertain boundaries and a few intervening context frames need
-        # dense source-image refinement; the video supplies the motion context.
         left,right=member['window_frame_ids'];ids=set()
         for event in row['events']:
             for at in (event['first_frame'],event['last_frame']):

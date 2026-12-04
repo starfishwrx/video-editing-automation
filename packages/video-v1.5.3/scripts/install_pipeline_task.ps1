@@ -29,8 +29,6 @@ $DraftRoot = [IO.Path]::GetFullPath($DraftRoot)
 $QueuePath = [IO.Path]::GetFullPath($QueuePath)
 $ConfigPath = [IO.Path]::GetFullPath($ConfigPath)
 function Quote-TaskArgument([string]$Value) {
-    # Windows paths cannot contain quotes; escape the trailing backslashes
-    # before adding the closing command-line quote (including drive roots).
     if ($Value.Contains('"') -or $Value.Contains("`r") -or $Value.Contains("`n")) { throw 'INVALID_TASK_ARGUMENT' }
     return '"' + [regex]::Replace($Value, '(\\+)$', '$1$1') + '"'
 }
@@ -48,5 +46,4 @@ $action = New-ScheduledTaskAction -Execute $powershell -Argument ($arguments -jo
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes)
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-# Register only when this script is explicitly invoked; never starts the task.
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force

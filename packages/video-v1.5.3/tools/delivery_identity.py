@@ -1,4 +1,3 @@
-"""Hash a delivered draft tree independently of platform-specific paths."""
 from __future__ import annotations
 
 import hashlib

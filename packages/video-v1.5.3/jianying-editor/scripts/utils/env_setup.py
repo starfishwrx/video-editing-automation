@@ -3,10 +3,6 @@ import sys
 from utils.skill_path import resolve_skill_root
 
 def setup_env():
-    """
-    统一初始化 JianYing Editor Skill 运行环境。
-    将 scripts、vendor 及跨 Skill 的依赖路径注入到 sys.path 中。
-    """
     try:
         current_frame = sys._getframe(1)
         caller_file = current_frame.f_globals.get('__file__')

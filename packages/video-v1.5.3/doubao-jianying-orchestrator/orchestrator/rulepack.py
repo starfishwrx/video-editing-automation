@@ -1,9 +1,3 @@
-"""品类规则包：全局规则 + 品类规则（卫品 / 纸品），v1.5.2。
-
-规则按两层合并：``rules/global.json`` 是所有品类都要守的剪辑规则，
-``rules/<category>.json`` 只放该品类自己的指令（例如卫品的吸水实验、配音 1.2 倍速）。
-飞书表还没按品类拆开之前，品类先按商品名关键词识别；任务显式给了 ``category`` 时以它为准。
-"""
 from __future__ import annotations
 
 import json
@@ -46,7 +40,6 @@ def category_aliases(category: str) -> list[str]:
 
 
 def detect_category(manifest: dict[str, Any] | None) -> tuple[str, str]:
-    """返回 ``(品类, 依据)``。识别不了时返回 ``("general", "")``。"""
     source = manifest if isinstance(manifest, dict) else {}
     explicit = normalize_category(source.get("category"))
     if explicit:
@@ -66,7 +59,6 @@ def detect_category(manifest: dict[str, Any] | None) -> tuple[str, str]:
 
 
 def _detect_from_script(source: dict[str, Any]) -> tuple[str, str]:
-    """商品名和素材目录都识别不了时看文案；两类关键词都出现时以命中多的为准，打平不判。"""
     script = str(source.get("full_script") or "")
     if not script:
         script = "".join(str(s.get("text") or "") if isinstance(s, dict) else str(s)
@@ -83,7 +75,6 @@ def _detect_from_script(source: dict[str, Any]) -> tuple[str, str]:
 
 
 def load(category: str) -> dict[str, Any]:
-    """合并后的规则：标量与 voice 字典由品类覆盖全局，列表规则按「全局 + 品类」拼接。"""
     base = _read_rules("global")
     extra = _read_rules(category) if category in _CATEGORY_FILES else {}
     editorial = extra.get("editorial_contract") or {}
@@ -129,7 +120,6 @@ def for_manifest(manifest: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def editorial_context(manifest: dict[str, Any] | None) -> dict[str, Any]:
-    """Return effective rules and explicit versions for all editing stages."""
     category, _ = detect_category(manifest)
     merged = load(category)
     source_rules = _read_rules(category) if category in _CATEGORY_FILES else {}
@@ -154,11 +144,6 @@ def editorial_context(manifest: dict[str, Any] | None) -> dict[str, Any]:
 
 def gap_tail_pad_s(max_gap_frames: Any, *, fps: Any = DEFAULT_FPS,
                    edge_keep_s: float = DEFAULT_EDGE_KEEP_S) -> float:
-    """句间气口 ≤ N 帧时，每句时间线尾部还能留多少秒。
-
-    相邻两句之间听到的静音 = 上一句尾部保留的静音 + 尾留白 + 下一句头部保留的静音，
-    再扣一帧给取整误差。
-    """
     try:
         frames = max(1, int(max_gap_frames))
     except (TypeError, ValueError):
@@ -172,11 +157,6 @@ def gap_tail_pad_s(max_gap_frames: Any, *, fps: Any = DEFAULT_FPS,
 
 
 def voice_name_speed(voice: Any) -> Optional[float]:
-    """从配音名称末尾解析运营写的倍速（「tvb女声1.2倍速」→ 1.2）。
-
-    SAMI 合成本身不认这个后缀；倍速靠 ``voice_tempo`` → ffmpeg ``atempo`` 后处理。
-    以前误以为「名称带倍速=合成时已变速」，把 tempo 置 1.0，结果口播一直是原速。
-    """
     if isinstance(voice, dict):
         raw = voice.get("speed")
         if raw in (None, ""):
@@ -188,12 +168,10 @@ def voice_name_speed(voice: Any) -> Optional[float]:
 
 
 def voice_has_speed(voice: Any) -> bool:
-    """配音名称/字段里是否写了显式倍速。"""
     return voice_name_speed(voice) is not None
 
 
 def default_voice_tempo(rules: dict[str, Any], voice: Any) -> float:
-    """口播后处理倍速：名称写了用名称的，否则用品类默认（卫品 1.2）。不叠加两次。"""
     from .audio.voice_request import select_voice_tempo
     tempo, _, _ = select_voice_tempo(
         voice, category_tempo=(rules.get("voice") or {}).get("tempo", 1.0))
@@ -201,7 +179,6 @@ def default_voice_tempo(rules: dict[str, Any], voice: Any) -> float:
 
 
 def apply_manifest_defaults(manifest: dict[str, Any]) -> dict[str, Any]:
-    """把品类规则写进 manifest 的默认值。任务里显式给过的字段一律不覆盖。"""
     out = dict(manifest)
     category, basis = detect_category(out)
     rules = load(category)
@@ -213,8 +190,6 @@ def apply_manifest_defaults(manifest: dict[str, Any]) -> dict[str, Any]:
     tempo, _, _ = select_voice_tempo(
         out.get("voice"), voice_tempo=out.get("voice_tempo"),
         category_tempo=(rules.get("voice") or {}).get("tempo", 1.0))
-    # Queue adapters explicitly emit null for an absent optional field. A null
-    # must not suppress the selected suffix/category tempo before pre-synthesis.
     out["voice_tempo"] = tempo
     out.setdefault("voice_edge_trim", bool(voice.get("edge_trim", True)))
     if category == CATEGORY_ZHIPIN:
@@ -238,7 +213,6 @@ def apply_manifest_defaults(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def _haystack(shot: dict[str, Any] | None, fields: Any = None) -> str:
-    """镜头里用来匹配场景画面关键词的文字；场景给了 ``shot_fields`` 时只看这些字段。"""
     shot = shot if isinstance(shot, dict) else {}
     if fields:
         return " ".join(str(shot.get(key) or "") for key in fields)
@@ -267,24 +241,16 @@ def _strip(text: str, words) -> str:
 
 
 def _scene_sentence(scene: dict[str, Any], text: str) -> str:
-    """去空白后再去掉 ``text_ignore``（「卫生巾」里的「卫生」不算干净卫生卖点）。"""
     return _strip(re.sub(r"\s+", "", str(text or "")), scene.get("text_ignore"))
 
 
 def scene_for(rules: dict[str, Any], text: str, shot: Optional[dict[str, Any]] = None) -> Optional[dict]:
-    """这一句 + 选中的镜头命中哪条场景规则（按规则顺序取第一条）。
-
-    文案关键词和镜头内容都要对上：只看文案会把「吸收快」这种卖点句也当成吸水实验，
-    只看镜头会把背景里有液体的镜头当成实验。没有文案关键词的规则（如正面指产品）只看镜头。
-    ``text_forces_visual`` 的规则（拆包）文案命中就算：选中的镜头没有该动作时由场景后处理换镜。
-    """
     pointing = bool((shot or {}).get("pointing_to_text") or (shot or {}).get("explicit_pointing"))
     phase = str((shot or {}).get("action_phase") or "").strip().lower()
     for scene in rules.get("scenes") or []:
         sentence = _scene_sentence(scene, text)
         text_kw = scene.get("text_keywords") or []
         shot_kw = scene.get("shot_keywords") or []
-        # 只管动作正在进行的镜头：静态陈列不存在「切在动作中途」的问题。
         if scene.get("action_phases") and phase not in scene["action_phases"]:
             continue
         if scene.get("kind") == "require_visual" or scene.get("text_forces_visual"):
@@ -331,7 +297,6 @@ def text_hits_scene(scene: dict[str, Any], text: str) -> bool:
 
 
 def strip_shot_ignore(scene: dict[str, Any], text: str) -> str:
-    """去掉 ``shot_ignore``（「未拆封」里的「拆封」不是拆包动作）。"""
     return _strip(str(text or ""), scene.get("shot_ignore"))
 
 
@@ -340,11 +305,6 @@ def _scene_looks(scene: dict[str, Any], shot: dict[str, Any] | None) -> str:
 
 
 def shot_has_visual(scene: dict[str, Any], shot: dict[str, Any] | None) -> bool:
-    """镜头是否带这个场景要的画面。
-
-    ``shot_keywords`` 命中才算有；``shot_exclude_keywords`` 命中则一票否决
-    （例如透光轻薄镜头描述里写了「吸水层」，不能当成倒液吸水实验）。
-    """
     looks = _scene_looks(scene, shot)
     if _hits(looks, scene.get("shot_exclude_keywords") or []):
         return False
@@ -360,11 +320,9 @@ def shot_keyword_hits(scene: dict[str, Any], shot: dict[str, Any] | None) -> int
 
 
 def shot_extends(scene: dict[str, Any], shot: dict[str, Any] | None) -> bool:
-    """镜头在场景动作之外还拍到了 ``extend_keywords``（拆包后接着展开看面层）。"""
     return _hits(_scene_looks(scene, shot), scene.get("extend_keywords") or [])
 
 
-# 这些出现在 evidence/action 里时，包装多半只是背景，不能当成「又选中袋面」。
 _STATIC_PACK_BODY_MARKERS = (
     "抚摸面层", "面层特写", "面层卖点", "完整展示巾体", "展开巾体", "翻面展示",
     "荧光测试", "检测仪", "检测笔", "紫光", "倒水", "倾倒", "蓝水", "蓝色液体",
@@ -373,10 +331,6 @@ _STATIC_PACK_BODY_MARKERS = (
 
 
 def static_pack_shot(scene: dict[str, Any], shot: dict[str, Any] | None) -> bool:
-    """只拍了包装静态（袋面、未拆封展示），没有撕开、取出动作。
-
-    背景里提到「包装」、或巾体/面层/检测演示画面里顺带露出包装，都不算袋面连拍。
-    """
     if not shot or not scene.get("static_keywords"):
         return False
     if shot_has_visual(scene, shot):
@@ -391,7 +345,6 @@ def static_pack_shot(scene: dict[str, Any], shot: dict[str, Any] | None) -> bool
     ])
     if any(marker in focus for marker in _STATIC_PACK_BODY_MARKERS):
         return False
-    # 主语应是包装本身：evidence/action 里要有包装展示信号，避免只靠 description 里的背景词。
     pack_subject = any(word in focus for word in (
         "包装", "袋面", "未拆封", "外包装", "密封", "独立包装"))
     return pack_subject
@@ -399,15 +352,6 @@ def static_pack_shot(scene: dict[str, Any], shot: dict[str, Any] | None) -> bool
 
 def followup_scene(rules: dict[str, Any], text: str, previous_shot: dict[str, Any] | None,
                    shot: dict[str, Any] | None = None) -> Optional[dict]:
-    """上一句是袋面/外包装静态时，这一句不要再叠同款包装展示，改配拆包动作镜。
-
-    触发任一即可：
-    - 文案仍在讲包装（``followup_keywords``）；
-    - 或这一句选中的又是袋面/外包装静态（产品展示一直拍包装时，优先换成取出产品）。
-
-    荧光、面层、吸水等有专属强制场景的句子，以及品牌/促销/报数量句，由调用方排除，
-    避免把「不含荧光剂」拐去拆包，也避免结尾外包装被换走。
-    """
     for scene in rules.get("scenes") or []:
         words = scene.get("followup_keywords") or []
         if not static_pack_shot(scene, previous_shot):
@@ -429,21 +373,17 @@ def prompt_rules(manifest: dict[str, Any] | None, kind: str = "match") -> list[s
 
 
 def keyed_analysis_rules(manifest: dict[str, Any] | None) -> list[str]:
-    """改了就要整份重看素材的分析要求（纯文字写法）。"""
     rules = for_manifest(manifest).get("analysis_prompt_rules") or []
     return [str(r) for r in rules if not isinstance(r, dict) and str(r or "")]
 
 
 def analysis_rechecks(manifest: dict[str, Any] | None) -> list[tuple[str, list[str]]]:
-    """写成 ``{"text", "recheck"}`` 的分析要求：新增或改动时不作废整份视觉缓存，
-    只重看旧描述里出现 ``recheck`` 词的镜头；``recheck`` 为空就只管以后新分析的镜头。"""
     rules = for_manifest(manifest).get("analysis_prompt_rules") or []
     return [(_rule_text(r), [str(w) for w in r.get("recheck") or [] if w])
             for r in rules if isinstance(r, dict) and _rule_text(r)]
 
 
 def _shot_observe_blob(shot: dict[str, Any] | None) -> str:
-    """镜头已观察文本，供卖点标签规则匹配；不含文件路径（避免吃到人工文件夹名）。"""
     if not isinstance(shot, dict):
         return ""
     parts: list[str] = []
@@ -460,13 +400,11 @@ def _shot_observe_blob(shot: dict[str, Any] | None) -> str:
     return "。".join(parts)
 
 
-# 否定前缀：词出现在这些后面时不算「看见了」。
 _LABEL_DENIAL_PREFIXES = (
     "未看到", "没有看到", "未见", "未进行", "未做", "没有", "不存在", "无", "未",
 )
 _PACK_PRINT_MARKERS = ("字样", "印有", "印着", "标注", "写着", "卖点图标")
 _PACK_ONLY_MARKERS = ("只展示包装", "仅展示包装", "包装正面", "未拆封展示", "密封包装")
-# 仅包装印字不应推出的动作/结构卖点规则 id。
 _ACTION_LABEL_IDS = frozenset({
     "surface", "waist", "side_leak", "thin_breath", "absorb", "fluorescence",
 })
@@ -477,7 +415,6 @@ _ACTION_EVIDENCE = (
 
 
 def _keyword_affirmed(blob: str, word: str) -> bool:
-    """``word`` 在观察文本里出现，且该处不是「未看到/没有…」否定。"""
     if not word or word not in blob:
         return False
     start = 0
@@ -493,7 +430,6 @@ def _keyword_affirmed(blob: str, word: str) -> bool:
 
 
 def _pack_print_only(blob: str) -> bool:
-    """描述只说包装上印着卖点字，没有动作/结构演示证据。"""
     printed = any(m in blob for m in _PACK_PRINT_MARKERS)
     pack_only = any(m in blob for m in _PACK_ONLY_MARKERS)
     if not (printed or pack_only):
@@ -502,7 +438,6 @@ def _pack_print_only(blob: str) -> bool:
 
 
 def _fluorescence_observed(shot: dict[str, Any], blob: str) -> bool:
-    """设备名称只是线索；派生读数标签还须已有接触/照射与数值观察。"""
     if shot.get("text_pass") in ("pending", "failed"):
         return False
     device = any(_keyword_affirmed(blob, word) for word in (
@@ -516,7 +451,6 @@ def _fluorescence_observed(shot: dict[str, Any], blob: str) -> bool:
 
 
 def _strip_derived_labels(shot: dict[str, Any]) -> None:
-    """撤回上次由规则派生的标签，再按当前规则重算（模型原事实保留）。"""
     sources = shot.get("shot_label_sources")
     if not isinstance(sources, dict) or not sources:
         return
@@ -537,12 +471,6 @@ def _strip_derived_labels(shot: dict[str, Any]) -> None:
 
 def annotate_shot_labels(shot: dict[str, Any], rules: dict[str, Any] | None = None,
                          *, category: str = "") -> list[str]:
-    """按规则包 ``shot_label_rules`` 把可见卖点补进 ``evidence_tags`` / ``visual_tags``。
-
-    只根据画面描述和已有标签推断，**不读素材路径/文件夹名**。返回本次新加的标签。
-    否定句（未看到腰头）、仅包装印字、普通计时器不会变成动作/荧光证据。
-    派生标签记在 ``shot_label_sources``（``derived:<rule_id>``），再次调用会先撤回再重算。
-    """
     if not isinstance(shot, dict):
         return []
     pack = rules if isinstance(rules, dict) else load(category) if category else {}

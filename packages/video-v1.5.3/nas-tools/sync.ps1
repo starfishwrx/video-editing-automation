@@ -1,5 +1,4 @@
-﻿# Existing schedulers may call this file; it never installs or enables a task.
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 $OutputEncoding = [Console]::OutputEncoding
 $configPath = Join-Path $env:LOCALAPPDATA 'JianyingNasTools\config.json'

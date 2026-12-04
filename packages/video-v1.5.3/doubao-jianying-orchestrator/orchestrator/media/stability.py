@@ -1,10 +1,3 @@
-"""镜头稳定性检测与转场建议（仅依赖 ffmpeg，无需 numpy/OpenCV）。
-
-核心思路：抽低帧率小尺寸灰度帧，用 tblend=difference + signalstats 输出逐帧
-帧间差（YAVG），运动越剧烈数值越高。据此为每个分镜挑选“平均运动低、无剧烈
-抖动峰值、无黑场”的稳定入点；并按相邻分镜是否同源/连续给出转场建议，避免
-大幅晃动镜头与生硬跨场景硬切。
-"""
 from __future__ import annotations
 
 import os
@@ -46,7 +39,6 @@ def _ffmpeg(ffmpeg: Optional[str] = None) -> str:
 def motion_curve(video: str | Path, *, start: float = 0.0, duration: Optional[float] = None,
                  fps: int = 4, width: int = 160, height: int = 284,
                  ffmpeg: Optional[str] = None) -> list[tuple[float, float]]:
-    """返回 [(帧时间s, 帧间差YAVG)]，首帧差值为0。"""
     cmd = [_ffmpeg(ffmpeg), "-nostdin"]
     if duration:
         cmd += ["-ss", str(start), "-t", str(duration)]
@@ -74,7 +66,6 @@ def _window_score(points: list[tuple[float, float]], w_start: float, w_end: floa
     vals = [v for t, v in points if w_start - 1e-6 <= t <= w_end + 1e-6]
     if not vals:
         return 999.0, 999.0
-    # 去掉首帧0值，避免拉低均值
     vals = [v for v in vals if v > 0.01] or vals
     mean = sum(vals) / len(vals)
     peak = max(vals)
@@ -83,7 +74,6 @@ def _window_score(points: list[tuple[float, float]], w_start: float, w_end: floa
 
 def has_black(video: str | Path, start: float, duration: float, *,
               ratio_thr: float = 0.985, ffmpeg: Optional[str] = None) -> bool:
-    """检测窗口内是否存在黑场（黑帧占比过高）。"""
     cmd = [_ffmpeg(ffmpeg), "-nostdin", "-ss", str(start), "-t", str(duration), "-i", str(video),
            "-vf", f"blackdetect=d=0.1:pix_th=0.10:pic_th={ratio_thr}",
            "-an", "-f", "null", "-"]
@@ -94,13 +84,6 @@ def has_black(video: str | Path, start: float, duration: float, *,
 def freeze_ranges(video: str | Path, *, start: float = 0.0,
                   duration: Optional[float] = None, freeze_duration: float = 0.35,
                   ffmpeg: Optional[str] = None) -> list[tuple[float, float]]:
-    """Return static/frozen ranges reported by ffmpeg's freezedetect filter.
-
-    This is intentionally a soft selector: a product packshot can be static
-    for the whole clip, so callers only avoid frozen candidates when another
-    candidate exists.  The ranges are mainly used to skip camera setup and
-    end-of-action hold frames.
-    """
     cmd = [_ffmpeg(ffmpeg), "-nostdin"]
     if duration:
         cmd += ["-ss", str(start), "-t", str(duration)]
@@ -150,11 +133,6 @@ def analyze_span(video: str | Path, start: float, duration: float, *,
                  freeze_duration: float = 0.35, black_ratio: float = 0.985,
                  fps: int = 4, width: int = 160, height: int = 284,
                  ffmpeg: Optional[str] = None) -> Optional[dict]:
-    """一次解码同时得到运动曲线、静止区间和黑场区间（绝对时间）。
-
-    滤镜与参数和 ``motion_curve`` / ``freeze_ranges`` / ``has_black`` 完全一致，
-    只是把三次解码合成 ``split=3`` 的一条滤镜图。失败返回 None，由调用方走旧的分次路径。
-    """
     graph = (
         "[0:v]split=3[m][f][b];"
         f"[m]{_MOTION_FILTER.format(fps=fps, width=width, height=height)}[mo];"
@@ -211,7 +189,6 @@ def analyze_span(video: str | Path, start: float, duration: float, *,
 
 
 def window_has_black(black: list[tuple[float, float]], start: float, duration: float) -> bool:
-    """与对该窗口单独跑 blackdetect（d=0.1）等价：窗口内黑场重叠不少于 0.1s 即算有黑场。"""
     return any(min(start + duration, b) - max(start, a) >= BLACK_MIN_DURATION - 1e-3
                for a, b in black)
 
@@ -222,21 +199,8 @@ def find_stable_window(video: str | Path, target_duration: float, *,
                        max_peak: float = 32.0, shaky_mean: float = 26.0,
                        ffmpeg: Optional[str] = None,
                        head_trim: float = 0.3, tail_trim: float = 0.2) -> StableWindow:
-    """以 requested_start 为首选，在其前后 search_span 内选相对最稳的等长窗口。
-
-    设计原则（兼顾“稳定”与“画面匹配文案”）：
-    - 只在首选入点附近小范围调整（默认 ±0.8s），不为求稳漂移到无关画面；
-    - 硬约束：避开运动峰值（peak 超阈值的窗口降权）；
-    - 软目标：平均运动更低；均值接近时优先少漂移；
-    - 若整片都在手持微晃（最优窗口均值仍高于 shaky_mean），保留结果并在
-      reason 标注 shaky，提示上层用叠化/轻防抖弥补，而不是盲目跳帧。
-    """
     if video_duration is None:
         video_duration = 1e9
-    # The first/last few tenths of many phone clips contain hand placement,
-    # exposure settling, or a camera pull-away.  Keep these conservative
-    # guards in the candidate range, while falling back to the full source for
-    # clips too short to satisfy both guards.
     head_trim = max(0.0, float(head_trim or 0.0))
     tail_trim = max(0.0, float(tail_trim or 0.0))
     usable_end = max(0.0, video_duration - tail_trim)
@@ -257,10 +221,10 @@ def find_stable_window(video: str | Path, target_duration: float, *,
         except Exception:
             frozen = []
 
-    candidates: list[tuple[float, float, float, float]] = []  # mean, peak, drift, start
+    candidates: list[tuple[float, float, float, float]] = []
     s = lo
     while s + target_duration <= max_end + 1e-6 and s <= requested_start + search_span + 1e-6:
-        mean, peak = _window_score(points, s, s + target_duration)  # 绝对时间
+        mean, peak = _window_score(points, s, s + target_duration)
         drift = abs(s - requested_start)
         candidates.append((mean, peak, drift, s))
         s += step
@@ -268,24 +232,17 @@ def find_stable_window(video: str | Path, target_duration: float, *,
         return StableWindow(requested_start, target_duration, 999.0, 999.0,
                             requested_start, False, "no-search-range")
 
-    # 1) 能避开峰值的窗口集合；若全都超峰值则放宽
     calm = [c for c in candidates if c[1] <= max_peak]
     pool = calm or candidates
-    # 静止检测只用于排除可替代的首尾废料，不会阻断整段静态产品展示。
     clean = [c for c in pool if _freeze_overlap(frozen, c[3], c[3] + target_duration) <= 1e-3]
     freeze_pool = bool(frozen and clean)
     if freeze_pool:
         pool = clean
-    # 2) 在运动最低的一档（与最优均值差≤3）里，选漂移最小的，兼顾稳定与原意
     min_mean = min(c[0] for c in pool)
     near_best = [c for c in pool if c[0] <= min_mean + 3.0]
     ranked = sorted(near_best, key=lambda c: (c[2], c[0]))
     mean, peak, drift, best = ranked[0]
     black_avoided = False
-    # ``has_black`` already uses the same bundled ffmpeg.  Run it only on the
-    # best few motion candidates so black/transition frames cannot win merely
-    # because their pixel difference is low, without multiplying probe cost
-    # across the whole search range.
     if ffmpeg and black is not None:
         for candidate in ranked[:12]:
             if not window_has_black(black, candidate[3], target_duration):
@@ -322,11 +279,6 @@ def recommend_transition(prev_video: str, cur_video: str, *,
                          prev_source_end: float, cur_source_start: float,
                          same_source_gap: float = 0.35,
                          cur_peak_motion: Optional[float] = None) -> Optional[dict]:
-    """建议相邻分镜之间的转场。
-
-    - 同源且时间连续（动作衔接）：None（硬切即可）；
-    - 同源但跳点 / 异源跨场景：短“叠化”，入画运动偏大时略加长。
-    """
     same = Path(prev_video).name == Path(cur_video).name
     contiguous = same and abs(cur_source_start - prev_source_end) <= same_source_gap
     if contiguous:

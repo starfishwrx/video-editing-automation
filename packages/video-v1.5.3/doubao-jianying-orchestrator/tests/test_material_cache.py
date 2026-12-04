@@ -1,4 +1,3 @@
-"""Offline recovery and reuse before media decoding and model requests."""
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 import copy
@@ -518,7 +517,7 @@ class MaterialCacheTests(unittest.TestCase):
         self.assertFalse(failed["ok"])
         self.assertEqual(failed["text_pass"]["status"], "DEFERRED_VISUAL_ERRORS")
         self.assertEqual(failed["text_pass"]["requested"], 1)
-        self.assertEqual(api.call_count, 1)  # only failed visual batch, no text request
+        self.assertEqual(api.call_count, 1)
         self.assertEqual(failed["pending_items"][-1]["type"], "VISION_CALL_FAILED")
         cached = vision._load_vision_cache(vision._vision_cache_path(self.root / "a"))
         self.assertTrue(any(row.get("action_complete") for row in cached.values()))
@@ -547,7 +546,7 @@ class MaterialCacheTests(unittest.TestCase):
             b = ai_editor._review(self.manifest, {**sentence, "text": "different claim"}, shot, self.root / "b")
         self.assertEqual(decode.call_count, 8)
         self.assertEqual(sheets.call_count, 1)
-        self.assertEqual(api.call_count, 2)  # The new purpose still requires its own judgment.
+        self.assertEqual(api.call_count, 2)
         self.assertEqual(a["sheet"], b["sheet"])
         self.assertNotEqual(api.call_args_list[0].args[0], api.call_args_list[1].args[0])
 

@@ -1,4 +1,3 @@
-"""Experiment: submit one proposed ordinary display window to the existing editor."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -9,11 +8,6 @@ from . import ai_editor, camera_variety, shot_notes
 
 def apply(manifest, analysis, plan, timing, *, index: int, shot_id: str,
           start_us: int, directory: Path):
-    """Return an assembled match only when actual pixels support this exact cut.
-
-    The caller supplies the original plan with every other sentence frozen.
-    The program computes the end from the existing audio and playback contract.
-    """
     if type(index) is not int or not 1 <= index <= len(plan["sentences"]):
         raise ValueError("DIRECTED_DISPLAY_SENTENCE_INVALID")
     if type(start_us) is not int or start_us < 0:

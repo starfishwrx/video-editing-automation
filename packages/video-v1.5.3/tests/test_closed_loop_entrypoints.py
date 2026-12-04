@@ -1,4 +1,3 @@
-"""Compatibility entrypoints must retain the maintained delivery gates."""
 from __future__ import annotations
 
 import importlib.util

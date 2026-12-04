@@ -1,4 +1,3 @@
-"""Stable resource roots inside the independently installed orchestrator skill."""
 from pathlib import Path
 
 ORCHESTRATOR_ROOT = Path(__file__).resolve().parent

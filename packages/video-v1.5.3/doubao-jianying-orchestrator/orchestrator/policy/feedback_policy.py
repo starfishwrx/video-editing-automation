@@ -1,8 +1,3 @@
-"""Classify feedback into review candidates, never executable new rules.
-
-This module is intentionally deterministic. It never decides that a task is
-successful; it only labels the feedback scope and the reusable rule candidate.
-"""
 from __future__ import annotations
 
 import json
@@ -53,8 +48,6 @@ def _guidance(category: str) -> str:
 
 
 def _directions(text: str) -> tuple[dict[str, str], list[str]]:
-    # Only explicit opposing phrases are annotated. Ambiguous prose remains
-    # unresolved rather than being converted into a confident rule proposal.
     patterns = {
         "subtitle_weight": (r"不要加粗|不加粗|非粗体|取消加粗", r"(?<!不要)(?<!不)(?<!取消)加粗|使用粗体"),
         "same_source_continuity": (r"不允许同源|禁止同源|不要连续|不能连续", r"允许同源|保留同源|保持连续|连续实验|连续同源"),
@@ -82,8 +75,6 @@ def classify_feedback(text: str) -> dict[str, Any]:
     for category, terms in _CATEGORY_PATTERNS:
         if any(term.lower() in original.lower() for term in terms):
             categories.append(category)
-    # duplicate_shots is a specialization of shot quality; preserve both tags
-    # but make the more specific rule the primary candidate.
     if "duplicate_shots" in categories:
         primary = "duplicate_shots"
     elif categories:
@@ -100,8 +91,6 @@ def classify_feedback(text: str) -> dict[str, Any]:
         "category": primary,
         "categories": categories,
         "rule_key": f"feedback.{primary}",
-        # Compatibility field consumed by old pollers: intentionally empty.
-        # Category guidance must never masquerade as a newly approved rule.
         "rule_text": "",
         "category_guidance": _guidance(primary),
         "proposal_status": "needs_review",
@@ -114,5 +103,4 @@ def classify_feedback(text: str) -> dict[str, Any]:
 
 
 def rule_text(category: str) -> str:
-    """Legacy accessor for category guidance; this is not a rule proposal."""
     return _guidance(category)

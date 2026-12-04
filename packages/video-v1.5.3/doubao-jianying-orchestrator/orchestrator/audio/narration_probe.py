@@ -1,4 +1,3 @@
-"""Final audio duration; video last-frame safety margins never apply to speech."""
 from ..media.probe import probe_media
 
 AUDIO_EXTENSIONS = {'.wav', '.mp3', '.m4a', '.aac', '.ogg', '.opus', '.flac', '.aif', '.aiff', '.wma'}

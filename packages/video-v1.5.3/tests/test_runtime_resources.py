@@ -1,4 +1,3 @@
-"""Exercise a clean checkout/release with no installed skill or private data."""
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Executed in a separate interpreter so imported modules and lookup caches from
-# the developer machine cannot satisfy this test. Network requests are forbidden.
 COLD_LOOKUP = r'''
 import contextlib, io, json, os, pathlib, runpy, socket, subprocess, sys, types
 from unittest.mock import patch
@@ -122,7 +119,6 @@ def source_files():
                                          env=env, capture_output=True, check=True, timeout=15)
                 return "git-tracked-only", [Path(p).relative_to(prefix).as_posix()
                     for p in tracked.stdout.decode("utf-8").split("\0") if p]
-    # An extracted source release has no .git; use its explicit delivery inventory.
     manifest = json.loads((ROOT / "release-manifest.json").read_text(encoding="utf-8"))
     return "release-inventory-only", [row["path"] for row in manifest["files"]] + [
         "build_manifest.py", "release-manifest.json"]

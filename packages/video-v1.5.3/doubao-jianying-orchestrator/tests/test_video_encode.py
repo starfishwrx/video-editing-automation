@@ -1,4 +1,3 @@
-"""视频编码器选择：GPU 优先，不可用时必须回到 libx264。"""
 import io
 import sys
 import tempfile

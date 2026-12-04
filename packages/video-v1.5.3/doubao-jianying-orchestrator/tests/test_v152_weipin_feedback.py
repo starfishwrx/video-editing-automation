@@ -1,4 +1,3 @@
-"""v1.5.2 卫品飞书反馈（2026-10-15）：配音无气口、字幕上移、拆包场景。"""
 from __future__ import annotations
 
 import json
@@ -30,7 +29,6 @@ class WeipinVoiceGapTests(unittest.TestCase):
         self.assertEqual(out["rulepack"]["voice_max_gap_frames"], 1)
 
     def test_other_categories_use_global_no_gap(self):
-        # 配音不留气口是全局规则：纸品与卫品一致 tail_pad_s=0 / max_gap_frames=1
         out = rulepack.apply_manifest_defaults({"product": "湿厕纸"})
         self.assertEqual(out["tail_pad_s"], 0.0)
         self.assertEqual(out["rulepack"]["voice_max_gap_frames"], 1)
@@ -95,11 +93,8 @@ class TearPackKeywordTests(unittest.TestCase):
     def test_followup_after_static_pack(self):
         self.assertIs(rulepack.followup_scene(self.RULES, "每包都是密封的", STATIC), self.SCENE)
         self.assertIsNone(rulepack.followup_scene(self.RULES, "每包都是密封的", TEAR))
-        # 文案没提包装、这一句也不是袋面：不触发。
         self.assertIsNone(rulepack.followup_scene(self.RULES, "真的很好用", STATIC))
-        # 文案没提包装，但这一句又选中袋面 → 仍触发，避免产品展示连着拍外包装。
         self.assertIs(rulepack.followup_scene(self.RULES, "真的很好用", STATIC, STATIC), self.SCENE)
-        # 荧光句由 apply 层用 text_forces_visual 挡住；followup 本身仍可能命中画面条件。
         self.assertIs(rulepack.followup_scene(self.RULES, "不含荧光剂甲醛", STATIC, STATIC),
                       self.SCENE)
 
@@ -131,10 +126,8 @@ class TearPackApplyTests(unittest.TestCase):
         self.assertEqual(seg["scene_rule"]["status"], "applied")
         self.assertTrue(seg["scene_rule"]["swapped"])
         self.assertEqual(report["rows"][0]["trigger"], "text")
-        # 带撕开动作的候选排在袋面静态原镜头前面，第一次就换上。
         self.assertEqual(report["rows"][0]["attempts"][0]["shot_id"], "tr1")
         locate.assert_not_called()
-        # 拆包接面层展示的连续镜头：窗口从撕开一直盖到展开面层。
         window = seg["window_solution"]
         self.assertLessEqual(window["source_start"], 1.0)
         self.assertGreaterEqual(window["source_end"], 5.0)
@@ -214,8 +207,6 @@ class TearPackApplyTests(unittest.TestCase):
         self.assertEqual(segments[1]["scene_rule"]["id"], "fluorescence")
 
 
-# 拆包动作约 4.5 秒：单句 1.5 秒即使用 1.6× 也放不下，必须借上下句。
-# 故意不带「展开面层」续段，避免组窗口被 extend 拉到 6s+ 后仍装不下。
 LONG_TEAR = {
     **TEAR, "shot_id": "tr_long", "video": "D:/m/tear_long.mp4",
     "action_segments": [
@@ -298,7 +289,6 @@ class TearPackGroupTests(unittest.TestCase):
         self.assertEqual({s["temporary_shot_id"] for s in segs}, {"tr_long"})
         self.assertEqual(segs[0]["scene_rule"]["group"], [1, 2])
         self.assertEqual(segs[1]["scene_rule"]["group"], [1, 2])
-        # 同一条素材连续播：第二句源区间紧接第一句之后。
         w0, w1 = segs[0]["window_solution"], segs[1]["window_solution"]
         self.assertLessEqual(w0["source_start"], 1.1)
         self.assertAlmostEqual(w0["source_end"], w1["source_start"], delta=0.05)
@@ -306,8 +296,6 @@ class TearPackGroupTests(unittest.TestCase):
 
 
 class ShotLabelRecognitionTests(unittest.TestCase):
-    """无文件夹名时，靠画面描述补齐人工那几类卖点标签。"""
-
     RULES = rulepack.load("weipin")
 
     def test_analysis_rules_cover_human_sellpoints(self):
@@ -324,7 +312,6 @@ class ShotLabelRecognitionTests(unittest.TestCase):
         added = rulepack.annotate_shot_labels(waist, self.RULES)
         self.assertIn("腰腹卖点", added)
         self.assertIn("腰腹卖点", waist["evidence_tags"])
-        # 路径里即使有「面层卖点」也不能当标签来源
         fake = {
             "video": r"D:\pool\效果展示\面层卖点\IMG_2.MOV",
             "description": "手持未拆封紫色包装袋正面展示",
@@ -345,7 +332,6 @@ class ShotLabelRecognitionTests(unittest.TestCase):
             "evidence_tags": ["手掌抚摸巾体表面"], "visual_tags": [],
         }
         self.assertIn("面层卖点", rulepack.annotate_shot_labels(surface, self.RULES))
-        # 普通计时器红字 ≠ 荧光检测
         timer = {
             "description": "计时器亮出红色数字，放在白色巾体上方",
             "evidence_tags": ["电子设备"], "visual_tags": [],
@@ -360,7 +346,6 @@ class ShotLabelRecognitionTests(unittest.TestCase):
             "description": "双手将多片巾体扇形展开，可见片数",
             "evidence_tags": ["扇形展开"], "visual_tags": [],
         }
-        # 先靠分析规则写出「多片展开」；这里模拟已写出后的标签补全
         sheets["description"] = "双手将巾体多片展开呈扇形"
         sheets["evidence_tags"] = ["多片展开"]
         self.assertIn("片数展示", rulepack.annotate_shot_labels(sheets, self.RULES))
@@ -395,7 +380,6 @@ class ShotLabelRecognitionTests(unittest.TestCase):
         shot["description"] = "手持未拆封紫色包装袋正面展示"
         shot["evidence_tags"] = ["完整展示包装"]
         shot["visual_tags"] = []
-        # 只撤回派生标签；模型原事实保留。规则不再命中时清空派生。
         rulepack.annotate_shot_labels(shot, self.RULES)
         self.assertNotIn("腰腹卖点", shot.get("evidence_tags") or [])
         self.assertNotIn("腰腹卖点", (shot.get("shot_label_sources") or {}))

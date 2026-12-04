@@ -1,4 +1,3 @@
-"""Windows validation services use explicit paths and preserve worker adapters."""
 import json
 import os
 from pathlib import Path

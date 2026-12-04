@@ -1,4 +1,3 @@
-"""User-visible wrapping, centering and safe bounds without changing cue timing."""
 from dataclasses import replace
 from pathlib import Path
 import sys
@@ -152,7 +151,6 @@ class LegacyCaptionLayoutTests(unittest.TestCase):
                 project = JyProject('layout', width=1080, height=1920, drafts_root=raw)
                 text = '中' * 100 + '高亮' + '文' * 100
                 if rich:
-                    # Use the supported lower-level explicit span style.
                     import pyJianYingDraft as draft
                     seg = project.add_text_simple(text, rich_spans=[draft.RichTextSpan(100,102,size=20)])
                 else:

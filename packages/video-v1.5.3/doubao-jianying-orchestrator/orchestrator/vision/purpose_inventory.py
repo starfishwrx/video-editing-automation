@@ -1,4 +1,3 @@
-"""Purpose-specific recall over cached descriptions, followed by mandatory pixel review."""
 import json
 from pathlib import Path
 
@@ -42,7 +41,6 @@ def recall(manifest, requests, shots, index, directory):
             or any(str(Path(s['video']).resolve()) not in sources for s in shots)):
         raise ValueError('PURPOSE_RECALL_INDEX_SCOPE')
     entries = purpose_retrieval.catalog(shots, index['scans'])
-    # Changed/missing caches stop explicitly; never rescan the library here.
     known = {s['shot_id']: s for s in shots}
     before = {}
     for e in entries:
@@ -56,8 +54,6 @@ def recall(manifest, requests, shots, index, directory):
     payload = {'product': manifest.get('product'), 'requests': directed, 'catalog': entries}
     key = identity.digest([PROTOCOL, payload, before])
     root = Path(directory)
-    # Hook packaging needs no invented selling-point text plan. A deterministic
-    # pool is only recall; actual dominant same-product packaging is mandatory.
     hook_rankings=purpose_retrieval.allocate(hooks,{r['index']:[]for r in hooks},entries) if hooks else {}
     raw = ai_editor._call(PROMPT + json.dumps(payload, ensure_ascii=False), root / (key + '.json')) if directed else {'sentences':[]}
     rejected = []

@@ -1,11 +1,3 @@
-"""绿色免安装 ffmpeg 自动引导（专为“公司策略禁止安装 ffmpeg”的 Windows 环境设计）。
-
-豆包/Agent 在 `run.py env` 发现缺 ffmpeg、或 winget/安装器被安全软件拦截时，直接调用
-`run.py setup-ffmpeg` 即可：从官方静态构建下载压缩包，只抽取 ffmpeg(.exe)/ffprobe(.exe)
-放到本 skill 的 bin/ 目录，不运行安装器、不写注册表、不需要管理员，最后自动复验。
-
-零三方依赖（仅标准库 urllib/zipfile/shutil/subprocess）。
-"""
 from __future__ import annotations
 
 import io
@@ -21,14 +13,13 @@ from typing import Optional
 
 from ..runtime.platform_env import IS_WIN, IS_MAC, SKILL_DIR, find_ffmpeg_detailed
 
-# 官方静态构建（按顺序尝试，前一个失败自动换下一个）。只下载、解压取 exe，绝不执行安装器。
 WIN_SOURCES = [
     {"name": "gyan.dev release-essentials",
      "url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"},
     {"name": "BtbN master win64-gpl",
      "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"},
 ]
-MAX_BYTES = 220 * 1024 * 1024  # 静态包上限保护，超出视为异常中止
+MAX_BYTES = 220 * 1024 * 1024
 TIMEOUT = 120
 
 
@@ -51,7 +42,6 @@ def _download(url: str) -> bytes:
 
 
 def _extract_exes(zip_bytes: bytes, dest: Path) -> dict:
-    """从静态构建 zip 中抽取 ffmpeg/ffprobe 可执行文件到 dest。"""
     want = {"ffmpeg.exe": None, "ffprobe.exe": None}
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for info in zf.infolist():
@@ -75,7 +65,6 @@ def _version_of(exe: Path) -> str:
 
 
 def bootstrap_ffmpeg(force: bool = False) -> dict:
-    """自动准备绿色 ffmpeg。返回结构化结果（不抛栈，便于 CLI/Agent 决策）。"""
     detail = find_ffmpeg_detailed()
     if not force and detail["ffmpeg"]:
         return {"status": "ALREADY_READY", "ffmpeg": str(detail["ffmpeg"]),
@@ -84,7 +73,6 @@ def bootstrap_ffmpeg(force: bool = False) -> dict:
                 "message": "已可用，无需重复下载；如需强制重装加 --force"}
 
     if not IS_WIN:
-        # macOS/Linux：官方无统一免安装静态直链，开发机走包管理器即可
         tip = ("macOS 请用 `brew install ffmpeg`；Linux 用系统包管理器(apt/yum)。"
                "若也被限制，可自行下载静态构建后把 ffmpeg/ffprobe 放到 bin/，或设 FFMPEG_BIN。")
         return {"status": "MANUAL_NEEDED", "platform": sys.platform, "message": tip}
@@ -97,7 +85,6 @@ def bootstrap_ffmpeg(force: bool = False) -> dict:
             picked = _extract_exes(data, dest)
             if not picked["ffmpeg"]:
                 raise RuntimeError("压缩包内未找到 ffmpeg.exe")
-            # 复验
             recheck = find_ffmpeg_detailed()
             ver = _version_of(picked["ffmpeg"])
             if not recheck["ffmpeg"]:
@@ -111,7 +98,7 @@ def bootstrap_ffmpeg(force: bool = False) -> dict:
                 "version": ver,
                 "message": "绿色 ffmpeg 已就位（未安装、未写注册表）；重跑 run.py env 应 ready=true",
             }
-        except Exception as exc:  # noqa: BLE001  逐个源尝试，最终才失败
+        except Exception as exc:  # noqa: BLE001
             errors.append(f"{src['name']}: {exc}")
             continue
 

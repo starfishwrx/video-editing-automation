@@ -1,4 +1,3 @@
-"""Source-PTS frames and motion cues for bounded action review, without AI."""
 from __future__ import annotations
 
 from bisect import bisect_left
@@ -29,11 +28,6 @@ def _save(path: Path, row) -> None:
 
 
 def monotonic_pts(raw):
-    """Keep presentation order when rounding collapses neighboring frames.
-
-    A tie, or a reversal no larger than one 60fps frame, is moved one
-    microsecond after the previous frame. A larger reversal stays an error.
-    """
     if len(raw) < 2:
         raise ValueError("ACTION_SOURCE_PTS_NOT_STRICTLY_INCREASING")
     frames = []
@@ -76,7 +70,6 @@ def probe(source: str | Path, directory: Path, *, ffprobe="ffprobe") -> dict:
 
 
 def showinfo_timestamps(stderr: str, *, time_base: Fraction | None = None) -> list[Fraction]:
-    """Read decoder PTS on the reporting filter's clock, in output order."""
     clocks = {}
     timestamps = []
     for instance, message in re.findall(r"\[(Parsed_showinfo_[^\]]+)\]\s*([^\r\n]*)", stderr):
@@ -96,7 +89,6 @@ def showinfo_timestamps(stderr: str, *, time_base: Fraction | None = None) -> li
 
 
 def extract(source: str | Path, metadata: dict, indices: list[int], directory: Path, *, ffmpeg="ffmpeg", width: int | None = 360) -> list[dict]:
-    """Select decoder frame indices and verify the observed PTS, never relabel requested times."""
     if metadata["source_identity"] != identity(source):
         raise ValueError("ACTION_SOURCE_IDENTITY_CHANGED")
     if width is not None and (type(width) is not int or width < 32 or width % 2):
@@ -142,7 +134,6 @@ def extract(source: str | Path, metadata: dict, indices: list[int], directory: P
 
 
 def sample_window(source, requested, start, end, directory, *, ffmpeg, ffprobe):
-    """Return distinct decoded source images at or after the requested instants, inside the cut."""
     metadata = probe(source, directory, ffprobe=ffprobe)
     pts = [frame["pts_us"] for frame in metadata["frames"]]
     lo, hi = bisect_left(pts, round(start * 1_000_000)), bisect_left(pts, round(end * 1_000_000))
@@ -155,7 +146,6 @@ def sample_window(source, requested, start, end, directory, *, ffmpeg, ffprobe):
 
 
 def motion_cues(frames: list[dict]) -> dict:
-    """Measure background-compensated ROI motion; this is never semantic proof."""
     import cv2
     import numpy as np
     rows, previous = [], None
@@ -180,7 +170,6 @@ def motion_cues(frames: list[dict]) -> dict:
 
 
 def detail_windows(cues: dict, *, margin_us: int = 200000, width_us: int = 700000) -> dict:
-    """Suggest two bounded review regions; motion never labels an action or its result."""
     rows = cues.get("rows")
     if not isinstance(rows, list) or not rows or margin_us < 0 or width_us <= 0:
         raise ValueError("ACTION_MOTION_CUES_INVALID")

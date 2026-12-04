@@ -164,7 +164,6 @@ def _normalized_path(value: str) -> str:
 
 
 def replay(bundle: dict, skill_root: Path) -> dict:
-    """Replay the selected matcher in a guarded child process."""
     _verify_frozen(bundle)
     skill_root = skill_root.resolve()
     package_root = skill_root.parent
@@ -221,8 +220,6 @@ Path(payload["output"]).write_text(json.dumps(result, ensure_ascii=False), encod
 '''
         env = os.environ.copy()
         env['PYTHONDONTWRITEBYTECODE'] = '1'
-        # Isolated mode ignores PYTHON* environment variables, so disable bytecode
-        # explicitly before importing the matcher under the write guard.
         completed = subprocess.run([sys.executable, '-I', '-B', '-c', worker, str(payload_path)],
                                    cwd=temporary_path, env=env, capture_output=True, text=True, timeout=90)
         if completed.returncode:
@@ -233,7 +230,6 @@ Path(payload["output"]).write_text(json.dumps(result, ensure_ascii=False), encod
     rows = []
     for recommendation in result.get('recommendations') or []:
         text, index = recommendation.get('text'), recommendation['index']
-        # Matching repeated sentence text consumes rows in order, as selector does.
         position = next((p for p, segment in enumerate(available) if segment.get('text') == text), None)
         segment = available.pop(position) if position is not None else {}
         pending = [item for item in result.get('pending_items') or [] if item.get('index') == index]

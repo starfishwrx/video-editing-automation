@@ -1,4 +1,3 @@
-"""Pure BGM input contract shared by queue, CLI and production audio."""
 import pathlib
 import re
 

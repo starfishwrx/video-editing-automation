@@ -1,4 +1,3 @@
-"""Draft staging retains independent bytes without an intermediate upload copy."""
 from pathlib import Path
 import shutil
 import os

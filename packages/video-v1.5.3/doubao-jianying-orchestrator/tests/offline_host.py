@@ -1,10 +1,8 @@
-"""Opt-in host facts for logic tests; real admission and process tests stay unpatched."""
 from functools import wraps
 from unittest.mock import patch
 
 
 def offline_host(test):
-    """Keep unrelated editor/GPU detection and priority changes out of one test."""
     @wraps(test)
     def run(*args, **kwargs):
         with patch("orchestrator.runtime.platform_env._jianying_process_count", return_value=0), \

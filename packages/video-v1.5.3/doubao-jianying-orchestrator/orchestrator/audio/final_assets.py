@@ -1,4 +1,3 @@
-"""Finish cached narration before layout. Never synthesize or change its tempo."""
 import math
 from pathlib import Path
 
@@ -21,7 +20,6 @@ def prepare_narration(path, directory, *, mode="file", loudness=None,
         raise ValueError("NARRATION_LOUDNESS_INVALID")
     final, processing = source, {"mode": "operator_file_unchanged"}
     if mode == "tts" and spec.get("enabled") is not False:
-        # Existing normalizer caches by output name; bind that name to source + settings.
         final = normalized_path(source, Path(directory), target_lufs=target)
         processing = normalize_narration(source, final, ffmpeg=str(ffmpeg), ffprobe=str(ffprobe),
                                          target_lufs=target)
@@ -32,7 +30,6 @@ def prepare_narration(path, directory, *, mode="file", loudness=None,
     actual = probe_media(final, ffprobe=ffprobe)
     if not actual["audio"]:
         raise ValueError("FINAL_NARRATION_AUDIO_STREAM_MISSING")
-    # Measured final length is authoritative. The caller must replan if it changed.
     return {"source": str(source), "path": str(final.resolve()),
             "source_duration_us": before["duration_us"], "duration_us": actual["duration_us"],
             "processing": processing}

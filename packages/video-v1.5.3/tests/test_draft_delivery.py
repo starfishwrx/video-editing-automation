@@ -73,7 +73,6 @@ class DeliveryTests(unittest.TestCase):
         wrong = copy.deepcopy(self.payload)
         wrong['materials']['audios'][0]['path'] = str(self.base / 'old-computer' / self.media.name)
         self.save(wrong)
-        # Existing transport resolver can locate the collected basename.
         _, refs = n.inspect(self.source)
         self.assertEqual(next(iter(refs.values())).resolve(), self.media.resolve())
         with self.assertRaisesRegex(RuntimeError, 'OUTSIDE_TARGET'):
@@ -289,7 +288,7 @@ class DeliveryTests(unittest.TestCase):
         def incomplete_copy(source, staging):
             Path(staging).mkdir()
             shutil.copy2(Path(source) / 'draft_info.json', Path(staging) / 'draft_info.json')
-            return 1  # A successful copy exit code is insufficient.
+            return 1
         with self.assertRaisesRegex(RuntimeError, 'COPY_HASH_MISMATCH'):
             delivery.publish_tree(self.source, target, tree_identity(self.source), copier=incomplete_copy)
         self.assertFalse(target.exists())

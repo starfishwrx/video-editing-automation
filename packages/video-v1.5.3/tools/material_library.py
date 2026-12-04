@@ -90,8 +90,6 @@ def publish(index: dict, base: str, table: str) -> list[dict]:
         args = ['--json', json.dumps(cells, ensure_ascii=False)]
         if record_id:
             args += ['--record-id', record_id]
-        # A timeout/unknown delivery is never blindly retried. Query the
-        # business key on a later explicit invocation to discover its outcome.
         result = cli('+record-upsert', base, table, *args)
         actual_id, actual = remote_row(base, table, row['material_id'])
         if not actual_id or any(actual.get(k) != v for k, v in cells.items()):

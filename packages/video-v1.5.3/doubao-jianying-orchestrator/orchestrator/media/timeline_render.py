@@ -1,4 +1,3 @@
-"""Execute the shared timeline without creating or reading a Jianying draft."""
 from bisect import bisect_left, bisect_right
 from fractions import Fraction
 import hashlib
@@ -50,7 +49,6 @@ def _wav_samples(path):
 
 
 def _stamp(us):
-    # One quantizer for both sides of adjacent cues; outward rounding overlaps them.
     centiseconds = us // 10000
     return f"{centiseconds // 360000}:{centiseconds // 6000 % 60:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}"
 
@@ -96,7 +94,6 @@ def _layout(event, source, width, height):
 def _frame_plan(timeline, event, metadata, *, allow_real_tail=False):
     stream, frames = metadata["stream"], metadata["frames"]
     fps = Fraction(stream["avg_frame_rate"])
-    # Matroska commonly quantizes 60fps to a 1ms time base: 16/17ms is still CFR.
     quantum = Fraction(stream.get("time_base", "1/1000000")) * US
     tolerance = max(Fraction(2), quantum / 2 + 1)
     if fps <= 0 or any(abs(row["pts_us"] - round(Fraction(i * US, 1) / fps)) > tolerance
@@ -121,9 +118,6 @@ def _frame_plan(timeline, event, metadata, *, allow_real_tail=False):
     if caps:
         if caps!=[3]or event.protected_intervals or end<=start:
             raise TimelineError('BOUNDED_PROCESS_FRAME_CONTRACT_INVALID')
-        # Fill the reviewed continuous process window using its actual integer
-        # output-frame allocation, including the final stride back to 1x.
-        # Nominal microsecond rates alone leave an oversized boundary skip.
         step=Fraction(source_end-first_pts,end-start)
         if step>Fraction(3*US*timeline.canvas.fps_den,timeline.canvas.fps_num)+quantum/2:
             raise TimelineError('FRAME_QUANTIZATION_EXCEEDS_PROCESS_SPEED_CAP')
@@ -159,8 +153,6 @@ def _protected_counts(event, mapping):
 
 
 def _selection_expression(mapping):
-    # A flat a+b+c+... exceeds FFmpeg's expression recursion limit on real
-    # multi-sentence actions. Balance the same exact membership set, not its FPS.
     parts = [f"eq(n\\,{row['source_frame']})" for row in mapping]
     if not parts:
         raise TimelineError("RENDER_SELECTION_EMPTY")
@@ -235,7 +227,6 @@ def _render_audio(timeline, directory, *, duration_us, ffmpeg, facts):
 
 def render_timeline(timeline: EditTimeline, output_dir, *, ffmpeg="ffmpeg", ffprobe="ffprobe", width=None,
                     allow_real_tail=False):
-    """Write only into a new directory; the success receipt is always written last."""
     timeline.validate()
     if allow_real_tail and timeline.delivery_mode != "preview":
         raise TimelineError("REAL_TAIL_REQUIRES_DIAGNOSTIC_PREVIEW")
@@ -270,7 +261,6 @@ def render_timeline(timeline: EditTimeline, output_dir, *, ffmpeg="ffmpeg", ffpr
             source = facts[event.asset_id]
             metadata = action_frames.probe(source["path"], root / "source_pts", ffprobe=str(ffprobe))
             mapping = _frame_plan(timeline, event, metadata, allow_real_tail=allow_real_tail)
-            # The decoder's observed PTS, before any setpts, must match the source plan.
             expression = _selection_expression(mapping)
             if len(expression) > 24000:
                 raise TimelineError("RENDER_EVENT_FRAME_BUDGET_EXCEEDED")

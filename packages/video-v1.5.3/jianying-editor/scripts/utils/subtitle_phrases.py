@@ -1,4 +1,3 @@
-"""Offline Chinese phrase boundaries for display wrapping, never cue timing."""
 from functools import lru_cache
 import logging
 import re
@@ -42,7 +41,6 @@ def _occurrences(text, terms):
 
 @lru_cache(maxsize=512)
 def analyze_phrases(text, protected_terms=()):
-    """Return word/phrase facts; brand names can be supplied from task metadata."""
     tokens, offset = [], 0
     for token in _tagger().cut(text):
         end = offset + len(token.word)
@@ -50,8 +48,6 @@ def analyze_phrases(text, protected_terms=()):
         offset = end
     if offset != len(text) or ''.join(t[2] for t in tokens) != text:
         raise ValueError('SUBTITLE_TOKENIZATION_CHANGED_TEXT')
-    # Quoted names, capitalized foreign names, numeric specifications and
-    # modifier+product names stay together whenever the unit fits a line.
     spans = list(_occurrences(text, (*_LEXICON, *protected_terms)))
     patterns = (
         r'[“「『《][^”」』》\n]+[”」』》]',
@@ -72,19 +68,13 @@ def analyze_phrases(text, protected_terms=()):
 def boundary_preferences(text, measure, limit, protected_terms=()):
     tokens, spans = analyze_phrases(text, protected_terms)
     words = {(lo, hi) for lo, hi, _, _ in tokens if hi - lo > 1}
-    # Hard word/name protection applies only if that whole unit fits. An
-    # oversized URL/word still has an explicit grapheme fallback.
     protected = [span for span in {*words, *spans} if measure(text[slice(*span)]) <= limit]
     ends = {hi: (word, tag) for _, hi, word, tag in tokens}
     starts = {lo: (word, tag) for lo, _, word, tag in tokens}
-    # Adjacent complete statements may have had their punctuation stripped by
-    # the caption writer: "没有刺鼻香味 / 宝宝也能放心用". Keep the new
-    # subject with its modal predicate instead of appending it to the old one.
     clause_subjects = set()
     for i, (lo, hi, word, tag) in enumerate(tokens[:-2]):
         if (tag.startswith(('n', 'r', 'v')) and tokens[i + 1][2] in {'也', '都', '还'}
                 and tokens[i + 2][3].startswith(('v', 'a', 'd'))):
-            # Keep an action with its result: "按压也不反渗" / "擦完脸也不掉絮".
             start = i
             if tag.startswith('v'):
                 while start and tokens[start - 1][3].startswith(('d', 'z', 'm')):
@@ -108,11 +98,11 @@ def boundary_preferences(text, measure, limit, protected_terms=()):
         elif text[at:].startswith(_PREDICATES):
             score = 2
         elif lt.startswith(('n', 'r')) and rt.startswith(('v', 'a', 'd')):
-            score = 6  # subject -> predicate / effect phrase
+            score = 6
         elif lw.isspace() or rw.isspace():
             score = 10
         elif lt.startswith('n') and rt.startswith('n'):
-            score = 60  # stay inside a noun phrase only when necessary
+            score = 60
         if (lw in _PREFIXES or rw in _SUFFIXES or lt in {'p', 'c', 'u', 'uj', 'ud'}
                 or lt == 'd' or lt.startswith('v') and rt.startswith(('n', 'm', 'q'))):
             score += 250

@@ -1,4 +1,3 @@
-"""TTS 批量并发生成：按“文本+音色”哈希增量缓存，避免重复网络合成。"""
 from __future__ import annotations
 
 import asyncio
@@ -22,7 +21,6 @@ from .voice_request import resolve_voice_request, validate_tempo
 
 @contextlib.asynccontextmanager
 async def _tts_slot():
-    """跨进程限制同时在途的在线合成请求，多任务并发时不把配音服务打到限流。"""
     from ..runtime.proc_slots import env_float, env_int, slot
     manager = slot("tts", env_int("JY_TTS_SLOTS", 6),
                    timeout=env_float("JY_TTS_SLOT_TIMEOUT", 300.0))
@@ -38,7 +36,6 @@ def _tts_backoff(attempt: int) -> float:
 
 
 def _quiet_async_run(coro):
-    """运行异步合成，并把底层 TTS 打印的 trace 日志导到 stderr，保证 stdout 只出 JSON。"""
     with contextlib.redirect_stdout(sys.stderr):
         return asyncio.run(coro)
 
@@ -54,25 +51,11 @@ def _import_tts():
 
 def _cache_name(text: str, speaker: str, *, provider: str = "sami",
                 pipeline: str = AUDIO_PIPELINE_VERSION) -> str:
-    """音频缓存键：**只含实际影响音频字节的参数**（用户定案第 2 条）。
-
-    键 = `md5(speaker | provider | pipeline | text)`。
-
-    刻意不包含的东西：
-    - `video_speed` —— 变速只作用于**画面**素材，音频字节一个采样都不变，
-      把它放进键只会让同一段配音被重复合成、白花钱；
-    - `pitch` / `speed` —— 当前 TTS 后端（SAMI）根本不接受这两个参数
-      （`universal_tts.generate_voice` 签名里没有它们），加进键是无效字段。
-
-    包含 `pipeline`（`AUDIO_PIPELINE_VERSION`）是因为后处理链一变（采样率、
-    容器、重采样、响度处理），同样的文本+音色产出的字节就不同了，必须各归各的缓存。
-    """
     h = hashlib.md5(f"{speaker}|{provider}|{pipeline}|{text}".encode("utf-8")).hexdigest()[:12]
     return f"tts_{h}.ogg"
 
 
 def _audio_cache_is_usable(path: Path) -> bool:
-    """Size alone is not enough: reject truncated/corrupt cached OGG files."""
     try:
         if not path.is_file() or path.stat().st_size <= 256:
             return False
@@ -92,7 +75,6 @@ def _audio_cache_is_usable(path: Path) -> bool:
 
 
 def _split_tts_text(text: str, max_chars: int = 48) -> list[str]:
-    """Split a long line at natural punctuation without changing its text."""
     text = str(text or "").strip()
     if len(text) <= max_chars:
         return [text] if text else []
@@ -102,7 +84,6 @@ def _split_tts_text(text: str, max_chars: int = 48) -> list[str]:
             continue
         while len(sentence) > max_chars:
             cut = max_chars
-            # Keep punctuation with the preceding chunk when possible.
             for pos in range(max_chars, max(1, max_chars // 2), -1):
                 if sentence[pos - 1] in "，。！？、；：,.!?;:":
                     cut = pos
@@ -116,7 +97,6 @@ def _split_tts_text(text: str, max_chars: int = 48) -> list[str]:
 
 async def _recover_with_chunked_tts(utts, text: str, target: Path,
                                     speaker: str, retries: int) -> str | None:
-    """Recover a corrupt long SAMI response while keeping the locked speaker."""
     chunks = _split_tts_text(text)
     if len(chunks) <= 1:
         return None
@@ -155,24 +135,17 @@ async def _recover_with_chunked_tts(utts, text: str, target: Path,
         Path(str(target) + ".backend").write_text("sami\n", encoding="utf-8")
         return str(target)
     except Exception:
-        # Keep the per-part artifacts for postmortem; they are outside the
-        # deterministic cache key and will be reused only after validation.
         return None
 
 
 async def _synthesize_one(utts, text: str, target: Path, speaker: str,
                           sem: asyncio.Semaphore, retries: int = 3) -> str:
     async with sem:
-        # Only reuse a cache carrying an explicit SAMI marker.  Old .ogg.mp3
-        # files may have been produced by Edge fallback and have no trustworthy
-        # speaker provenance, so they are deliberately ignored.
         marker = Path(str(target) + ".backend")
         if (_audio_cache_is_usable(target) and marker.exists()
                 and marker.read_text(encoding="utf-8", errors="ignore").strip() == "sami"):
             return str(target)
         if target.exists() and marker.exists():
-            # Preserve the bad generated artifact for diagnosis, but make the
-            # deterministic cache key available for a clean regeneration.
             invalid = target.with_name(
                 f"{target.name}.invalid.{int(time.time() * 1000)}")
             try:
@@ -183,11 +156,6 @@ async def _synthesize_one(utts, text: str, target: Path, speaker: str,
         last_err = None
         for attempt in range(retries):
             try:
-                # Formal builds use the exact operator-selected JianYing
-                # speaker.  A provider fallback (for example Edge-TTS) would
-                # make the audible voice differ from the selected label, so
-                # fail closed and let the task be retried with a valid SAMI
-                # backend instead.
                 async with _tts_slot():
                     path = await utts.generate_voice(
                         text, str(target), speaker, backend="sami",
@@ -214,8 +182,6 @@ async def _gather(items: list[dict], out_dir: Path, preset: VoicePreset,
     sem = asyncio.Semaphore(concurrency)
     tasks = []
     for it in items:
-        # 音频缓存键只看「文本+音色+后端+后处理版本」。item 上的 video_speed /
-        # source_start 只影响**画面**，绝不能进键（用户定案第 2 条）。
         target = out_dir / _cache_name(it["text"], preset.sami)
         tasks.append(_synthesize_one(utts, it["text"], target, preset.sami, sem, retries=retries))
     paths = await asyncio.gather(*tasks)
@@ -223,12 +189,6 @@ async def _gather(items: list[dict], out_dir: Path, preset: VoicePreset,
 
 
 def _validate_items(items: list[dict]) -> None:
-    """TTS 之前先挡住坏输入（B 步多镜会带 source_start 进来）。
-
-    发电机开动之前把参数筛一遍：负的 source_start 说明规划层算错了窗口，
-    这时候去调网络合成只会浪费额度，还让错误以「音频已生成但切片非法」的形式
-    渗到下游。直接抛，交编排层重规划。
-    """
     for it in items:
         if not it.get("key"):
             raise ValueError("TTS item 缺少 key")
@@ -254,8 +214,6 @@ def normalize_tempo(value) -> float:
 def _post_name(src: Path, tempo: float, keep_ms: int, trim: bool) -> Path:
     from ..runtime.file_safety import content_identity
     tag = f"k{keep_ms}" if trim else "raw"
-    # Preserve raw synthesis; invalidate only tempo/trim derivatives, including
-    # sub-percent tempo changes and bytes changed at the same source path.
     identity = [content_identity(src)["sha256"], tempo, keep_ms, trim,
                 VOICE_SILENCE_THRESHOLD_DB, "peak", "opus-64k", VOICE_POST_VERSION]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:16]
@@ -278,15 +236,8 @@ def _probe_seconds(path: Path) -> float:
 
 def postprocess_voice(path, *, tempo=1.0, edge_trim: bool = True,
                       edge_keep_ms: int = VOICE_EDGE_KEEP_MS) -> str:
-    """配音后处理：去掉首尾静音（各留 ``edge_keep_ms``），再按 ``tempo`` 保调变速。
-
-    原始 SAMI 缓存不动，处理结果另存为带参数的派生文件，参数一变自然换文件。
-    裁完明显短于「原长 ÷ tempo」的六成，说明阈值把语音也当静音切了，此时只变速不裁。
-    """
     src = Path(path)
     tempo = normalize_tempo(tempo)
-    # A caller may resume from a previously returned derived path. Always restart
-    # from the original cache entry; never chain atempo over a .p1_* artifact.
     while derived := re.match(r"^(?P<raw>.+)\.p\d+_(?:k\d+|raw)_t\d+(?:_[0-9a-f]{16})?$", src.stem):
         raw = src.with_name(derived.group("raw") + src.suffix)
         if not raw.is_file() or not _audio_cache_is_usable(raw):
@@ -337,9 +288,6 @@ def postprocess_voice(path, *, tempo=1.0, edge_trim: bool = True,
 
 def _postprocess_all(paths: dict, *, tempo: float, edge_trim: bool) -> dict:
     from concurrent.futures import ThreadPoolExecutor
-    # Several sentence keys can reference the same deterministic TTS cache
-    # entry. Process each input once so concurrent workers do not replace the
-    # same derived file, then bind that output back to every sentence.
     inputs = {os.path.normcase(str(Path(path).resolve())): path for path in paths.values()}
 
     def one(source):
@@ -352,7 +300,6 @@ def _postprocess_all(paths: dict, *, tempo: float, edge_trim: bool) -> dict:
 
 def _repair_short_narration(item, original, out_dir, preset, *, tempo, edge_trim,
                             loudness, ffmpeg, ffprobe):
-    """Try one fresh synthesis for an unsafe short sentence without touching the raw cache."""
     from . import narration_preparation as preparation
     from ..runtime.file_safety import atomic_write_text, content_identity, file_lock
 
@@ -375,8 +322,6 @@ def _repair_short_narration(item, original, out_dir, preset, *, tempo, edge_trim
             if record.get("status") == "FAILED":
                 raise preparation.NarrationError(record.get("reason") or "NARRATION_REPAIR_FAILED")
             raise preparation.NarrationError("NARRATION_REPAIR_INCOMPLETE")
-        # Persist the attempt before making the request so an interrupted run
-        # cannot silently repeat paid synthesis on every resume.
         atomic_write_text(receipt, json.dumps({"status": "STARTED"}))
         fresh = _quiet_async_run(_gather([item], directory, preset, 1, retries=1))[item["key"]]
         if edge_trim or abs(tempo - 1.0) >= 1e-6:
@@ -396,14 +341,6 @@ def generate_batch(items: list[dict], out_dir: Path, voice_spec=None, *,
                    concurrency: int | None = None, tempo: float | None = None,
                    edge_trim: bool = True, final_narration: dict | None = None,
                    merge_candidates: dict | None = None) -> tuple[VoicePreset, dict]:
-    """并发生成一批口播。
-
-    items: [{"key": "s3", "text": "..."}]；同文本+同音色直接命中缓存。
-    返回 (所用音色 preset, {key: 音频路径})。
-    ``concurrency`` 缺省取 ``JY_TTS_CONCURRENCY``（默认 3）。
-    ``tempo``（保调变速）与 ``edge_trim``（去首尾静音）作用于返回的派生文件，
-    原始合成缓存不变。
-    """
     _validate_items(items)
     if concurrency is None:
         from ..runtime.proc_slots import env_int
@@ -415,7 +352,6 @@ def generate_batch(items: list[dict], out_dir: Path, voice_spec=None, *,
     except RuntimeError:
         loop = None
     if loop and loop.is_running():
-        # 调用方已在事件循环中时，返回协程由其 await（少见）；不做后处理
         return preset, _gather(items, out_dir, preset, concurrency)
     tempo = request.tempo
     cached = {}
@@ -473,10 +409,6 @@ def generate_batch(items: list[dict], out_dir: Path, voice_spec=None, *,
 async def _audition_one(utts, text: str, preset: VoicePreset, out_dir: Path,
                         ffmpeg: str, sem: asyncio.Semaphore,
                         reuse: bool = True) -> dict:
-    """单个音色：SAMI 合成 ogg 后转 mp3，便于任意播放器试听。
-
-    文件名只与音色绑定（固定样词下跨次复用、不重复合成）。
-    """
     import subprocess
     mp3 = out_dir / f"{preset.label}_{preset.gender}.mp3"
     marker = Path(str(mp3) + ".backend")
@@ -511,11 +443,6 @@ def generate_audition(script: str | None = None, out_dir: Path | str = ".voice_a
                       *, topn: int = 5, gender: str | None = None,
                       keys: list[str] | None = None, all_voices: bool = False,
                       concurrency: int = 4) -> list[dict]:
-    """按脚本/剧情动态推荐并生成试听：默认固定样词 + 相关性 Top5（上限10）。
-
-    - keys：手动指定音色；all_voices=True：全库（一般不用）；
-    - 否则对全量库按剧情相关性排序，多取 3 个用于失效补位，最终返回前 topn 个可播放样本。
-    """
     from ..runtime.platform_env import find_ffmpeg
     from .voice_catalog import AUDITION_TEXT, recommend_voices, resolve_voice
     ffmpeg = find_ffmpeg()[0]
@@ -531,7 +458,6 @@ def generate_audition(script: str | None = None, out_dir: Path | str = ".voice_a
         from . import voice_library as vl
         presets = [resolve_voice(v.speaker_id) for v in vl.load_library()]
     else:
-        # 多取若干作为失效补位候选
         recs = recommend_voices(script or "", topk=min(topn + 3, 10),
                                 persona=gender or "")
         presets = [resolve_voice(r["sami"]) for r in recs]
@@ -543,7 +469,6 @@ def generate_audition(script: str | None = None, out_dir: Path | str = ".voice_a
             _audition_one(utts, AUDITION_TEXT, p, out_dir, ffmpeg, sem, True)
             for p in group])
 
-    # 两阶段：先合成前 topn；有失效才动用补位候选，避免多生成、零残留
     first = presets[:topn]
     results = [r for r in _quiet_async_run(_synth(first)) if r.get("ok")]
     ci = topn

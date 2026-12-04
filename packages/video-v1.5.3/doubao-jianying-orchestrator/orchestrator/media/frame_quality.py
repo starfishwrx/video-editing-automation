@@ -1,29 +1,16 @@
-"""抽帧质量门：进视觉模型前拒绝黑场、过曝、纯色；模糊只作相对排序。
-
-设计来自开源调研（findit-keyframe / framewise）：亮度均值 / 方差做硬门控，
-Laplacian 锐度在桶内候选间择优。只用 Pillow，缺依赖时自动关闭。
-开关：``JY_FRAME_QUALITY=0`` 关闭（只按抽帧成败，不跑硬门）。
-候选全部硬拒时外层 ``ok=False``，调用方不得把这些帧送进接触表。
-"""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-# v2：候选全部硬拒时外层 ok=False，接触表不再收下这些帧。
-# 视觉 / 相位缓存键引用本字符串；改准入口径必须升版本，避免复用 v1 观察。
 FRAME_QUALITY_VERSION = "frame-quality-v2"
 DISABLE_ENV = "JY_FRAME_QUALITY"
 
-# findit-keyframe 同族阈值：偏保守，避免误杀柔焦产品特写。
 BLACK_MEAN = 15.0
 BRIGHT_MEAN = 240.0
 FLAT_STD = 5.0
-# Laplacian 方差（Pillow Kernel，offset=128）。清晰棋盘约 3000，重糊约 <80。
-# 模糊不做硬拒绝（电商产品片常柔焦）；只在已抽出的候选里当相对排序信号。
-# 硬门只拦黑场 / 过曝 / 纯色，避免无意义地连发 FFmpeg 换帧。
-BLUR_SHARPNESS = 80.0  # 仅用于标注 soft_blur；不触发 reject_reason
+BLUR_SHARPNESS = 80.0
 HARD_REJECTS = frozenset({"black", "overexposed", "flat", "unreadable", "extract_failed"})
 _LAPLACIAN = None
 
@@ -42,7 +29,6 @@ def enabled() -> bool:
 
 
 def score(path: str | Path) -> dict[str, Any]:
-    """返回均值、标准差、锐度、soft_blur，以及硬拒绝原因 black/overexposed/flat 或空。"""
     result: dict[str, Any] = {
         "mean": 0.0, "std": 0.0, "sharpness": 0.0, "reject_reason": "", "ok": False,
     }
@@ -79,7 +65,6 @@ def score(path: str | Path) -> dict[str, Any]:
 
 def alternate_times(center: float, start: float, end: float, *,
                     half_width: float) -> list[float]:
-    """桶内邻近候选：中心 ±1/3 桶宽，夹在镜头窗口内，去重且保序。"""
     span = max(0.0, float(half_width))
     if span <= 1e-6:
         return []
@@ -101,11 +86,6 @@ def _hard_reject_reason(row: dict[str, Any]) -> str:
 
 
 def pick_best(candidates: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """优先通过硬门的帧；同档取锐度最高。空列表返回 None。
-
-    全部硬拒时仍返回锐度最高的一帧，供诊断 reject_reason。
-    是否当成成功帧由 ``_finalize_choice`` 决定（外层 ok=False）。
-    """
     usable = [c for c in candidates if c.get("path")]
     if not usable:
         return None
@@ -145,8 +125,6 @@ def _finalize_choice(
                     other_file.unlink()
             except OSError:
                 pass
-    # 只看外层 ok 的调用方（视觉拼图、相位打点）不得把硬拒帧送进接触表。
-    # 路径和质量仍留下，方便日志看到是黑场 / 过曝 / 纯色，而不是抽帧失败。
     admitted = not _hard_reject_reason(best)
     return {
         "path": str(final_out),
@@ -168,7 +146,6 @@ def select_frame(
     extract: Callable[..., bool],
     ffmpeg: Optional[str] = None,
 ) -> dict[str, Any]:
-    """抽中心帧；不合格时在桶内补抽并选最佳。关闭质量门时只抽中心。"""
     return select_frames(
         video,
         [{"center": center, "output": output, "start": start, "end": end,
@@ -185,12 +162,6 @@ def select_frames(
     extract_batch: Optional[Callable[..., list[bool]]] = None,
     ffmpeg: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """批量选帧：先一次抽出所有中心，硬门失败的再一次抽出邻域候选。
-
-    每个 job 需要 ``center/output/start/end/half_width``。
-    ``extract_batch(video, [(t, path), ...], ffmpeg=) -> list[bool]`` 可选；
-    缺省时退回逐个 ``extract``。
-    """
     if not jobs:
         return []
 

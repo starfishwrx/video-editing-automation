@@ -1,4 +1,3 @@
-"""Real selector branches behind the October human-review failures, offline."""
 import json
 import os
 from pathlib import Path

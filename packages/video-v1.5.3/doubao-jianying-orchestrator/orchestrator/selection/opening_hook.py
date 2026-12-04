@@ -1,4 +1,3 @@
-"""A packaging accompaniment is not proof of a spoken pain-point claim."""
 from copy import deepcopy
 import re
 
@@ -7,7 +6,6 @@ RULE = 'classified_no_product_selling_point_packaging_v2'
 
 
 def packaging_recall_priority(description):
-    """Rank cache hints only; a high rank never certifies a packaging picture."""
     packaging = r'(?:包装|外盒|外袋|纸巾盒|洗脸巾盒|纸盒|纸箱|整箱|整提|整包|盒装|袋装|\bpackag(?:es?|ing)\b|\bcartons?\b)'
     clauses = re.split(r'[，,。；;！!？?\n]', description.lower())
     incidental = False
@@ -17,8 +15,6 @@ def packaging_recall_priority(description):
         if re.search(r'(?:没有|未见|看不到|未出现|不含|无)[^，,。；;]{0,8}' + packaging
                      + r'|\b(?:no|without)\b.{0,20}' + packaging, clause):
             continue
-        # "Against a white background" describes a backdrop, not a package
-        # relegated to the background. Require an actual location relation.
         location = r'(?:背景(?:中|里|内|角落)?(?!前|墙|板)|角落|边角|边缘)'
         if re.search(location + r'(?:有|只有|仅有|可见|放着|摆着|露出|出现).{0,12}' + packaging
                      + '|' + packaging + r'.{0,6}(?:仅|只)?(?:在|位于|处于|放在|摆在|作为)' + location

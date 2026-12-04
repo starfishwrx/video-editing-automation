@@ -40,15 +40,9 @@ class CompoundSegment:
         }
 
 class MockingOpsMixin:
-    """
-    JyProject 的协议补丁与伪物料 Mixin。
-    """
-    # 剪映的调色资源包由宿主通过 JY_INSTALL_ROOT 或
-    # JY_INSTALL_SEARCH_ROOTS 提供；发布包不携带机器专属安装路径。
     _ADJUST_BUNDLE_RELATIVE = ("Resources", "DefaultAdjustBundle", "combine_adjust")
 
     def _resolve_adjust_bundle_path(self) -> str:
-        """定位剪映的 combine_adjust 资源包；找不到时回退到旧常量并告警。"""
         home = os.path.expanduser("~")
         local = os.environ.get("LOCALAPPDATA", os.path.join(home, "AppData", "Local"))
         configured = os.environ.get("JY_INSTALL_SEARCH_ROOTS", "")
@@ -62,7 +56,6 @@ class MockingOpsMixin:
         for root in roots:
             if not root:
                 continue
-            # 受管版本按 <root>/<version>/JianyingPro.exe 布局，资源包在其同级。
             candidates.append(os.path.join(root, *self._ADJUST_BUNDLE_RELATIVE))
             try:
                 children = sorted(os.listdir(root), reverse=True)
@@ -72,7 +65,6 @@ class MockingOpsMixin:
                 if not re.match(r"^\d+(\.\d+)+$", child):
                     continue
                 candidates.append(os.path.join(root, child, *self._ADJUST_BUNDLE_RELATIVE))
-        # 用户数据目录里也有一份（剪映自己下载的），作为兜底
         candidates.append(os.path.join(
             local, "JianyingPro", "User Data", *self._ADJUST_BUNDLE_RELATIVE))
         for path in candidates:

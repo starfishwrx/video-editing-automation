@@ -1,4 +1,3 @@
-"""Frame-domain blockers for fixed-duration, continuous paper action previews."""
 import copy
 from fractions import Fraction
 import json
@@ -91,8 +90,6 @@ class PaperActionWindowsTests(unittest.TestCase):
         samples = result["proof"]["samples"]
         steps = [b["source_frame_index"] - a["source_frame_index"] for a, b in zip(samples, samples[1:])]
         self.assertTrue(all(1 <= step <= 4 for step in steps))
-        # The former nominal setpts sampling ended this process at frame 55,
-        # then jumped to protected frame 60: an implicit 2.5x boundary step.
         process_samples = [s for s in samples if not s["locked"]]
         self.assertEqual(process_samples[-1]["source_frame_index"], 56)
         self.assertEqual(result["proof"]["maximum_source_frame_step"], 4)
@@ -128,8 +125,6 @@ class PaperActionWindowsTests(unittest.TestCase):
 
     def test_nominal_below_three_does_not_excuse_discrete_speed_above_three(self):
         phases = self.longer(1_716_667)
-        # Continuous arithmetic is <3x, but 15 available output frames require
-        # 91 source frames / 60fps / .5s = 3.0333x. This must be blocked.
         self.assertLess(1_516_667 / (1_116_959 - 600_000), 3)
         result = self.plan(phases, window_end_us=2_116_667)
         self.assertFalse(result["ok"])
@@ -178,8 +173,6 @@ class PaperActionWindowsTests(unittest.TestCase):
     def test_half_frame_protection_uses_ceil_not_nearest_or_floor(self):
         phases = [phase(0, 250_000, "key_action"), phase(250_000, 1_050_000, "process", True),
                   phase(1_050_000, 1_250_000, "key_action"), phase(1_250_000, 1_450_000, "result")]
-        # At this absolute target position .25s gets only seven output frames,
-        # while its complete protected motion needs ceil(7.5) = eight.
         result = self.plan(phases, window_end_us=1_450_000)
         self.assertEqual(result["reason"], "FRAME_DOMAIN_DURATION_CONFLICT")
 
@@ -194,8 +187,6 @@ class PaperActionWindowsTests(unittest.TestCase):
         self.assertEqual(windows._round_frame(300_000, Fraction(5)), 2)
 
     def test_rounded_source_pts_do_not_invent_an_extra_protected_frame(self):
-        # A ten-source-frame protected interval is exactly five output frames,
-        # even when its integer-microsecond span rounds up to 166667us.
         phases = [phase(0, 166_667, "key_action"), phase(166_667, 1_000_000, "process", True),
                   phase(1_000_000, 1_200_000, "key_action"), phase(1_200_000, 1_400_000, "result")]
         result = self.plan(phases)

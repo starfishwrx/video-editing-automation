@@ -1,8 +1,3 @@
-"""有总期限、可恢复重试预算的同步视觉请求边界。
-
-这里拥有 HTTP 重试；业务层只消费最终 content 和结构化错误。文件锁同时
-串行化同一逻辑请求的恢复，避免两个任务各自得到一套重试预算。
-"""
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +32,7 @@ EXHAUSTED_FORMAT_ERRORS = {
 
 
 class ResponseShapeError(ValueError):
-    """A validator's correction, containing only trusted schema or input field names."""
+    pass
 
 
 @dataclass
@@ -62,7 +57,6 @@ class VisionCallResult:
                 and all(isinstance(item, dict) and item.get("http_status") == 200 and item.get("error_code") in
                         EXHAUSTED_FORMAT_ERRORS.values() for item in history)):
             return False, exhausted
-        # 旧调用方用 empty response 判断待恢复；保留它，但不再暴露响应正文。
         detail = "vision model returned an empty response" if self.error_code in _EMPTY_ERRORS else "vision request failed"
         return False, f"{detail} [{self.error_code}]"
 
@@ -131,7 +125,6 @@ def _content(value: Any) -> str:
 def _final_json(text: str) -> Any:
     raw = text.replace("\ufeff", "").strip()
     if "```" in raw:
-        # 只允许完整围栏；未闭合围栏不能靠里面恰好完整的子对象蒙混过关。
         fence = re.search(r"```(?:json|JSON|javascript|js)?[ \t]*\r?\n?(.*?)```", raw, re.S)
         if fence is None or any(char in raw[:fence.start()] for char in "{[") or any(
             char in raw[fence.end():] for char in "{}[]"
@@ -141,7 +134,6 @@ def _final_json(text: str) -> Any:
     positions = [position for position in (raw.find("{"), raw.find("[")) if position >= 0]
     if not positions:
         raise ValueError("no final JSON")
-    # 第一个顶层结构损坏就是损坏，绝不扫描它内部可解码的子树。
     value, end = json.JSONDecoder().raw_decode(raw, min(positions))
     if any(char in raw[end:] for char in "{}[]"):
         raise ValueError("multiple final JSON values")
@@ -248,7 +240,6 @@ async def _http(url: str, api_key: str, body: dict, timeout: float,
                 validator: Callable[[Any], Any] | None) -> VisionCallResult:
     started = time.monotonic()
     session = aiohttp.ClientSession(
-        # aiohttp 默认会把 >=5 秒的期限向整秒上取整；跨层预算不能多借这一秒。
         timeout=aiohttp.ClientTimeout(total=timeout, ceil_threshold=float("inf")), trust_env=False,
     )
     result = VisionCallResult(False)
@@ -269,8 +260,6 @@ async def _http(url: str, api_key: str, body: dict, timeout: float,
         result.error_code, result.retryable = "REQUEST_TIMEOUT", True
     except (aiohttp.ClientError, OSError) as exc:
         result.error_code, result.retryable = "NETWORK_ERROR", True
-        # Exception messages can contain URLs, tokens or local paths. Record
-        # only exception types and numeric OS codes for diagnostics.
         result.metadata["network_error_type"] = type(exc).__name__
         cause = getattr(exc, "os_error", None) or exc
         result.metadata["network_cause_type"] = type(cause).__name__
@@ -280,7 +269,6 @@ async def _http(url: str, api_key: str, body: dict, timeout: float,
                 result.metadata["network_" + name] = value
     finally:
         try:
-            # 连接关闭完成后协程才返回；外层随后才归还账户槽位。
             await session.close()
             result.metadata["cleanup_completed"] = True
         except Exception:
@@ -296,14 +284,12 @@ def _save(path: Path, ledger: dict) -> None:
 
 
 def _record(result: VisionCallResult) -> dict:
-    # 成功正文在 output 文件，账本只保存诊断。不可序列化 prompt/图像/key/思考。
     data = asdict(result)
     data.pop("text")
     return data
 
 
 def _emit_metric(result: VisionCallResult) -> None:
-    """Best-effort bounded diagnostic row, without prompt, image or credentials."""
     try:
         path = Path(load_policy().slot_dir) / time.strftime("vision_requests_%Y%m%d.jsonl", time.gmtime())
         with file_lock(path, timeout=1):
@@ -345,7 +331,6 @@ def _finish(ledger: dict, path: Path, result: VisionCallResult, *, terminal: boo
     if terminal:
         result.retryable = False
     result.metadata["history"] = copy.deepcopy(ledger["history"])
-    # history 内没有再嵌套 history，保持账本大小随请求次数有界。
     ledger["last_result"] = _record(result)
     ledger["status"] = "success" if result.ok else "failed"
     ledger["updated_at"] = time.time()
@@ -357,12 +342,6 @@ def post_chat(url: str, api_key: str, body: dict, output: Path, *, timeout: floa
               max_attempts: int = 2, stage_deadline: float | None = None,
               task_deadline: float | None = None,
               validator: Callable[[Any], Any] | None = None) -> VisionCallResult:
-    """调用并保存最终 JSON；validator 收到已解析 JSON，False/异常表示校验失败。
-
-    deadline 使用 epoch 秒，可跨进程传递；timeout 是单次 HTTP 的总期限。
-    同一 URL/body 的账本永久保留已消耗次数，恢复只使用剩余预算。同步接口
-    用于已有同步调用方/线程池；若处于异步事件循环内，明确失败而不遗弃线程。
-    """
     started = time.monotonic()
     try:
         asyncio.get_running_loop()
@@ -395,7 +374,6 @@ def post_chat(url: str, api_key: str, body: dict, output: Path, *, timeout: floa
                 return VisionCallResult(False, error_code="LEDGER_INVALID")
             if (ledger and ledger.get("identity") != identity and getattr(validator, "expects_json_object", False)
                     and body.get("response_format") == {"type": "json_object"}):
-                # A stored material call can predate explicit JSON mode. Its attempt budget still applies.
                 earlier_body = {key: value for key, value in body.items() if key != "response_format"}
                 if ledger.get("identity") == _identity(url, earlier_body):
                     ledger["identity"] = identity
@@ -427,11 +405,8 @@ def post_chat(url: str, api_key: str, body: dict, output: Path, *, timeout: floa
                 return _finish(ledger, ledger_path, previous, terminal=True)
             request_body = body
             if attempts:
-                # 槽位/期限等待也会保存 last_result；恢复动作仍以最后一个真正的
-                # HTTP 结果决定，不能把格式修复或定向 token 重试退回原样重复。
                 retry_source = _restore(ledger["history"][-1]) if ledger["history"] else previous
                 if ledger.get("status") == "in_progress":
-                    # 上个进程已在网络前记账，崩溃恢复只能消耗剩余的一次。
                     retry_source = VisionCallResult(False, error_code="INTERRUPTED_ATTEMPT", retryable=True)
                 request_body = _retry_body(body, retry_source)
                 if request_body is None:
@@ -442,11 +417,8 @@ def post_chat(url: str, api_key: str, body: dict, output: Path, *, timeout: floa
                     result = previous if int(ledger["attempts"]) else VisionCallResult(False, error_code="DEADLINE_EXCEEDED")
                     result.metadata["retry_blocked"] = "deadline"
                     return _finish(ledger, ledger_path, result, terminal=False)
-                # 退避的到期时间也持久化；恢复不得跳过 Retry-After。
                 delay = max(0.0, float(ledger.get("retry_not_before", 0)) - time.time())
                 if delay:
-                    # 没有调用方阶段期限时也不做无界 Retry-After 等待；账本保留
-                    # 下次允许请求的时刻，调度器可以稍后按阶段恢复。
                     wait_budget = remaining if math.isfinite(remaining) else request_timeout
                     if delay >= wait_budget:
                         previous.metadata["retry_blocked"] = "deadline"

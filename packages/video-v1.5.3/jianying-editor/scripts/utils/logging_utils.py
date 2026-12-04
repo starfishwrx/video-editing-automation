@@ -6,10 +6,6 @@ from utils.config import CONFIG
 
 
 def setup_logger(name: str, level: Optional[str] = None) -> logging.Logger:
-    """
-    Create a consistent console logger.
-    Priority: explicit level arg > JY_LOG_LEVEL env > INFO.
-    """
     raw_level = (level or CONFIG.log_level or os.getenv("JY_LOG_LEVEL") or "INFO").upper()
     log_level = getattr(logging, raw_level, logging.INFO)
 

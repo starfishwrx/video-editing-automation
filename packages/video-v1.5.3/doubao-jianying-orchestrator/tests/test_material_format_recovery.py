@@ -1,4 +1,3 @@
-"""Exercise product preparation, HTTP validation, persisted attempts and task handoff together."""
 from contextlib import closing
 import json
 import os

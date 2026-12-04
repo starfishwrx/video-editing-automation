@@ -1,4 +1,3 @@
-"""Blind review prompts and checks against the cut actually written to disk."""
 from __future__ import annotations
 
 import math
@@ -12,14 +11,12 @@ REPORT_VERSION = visual_qc_contract.AI_REPORT_VERSION
 
 
 def blind_frame_label(local_index, frame_number, item):
-    """Hide selector judgments in the sheet, retaining internal sampling types."""
     part = re.match(r'p(\d+)',str(item.get('suffix') or ''))
     part_label = f' P{part[1]}' if part else ''
     return f"S{local_index:02d}{part_label} F{frame_number:02d} @{item['timestamp']:.3f}s"
 
 
 def experiment_output_frames(items):
-    """Resolve the blind sheet's F numbers to physical part and actual timeline frame."""
     frames = []
     for item in items:
         match = re.fullmatch(r"p(\d+)_output(\d+)", item["suffix"])
@@ -36,7 +33,6 @@ def _action_phases(claim):
 
 
 def apply_presentation_gate(row, claim):
-    """A generic product match cannot waive an explicitly required action."""
     phases=_action_phases(claim)
     if ((not phases and not contract.presentation.promotion_motion(claim.get('claim')))
             or row.get('match_level') not in {'DIRECT','ACCEPTABLE_DEGRADED'}):
@@ -51,7 +47,6 @@ def apply_presentation_gate(row, claim):
 
 
 def source_matches_receipt(actual_path: str, expected: dict, prepared_sources=None) -> bool:
-    """Accept a staged copy only after proving byte identity and stable stats."""
     try:
         actual_before = contract.source_identity(actual_path)
         if actual_before == expected:
@@ -73,7 +68,6 @@ def source_matches_receipt(actual_path: str, expected: dict, prepared_sources=No
 
 
 def prompt(claims: list[dict], frame_count: int) -> str:
-    # Purpose is an instruction to inspect, never the selector's pass verdict.
     mapping = "\n".join(f"S{i:02d}: 商品={c.get('product', '')}；口播={c['claim']}；建议用途={c.get('sentence_kind', '')}；物理片段数={c.get('slots', 1)}"
                         for i, c in enumerate(claims, 1))
     for i, claim in enumerate(claims, 1):
@@ -165,7 +159,6 @@ actor填实际发生所需状态变化的对象，不是施力者，也不照抄
 
 
 def apply_tissue_press_gate(row: dict, *, category: str) -> dict:
-    """Downgrade a rewet judgment without observed tissue contact and lifting."""
     if category != "weipin" or row.get("match_level") not in {"DIRECT", "ACCEPTABLE_DEGRADED"}:
         return row
     if not tissue_press_missing([row.get("claim")], [row.get("observed")]):
@@ -180,7 +173,6 @@ def apply_tissue_press_gate(row: dict, *, category: str) -> dict:
 
 
 def claim_batches(claims, size):
-    """Keep a reviewed group together, without sending selector judgments to QC."""
     batches, batch, cursor = [], [], 0
     while cursor < len(claims):
         group = (claims[cursor].get("ai_segment") or {}).get("continuity_group")
@@ -189,8 +181,6 @@ def claim_batches(claims, size):
         if group and ([c["index"] for c in unit] != [m["index"] for m in group["input"]["members"]]
                       or any((c.get("ai_segment") or {}).get("continuity_group") != group for c in unit)):
             raise ValueError("CONTINUITY_QC_GROUP_INCOMPLETE")
-        # An unrelated next shot must not lend its revealed product/result to
-        # this action. A certified continuous group is still one visual unit.
         item = claims[cursor].get('ai_segment') or {}
         parts = item.get('span_parts') if item.get('multi_shot') else [item]
         action_unit = (bool(((group or {}).get('input') or {}).get('presentation_observations'))
@@ -238,8 +228,6 @@ def validate_cut(claim: dict, rows: list[dict], prepared_sources=None) -> list[s
         if item.get("continuity_group") and (start != planned.get("start") or end != planned.get("end")
                 or round(actual.get("target_duration", 0) * 1e6) != expected_target):
             issues.append("CONTINUITY_QC_ALLOCATION_CHANGED")
-        # Reopening a draft can move a cut by a few frames. Within 100ms the
-        # window is unchanged, and evidence clipped only by that shift is not a cut.
         if abs(start - planned.get("start", -1000000)) > 100000 or abs(end - planned.get("end", -1000000)) > 100000:
             issues.append("AI_QC_FINAL_WINDOW_CHANGED")
         if "target_duration" in actual:

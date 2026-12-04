@@ -1,9 +1,3 @@
-"""Fit one continuous, already-reviewed paper shot around its original-speed parts.
-
-This module does no media I/O and makes no semantic judgments. Callers identify
-the effective shot and the action/result intervals which must remain at 1x.
-All source intervals are preserved; an infeasible fit returns an explicit reason.
-"""
 from __future__ import annotations
 
 from fractions import Fraction
@@ -56,7 +50,6 @@ def _ceil(value: Fraction) -> int:
 
 
 def _allocate(lengths: list[int], output_us: int, cap: Fraction) -> list[int] | None:
-    """Apportion integer microseconds without rounding a part above the cap."""
     minimum = [_ceil(Fraction(length, 1) / cap) for length in lengths]
     if sum(minimum) > output_us or output_us > sum(lengths):
         return None
@@ -65,8 +58,6 @@ def _allocate(lengths: list[int], output_us: int, cap: Fraction) -> list[int] | 
     allocated = [max(low, min(length, value.numerator // value.denominator))
                  for low, length, value in zip(minimum, lengths, ideal)]
     remainder = output_us - sum(allocated)
-    # The initial proportional floors differ by fewer than len(lengths)
-    # microseconds. Correct that remainder with deterministic largest remainders.
     while remainder:
         if remainder > 0:
             eligible = [i for i, value in enumerate(allocated) if value < lengths[i]]
@@ -85,14 +76,6 @@ def plan_retiming(source_start_us: int, source_end_us: int,
                   protected_intervals: list, target_duration_us: int,
                   fps: float = 30, preferred_cap: float = 2.0,
                   hard_cap: float = 3.0) -> dict:
-    """Return a continuous fixed-duration fit, or a structured failure.
-
-    Protected intervals use absolute source microseconds as ``{start, end}``
-    mappings or two-integer pairs. Overlapping/touching intervals are merged.
-    Their duration is unchanged. Remaining phases share the closest feasible
-    compression ratio, with at most one microsecond of allocation rounding.
-    No slowdown, source truncation, hold frame or source gap is synthesized.
-    """
     if not (_integer(source_start_us) and _integer(source_end_us)
             and 0 <= source_start_us < source_end_us):
         return _failure("INVALID_SOURCE_WINDOW")

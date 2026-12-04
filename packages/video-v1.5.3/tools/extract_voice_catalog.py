@@ -103,7 +103,6 @@ def _timestamp_key(value):
                 return None
     if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         return None
-    # SQLite caches may store epoch milliseconds instead of seconds.
     if value >= 1_000_000_000_000:
         value /= 1000
     if value > 253_402_300_799:
@@ -112,10 +111,6 @@ def _timestamp_key(value):
 
 
 def find_latest_panel(cache_root: Path) -> tuple[list[dict], dict]:
-    """Read a structurally valid terminal panel with a read-only DB connection.
-
-    A terminal page does not prove that the cache starts from the first page.
-    """
     candidates = []
     for db in sorted(cache_root.glob("*/rp.db")):
         try:
@@ -153,7 +148,6 @@ def write_snapshot(rows: list[dict], summary: dict, output: Path, *, cache_root:
     for row in rows:
         for field in FIELDS:
             value = str(row[field])
-            # CSV quoting does not prevent spreadsheet formula evaluation.
             if value.lstrip().startswith(("=", "+", "-", "@")) or any(c in value for c in "\t\r\n"):
                 raise ValueError("VOICE_SNAPSHOT_UNSAFE_SPREADSHEET_CELL")
     buffer = io.StringIO(newline="")

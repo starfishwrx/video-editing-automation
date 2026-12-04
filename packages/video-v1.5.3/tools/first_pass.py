@@ -36,7 +36,6 @@ def visual_scope(task):
 
 
 def revision_work_root(task, work):
-    """Give a changed script its own durable receipts and drafts under the existing record identity."""
     rid = task.get("record_id")
     script = task.get("script")
     if not isinstance(rid, str) or Path(rid).name != rid or rid in {"", ".", ".."} or not isinstance(script, str) or not script.strip():

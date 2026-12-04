@@ -1,26 +1,3 @@
-"""GPU 调用的进程级统计、跨进程槽位和显存余量判断。
-
-``video_decode`` / ``video_encode`` 在每次 ffmpeg 调用后记一笔，引擎在构建结束时
-把 ``snapshot()`` 写进事件和结果。GPU 只是加速：槽位排队超时、显存不足、
-``JY_GPU_DISABLE=1`` 都直接走 CPU；统计与日志本身出错也不能让媒体任务失败。
-
-环境变量：
-- ``JY_GPU_DISABLE``：1/true 时所有解码、编码都走 CPU。
-- ``JY_GPU_DECODE_SLOTS``：同时做 CUDA 解码的 ffmpeg 进程数（跨进程），默认 6。
-  RTX 3070 8GB 实测 4K HEVC：6 路吞吐已到顶（8.3x，12 路 8.5x），每路约 550MB 显存。
-  NVDEC 在 GeForce 上没有会话数上限，真正的保护是显存门槛。旧变量
-  ``JY_GPU_SLOTS`` 仍被接受，作为解码槽位的取值。
-- ``JY_GPU_ENCODE_SLOTS``：同时做 GPU 编码的进程数，默认 6。GeForce 驱动限制
-  NVENC 并发会话数，给剪映预览/导出留出余量。<=0 表示不限。
-- ``JY_GPU_SLOT_TIMEOUT``：排队上限秒数，默认 120，超时走 CPU。
-- ``JY_GPU_MIN_FREE_MB``：nvidia-smi 报告的空闲显存低于该值时走 CPU，默认 768。
-- ``JY_GPU_DECODE_CODECS``：走 CUDA 解码的视频编码格式，逗号分隔；默认 ``*``
-  （全部格式走 GPU）。设 ``hevc`` 等可收窄。显存不足 / 槽位超时 / 初始化失败
-  仍回退 CPU。
-- ``JY_GPU_SINGLE_FRAME``：单帧抽取是否尝试 CUDA。默认开启；设 ``0/false/off``
-  可关掉。
-- ``JY_GPU_CALL_LOG``：逐次调用 JSONL 路径；``set_call_log`` 显式设置时优先。
-"""
 from __future__ import annotations
 
 import json
@@ -62,7 +39,6 @@ _stats = _empty_stats()
 
 
 def reset_stats() -> None:
-    """清空本进程的统计和显存缓存（每次构建开始、测试用）。"""
     global _stats, _vram_cache
     with _lock:
         _stats = _empty_stats()
@@ -75,7 +51,6 @@ def gpu_disabled() -> bool:
 
 
 def set_call_log(path: str | Path | None) -> None:
-    """设置逐次调用的 JSONL 文件；None 表示改回只看 ``JY_GPU_CALL_LOG``。"""
     global _call_log
     with _lock:
         _call_log = Path(path) if path else None
@@ -105,7 +80,6 @@ def _append_call(entry: dict) -> None:
 
 def record_decode(backend: str, outcome: str, seconds: float, *,
                   slot_wait: float = 0.0) -> None:
-    """记一次解码。``backend`` 是实际出画面的一侧：cuda 或 cpu。"""
     try:
         seconds = max(0.0, float(seconds))
         wait = max(0.0, float(slot_wait or 0.0))
@@ -123,7 +97,6 @@ def record_decode(backend: str, outcome: str, seconds: float, *,
 
 def record_encode(encoder: str, fallback_from: Optional[str], seconds: float, *,
                   slot_wait: float = 0.0, outcome: Optional[str] = None) -> None:
-    """记一次编码。``outcome`` 默认按是否回退取 ok / fallback；跳过 GPU 时写原因。"""
     try:
         seconds = max(0.0, float(seconds))
         wait = max(0.0, float(slot_wait or 0.0))
@@ -150,7 +123,6 @@ def _rate(hits: int, total: int) -> Optional[float]:
 
 
 def snapshot() -> dict:
-    """统计快照：解码按结果计数、按后端累计秒数，编码按编码器计数，以及 GPU 命中率。"""
     with _lock:
         stats = json.loads(json.dumps(_stats))
     decode_total = sum(stats["decode_outcomes"].values())
@@ -198,10 +170,6 @@ def _env_signed(name: str, default: int) -> int:
 
 @contextmanager
 def gpu_slot(kind: str = "decode") -> Iterator[SlotHandle]:
-    """占一个跨进程 GPU 槽位（解码、编码分池）。``acquired`` 为 False 时调用方走 CPU。
-
-    槽位目录本身打不开时不限流放行：GPU 失败另有 CPU 回退兜底。
-    """
     name = "gpu_encode" if kind == "encode" else "gpu_decode"
     stack = ExitStack()
     try:
@@ -215,7 +183,6 @@ def gpu_slot(kind: str = "decode") -> Iterator[SlotHandle]:
 
 
 def decode_codecs() -> Optional[set[str]]:
-    """允许 CUDA 解码的编码格式；None 表示不限。默认全部走 GPU。"""
     raw = os.environ.get("JY_GPU_DECODE_CODECS", "*").strip().lower()
     if raw in {"*", "all", "any"}:
         return None
@@ -223,7 +190,6 @@ def decode_codecs() -> Optional[set[str]]:
 
 
 def single_frame_gpu() -> bool:
-    """单帧抽取默认尝试 CUDA；仅显式 ``0/false/off`` 时强制 CPU。"""
     raw = os.environ.get("JY_GPU_SINGLE_FRAME", "1").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
@@ -243,7 +209,6 @@ def _ffprobe_for(ffmpeg: str) -> Optional[str]:
 
 
 def probe_video_codec(ffmpeg: str, source: str) -> Optional[str]:
-    """首条视频流的编码名（如 hevc、h264），按路径缓存。查不到返回 None。"""
     key = str(source)
     with _lock:
         if key in _codec_cache:
@@ -281,10 +246,6 @@ def clear_codec_cache() -> None:
 
 
 def decode_route(cmd: list[str]) -> Optional[str]:
-    """按命令内容判断是否该直接走 CPU：返回 CPU 原因（outcome 名），或 None 表示可试 GPU。
-
-    编码格式未知时保持试 GPU，避免 HEVC 因探针失败退回 CPU。
-    """
     if not single_frame_gpu():
         for i, item in enumerate(cmd[:-1]):
             if item in ("-frames:v", "-vframes") and str(cmd[i + 1]).strip() == "1":
@@ -300,7 +261,6 @@ def decode_route(cmd: list[str]) -> Optional[str]:
 
 
 def query_free_vram_mb() -> Optional[int]:
-    """第一块 NVIDIA 卡的空闲显存（MB），缓存 5 秒。查不到返回 None。"""
     global _vram_cache
     now = time.monotonic()
     with _lock:
@@ -327,7 +287,6 @@ def query_free_vram_mb() -> Optional[int]:
 
 
 def vram_ok() -> bool:
-    """空闲显存够用返回 True；nvidia-smi 不可用或读不懂时不拦（未知即放行）。"""
     free = query_free_vram_mb()
     if free is None:
         return True

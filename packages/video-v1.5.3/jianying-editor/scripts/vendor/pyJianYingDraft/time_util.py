@@ -1,16 +1,9 @@
-"""定义时间范围类以及与时间相关的辅助函数"""
-
 from typing import Union
 from typing import Dict
 
 SEC = 1000000
-"""一秒=1e6微秒"""
 
 def tim(inp: Union[str, float]) -> int:
-    """将输入的字符串转换为微秒, 也可直接输入微秒数
-
-    支持类似 "1h52m3s" 或 "0.15s" 这样的格式, 可包含负号以表示负偏移
-    """
     if isinstance(inp, (int, float)):
         return int(round(inp))
 
@@ -32,31 +25,19 @@ def tim(inp: Union[str, float]) -> int:
     return int(round(total_time) * sign)
 
 class Timerange:
-    """记录了起始时间及持续长度的时间范围"""
     start: int
-    """起始时间, 单位为微秒"""
     duration: int
-    """持续长度, 单位为微秒"""
 
     def __init__(self, start: int, duration: int):
-        """构造一个时间范围
-
-        Args:
-            start (int): 起始时间, 单位为微秒
-            duration (int): 持续长度, 单位为微秒
-        """
-
         self.start = start
         self.duration = duration
 
     @classmethod
     def import_json(cls, json_obj: Dict[str, str]) -> "Timerange":
-        """从json对象中恢复Timerange"""
         return cls(int(json_obj["start"]), int(json_obj["duration"]))
 
     @property
     def end(self) -> int:
-        """结束时间, 单位为微秒"""
         return self.start + self.duration
 
     def __eq__(self, other: object) -> bool:
@@ -65,7 +46,6 @@ class Timerange:
         return self.start == other.start and self.duration == other.duration
 
     def overlaps(self, other: "Timerange") -> bool:
-        """判断两个时间范围是否有重叠"""
         return not (self.end <= other.start or other.end <= self.start)
 
     def __repr__(self) -> str:
@@ -78,18 +58,9 @@ class Timerange:
         return {"start": self.start, "duration": self.duration}
 
 def trange(start: Union[str, float], duration: Union[str, float]) -> Timerange:
-    """Timerange的简便构造函数, 接受字符串或微秒数作为参数
-
-    支持类似 "1h52m3s" 或 "0.15s" 这样的格式
-
-    Args:
-        start (Union[str, float]): 起始时间
-        duration (Union[str, float]): 持续长度, 注意**不是结束时间**
-    """
     return Timerange(tim(start), tim(duration))
 
 def srt_tstamp(srt_tstamp: str) -> int:
-    """解析srt中的时间戳字符串, 返回微秒数"""
     sec_str, ms_str = srt_tstamp.split(",")
     parts = sec_str.split(":") + [ms_str]
 

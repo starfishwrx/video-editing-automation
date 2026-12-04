@@ -1,5 +1,3 @@
-"""剪映自动化控制，主要与自动导出有关"""
-
 import time
 import shutil
 import uiautomation as uia
@@ -12,8 +10,6 @@ from .exceptions import AutomationError
 
 
 class ExportResolution(Enum):
-    """导出分辨率"""
-
     RES_8K = "8K"
     RES_4K = "4K"
     RES_2K = "2K"
@@ -23,8 +19,6 @@ class ExportResolution(Enum):
 
 
 class ExportFramerate(Enum):
-    """导出帧率"""
-
     FR_24 = "24fps"
     FR_25 = "25fps"
     FR_30 = "30fps"
@@ -33,13 +27,10 @@ class ExportFramerate(Enum):
 
 
 class ControlFinder:
-    """控件查找器，封装部分与控件查找相关的逻辑"""
-
     @staticmethod
     def desc_matcher(
         target_desc: str, depth: int = 2, exact: bool = False
     ) -> Callable[[uia.Control, int], bool]:
-        """根据full_description查找控件的匹配器"""
         target_desc = target_desc.lower()
 
         def matcher(control: uia.Control, _depth: int) -> bool:
@@ -54,7 +45,6 @@ class ControlFinder:
     def class_name_matcher(
         class_name: str, depth: int = 1, exact: bool = False
     ) -> Callable[[uia.Control, int], bool]:
-        """根据ClassName查找控件的匹配器"""
         class_name = class_name.lower()
 
         def matcher(control: uia.Control, _depth: int) -> bool:
@@ -67,14 +57,10 @@ class ControlFinder:
 
 
 class JianyingController:
-    """剪映控制器"""
-
     app: uia.WindowControl
-    """剪映窗口"""
     app_status: Literal["home", "edit", "pre_export"]
 
     def __init__(self, keep_topmost: bool = True):
-        """初始化剪映控制器, 此时剪映应该处于目录页"""
         self.keep_topmost = keep_topmost
         self.get_window(topmost=keep_topmost)
 
@@ -87,26 +73,10 @@ class JianyingController:
         framerate: Optional[ExportFramerate] = None,
         timeout: float = 1200,
     ) -> None:
-        """导出指定的剪映草稿, **目前仅支持剪映6及以下版本**
-
-        **注意: 需要确认有导出草稿的权限(不使用VIP功能或已开通VIP), 否则可能陷入死循环**
-
-        Args:
-            draft_name (`str`): 要导出的剪映草稿名称
-            output_path (`str`, optional): 导出路径, 支持指向文件夹或直接指向文件, 不指定则使用剪映默认路径.
-            resolution (`Export_resolution`, optional): 导出分辨率, 默认不改变剪映导出窗口中的设置.
-            framerate (`Export_framerate`, optional): 导出帧率, 默认不改变剪映导出窗口中的设置.
-            timeout (`float`, optional): 导出超时时间(秒), 默认为20分钟.
-
-        Raises:
-            `DraftNotFound`: 未找到指定名称的剪映草稿
-            `AutomationError`: 剪映操作失败
-        """
         print(f"开始导出 {draft_name} 至 {output_path}")
         self.get_window()
         self.switch_to_home()
 
-        # 点击对应草稿
         draft_name_text = self.app.TextControl(
             searchDepth=2,
             Compare=ControlFinder.desc_matcher(f"HomePageDraftTitle:{draft_name}", exact=True),
@@ -119,7 +89,6 @@ class JianyingController:
         time.sleep(10)
         self.get_window()
 
-        # 点击导出按钮
         export_btn = self.app.TextControl(
             searchDepth=2, Compare=ControlFinder.desc_matcher("MainWindowTitleBarExportBtn")
         )
@@ -129,7 +98,6 @@ class JianyingController:
         time.sleep(10)
         self.get_window()
 
-        # 获取原始导出路径（带后缀名）
         export_path_sib = self.app.TextControl(
             searchDepth=2, Compare=ControlFinder.desc_matcher("ExportPath")
         )
@@ -139,7 +107,6 @@ class JianyingController:
         assert export_path_text is not None
         export_path = export_path_text.GetPropertyValue(30159)
 
-        # 设置分辨率
         if resolution is not None:
             setting_group = self.app.GroupControl(
                 searchDepth=1,
@@ -162,7 +129,6 @@ class JianyingController:
             resolution_item.Click(simulateMove=False)
             time.sleep(0.5)
 
-        # 设置帧率
         if framerate is not None:
             setting_group = self.app.GroupControl(
                 searchDepth=1,
@@ -185,7 +151,6 @@ class JianyingController:
             framerate_item.Click(simulateMove=False)
             time.sleep(0.5)
 
-        # 点击导出
         export_btn = self.app.TextControl(
             searchDepth=2, Compare=ControlFinder.desc_matcher("ExportOkBtn", exact=True)
         )
@@ -194,7 +159,6 @@ class JianyingController:
         export_btn.Click(simulateMove=False)
         time.sleep(5)
 
-        # 等待导出完成
         st = time.time()
         while True:
             self.get_window()
@@ -214,19 +178,16 @@ class JianyingController:
             time.sleep(1)
         time.sleep(2)
 
-        # 回到目录页
         self.get_window()
         self.switch_to_home()
         time.sleep(2)
 
-        # 复制导出的文件到指定目录
         if output_path is not None:
             shutil.move(export_path, output_path)
 
         print(f"导出 {draft_name} 至 {output_path} 完成")
 
     def switch_to_home(self) -> None:
-        """切换到剪映主页"""
         if self.app_status == "home":
             return
         if self.app_status != "edit":
@@ -237,7 +198,6 @@ class JianyingController:
         self.get_window(topmost=self.keep_topmost)
 
     def get_window(self, *, topmost: Optional[bool] = None) -> None:
-        """寻找剪映窗口，并按需置顶"""
         if topmost is None:
             topmost = self.keep_topmost
         if hasattr(self, "app") and self.app.Exists(0):
@@ -247,7 +207,6 @@ class JianyingController:
         if not self.app.Exists(0):
             raise AutomationError("剪映窗口未找到")
 
-        # 寻找可能存在的导出窗口
         export_window = self.app.WindowControl(searchDepth=1, Name="导出")
         if export_window.Exists(0):
             self.app = export_window
@@ -257,7 +216,6 @@ class JianyingController:
         self.app.SetTopmost(bool(topmost))
 
     def release_topmost(self) -> None:
-        """取消窗口置顶，避免自动化结束后持续抢占前台。"""
         if hasattr(self, "app") and self.app.Exists(0):
             self.app.SetTopmost(False)
 

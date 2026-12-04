@@ -1,9 +1,3 @@
-"""跨进程计数槽位：限制同时占用 GPU 会话、视觉模型等共享资源的调用数。
-
-每个槽位是 ``<slot_dir>/<name>.<i>.lock`` 文件上的一把独占字节锁。锁随文件句柄
-释放，进程崩溃时由操作系统自动回收，不会留下需要人工删除的"死锁文件"。
-同一进程里的多个线程各自打开句柄，同样互斥。
-"""
 from __future__ import annotations
 
 import os
@@ -72,8 +66,6 @@ def env_float(name: str, default: float, *, minimum: float = 0.0) -> float:
 
 
 class SlotHandle:
-    """``acquired`` 为 False 表示排队超时，调用方应走降级路径。"""
-
     def __init__(self, name: str, index: Optional[int], waited: float):
         self.name = name
         self.index = index
@@ -88,7 +80,6 @@ class SlotHandle:
 def slot(name: str, capacity: int, *, timeout: float = 120.0,
          poll: float = 0.2, slot_dir: Optional[Path] = None,
          prefer_high: bool = False, first_index: int = 0) -> Iterator[SlotHandle]:
-    """占用 ``name`` 资源的一个槽位。``capacity<=0`` 表示不限流，直接放行。"""
     if capacity <= 0:
         yield SlotHandle(name, -1, 0.0)
         return

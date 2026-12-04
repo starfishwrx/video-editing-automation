@@ -1,11 +1,6 @@
-"""文字出场动画元数据"""
-
 from .effect_meta import EffectEnum, AnimationMeta
 
 class TextOutro(EffectEnum):
-    """文字出场动画, 默认时长为0.5秒"""
-
-    # 免费特效
     右上弹出             = AnimationMeta("右上弹出", False, 0.500, "7076006676951732767", "1631524", "7b65a6e8a2ef7015dc780dec3524af60")
     右下擦除             = AnimationMeta("右下擦除", False, 0.500, "7090146831836910110", "1729286", "5e99fcba0a90d5bde52a85e034469aea")
     向上擦除             = AnimationMeta("向上擦除", False, 0.500, "6774625752794010115", "1644609", "d9b04e37f86d6b5cf456f396648e11d4")
@@ -58,7 +53,6 @@ class TextOutro(EffectEnum):
     随机弹跳             = AnimationMeta("随机弹跳", False, 0.500, "7026617357300666893", "1644665", "c260caa85b16e7d471ddeb2015cdf3f3")
     随机飞出             = AnimationMeta("随机飞出", False, 0.500, "6872642497013617159", "1644644", "d1292de2cfc57d0ca12fdbafb4e0bca2")
 
-    # 付费特效
     二段缩放             = AnimationMeta("二段缩放", True, 1.500, "7238519014866031162", "14394793", "bc54fc23dff39b105104f5bb15043ff9")
     发光闪出             = AnimationMeta("发光闪出", True, 1.800, "7308275717505028617", "32281161", "980fe827d603f3785e69854b6e5967a4")
     叠影并出             = AnimationMeta("叠影并出", True, 1.000, "7259634082760364603", "19101496", "1cc4801fbe64f100872abd1d502ac121")

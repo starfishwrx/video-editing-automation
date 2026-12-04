@@ -1,4 +1,3 @@
-"""Synthetic main-consumer tests; no model calls or real media inspection."""
 import contextlib
 import io
 import json
@@ -295,7 +294,7 @@ class VisualQcResponseContractTests(unittest.TestCase):
             return True
 
         def model(vision, sheet, prompt, output, **kwargs):
-            self.assertEqual(len(prepared), 4)  # Overall evidence plus all three batch sheets.
+            self.assertEqual(len(prepared), 4)
             with lock:
                 state["active"] += 1
                 state["peak"] = max(state["peak"], state["active"])

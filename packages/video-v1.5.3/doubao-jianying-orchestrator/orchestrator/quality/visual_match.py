@@ -1,10 +1,3 @@
-"""Deterministic final-cut evidence coverage checks.
-
-Semantic labels are produced by the storyboard analysis step.  This module
-checks the part the runtime can prove without guessing: every labelled source
-evidence interval is valid, has an extracted frame artifact, and remains
-inside the final source window after stability/audio trimming.
-"""
 from __future__ import annotations
 
 import json
@@ -23,7 +16,6 @@ def _number(value: Any, default: float = 0.0) -> float:
 
 
 def normalize_intervals(value: Any) -> list[dict[str, Any]]:
-    """Normalize evidence_intervals into {start,end,frame_path,claim} records."""
     if value is None:
         return []
     if isinstance(value, dict):
@@ -54,7 +46,6 @@ def _frame_path(item: dict[str, Any]) -> str:
 
 
 def _extract_frame(ffmpeg: str | None, video: str, timestamp: float, output: Path) -> bool:
-    """Extract one evidence frame when the analysis supplied no path."""
     if not ffmpeg:
         return False
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -70,7 +61,6 @@ def _extract_frame(ffmpeg: str | None, video: str, timestamp: float, output: Pat
 def validate_source_intervals(segments: list[dict[str, Any]], *, probe: Callable[[str], dict],
                               report_dir: Path, ffmpeg: str | None,
                               require_intervals: bool = True) -> dict[str, Any]:
-    """Validate source evidence and materialize one frame per evidence interval."""
     issues: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     for index, item in enumerate(segments or [], 1):
@@ -115,9 +105,6 @@ def validate_source_intervals(segments: list[dict[str, Any]], *, probe: Callable
             else:
                 frame_ok = False
             if not frame_ok and valid:
-                # Cached observations can refer to a deleted temporary frame.
-                # Re-extract the same audited timestamp from the still-bound
-                # source; this restores an image artifact, not a new model verdict.
                 frame_path = report_dir / "visual_evidence_frames" / f"shot_{index:03d}_{n:02d}.jpg"
                 stamp = _number(interval.get("frame_time"), (start + end) / 2.0)
                 if not start <= stamp <= end:
@@ -140,14 +127,12 @@ def validate_source_intervals(segments: list[dict[str, Any]], *, probe: Callable
                                "frame_recreated": recreated})
         records.append({"index": index, "video": str(item.get("video", "")),
                         "text": text, "evidence_intervals": normalized,
-                        # 被分析过的场景窗口边界，供最终切片做「不得越界」校验。
                         "scene_source_start": item.get("scene_source_start"),
                         "scene_source_end": item.get("scene_source_end")})
     return {"ok": not issues, "issues": issues, "records": records}
 
 
 def validate_final_windows(segments: list[dict[str, Any]], source_records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Ensure every evidence interval is contained in the final source window."""
     issues: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
     by_index = {int(r.get("index")): r for r in source_records}
@@ -177,10 +162,6 @@ def validate_final_windows(segments: list[dict[str, Any]], source_records: list[
         missed = []
         for interval in intervals:
             istart, iend = _number(interval.get("start")), _number(interval.get("end"))
-            # v1.3.24：由「已审核帧邻域」派生的区间，真正被审核的只有那一帧，
-            # 所以按**帧**判是否被剪掉；区间宽度可能大于切片（短句的配音比邻域还短），
-            # 要求覆盖整个区间会把本来正确的切片误判为剪掉了证据。
-            # AI/上游明确给出时间段的区间仍然是原样的整段覆盖校验。
             if interval.get("evidence_source") == "audited_frame_neighborhood" and interval.get("frame_time") is not None:
                 frame_ts = _number(interval.get("frame_time"))
                 if frame_ts < start - 0.02 or frame_ts > end + 0.02:
@@ -190,8 +171,6 @@ def validate_final_windows(segments: list[dict[str, Any]], source_records: list[
             if istart < start - 0.02 or iend > end + 0.02:
                 missed.append({"start": istart, "end": iend,
                                "frame_path": interval.get("frame_path")})
-        # v1.3.24（用户定案）：切片不但要套住证据区间，还不能越出**被分析过的场景窗口**
-        # ——不得播到没有抽帧审核过的画面上去。占位兜底仍会校验，缺边界时跳过。
         outside = None
         scene_start = rec.get("scene_source_start")
         scene_end = rec.get("scene_source_end")

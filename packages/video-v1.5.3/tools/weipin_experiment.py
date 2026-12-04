@@ -68,7 +68,6 @@ def main(argv=None):
         save(a.output,artifact)
         result={"status":"ROLES_CLASSIFIED","groups":candidate_groups(timeline,rows,contract_for(manifest))}
     elif a.stage=="observe":
-        # Scope rejection happens before normalization or any paid request.
         if str(a.source.resolve())not in {str(Path(s).resolve())for s in manifest["material_sources"]}:
             raise ValueError("EXPERIMENT_SOURCE_OUTSIDE_TASK")
         a.report_dir.mkdir(parents=True,exist_ok=False)

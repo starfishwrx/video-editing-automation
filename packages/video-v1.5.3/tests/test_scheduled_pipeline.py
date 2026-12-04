@@ -1,4 +1,3 @@
-"""Offline scheduling tests; no model, generation, delivery or task registration."""
 from __future__ import annotations
 
 import json
@@ -70,7 +69,6 @@ class ScheduledPipelineTests(unittest.TestCase):
             row = scheduled.run_once(self.queue, self.work, dry_run=True)["tasks"][0]
             self.assertEqual((row["stage"], row["reason"]), ("build", "NEW_TASK"))
             destinations.append(row["revision_work_root"])
-        # Equivalent top-level and nested product directions share the same revision.
         self.assertEqual(destinations[2], destinations[4])
         self.assertEqual(len(set(destinations)), len(destinations) - 1)
         with patch.dict(os.environ, {"JY_REMARK_FIELD": "VisualInstruction"}):
@@ -416,7 +414,6 @@ class ScheduledPipelineTests(unittest.TestCase):
 
     @unittest.skipUnless(POWERSHELL, "PowerShell is unavailable")
     def test_install_script_constructs_hidden_task_without_real_registration(self):
-        # Execute a copy with scheduler commands shadowed by inert functions.
         text = (ROOT / "scripts/install_pipeline_task.ps1").read_text(encoding="utf-8")
         text = text.replace("[Security.Principal.WindowsIdentity]::GetCurrent().Name", "'offline-user'")
         script = self.root / "install_fixture.ps1"
@@ -440,8 +437,6 @@ function Register-ScheduledTask { param($TaskName,$Action,$Trigger,$Settings,$Pr
         self.assertEqual(result["trigger"]["interval"], 5)
         self.assertEqual(result["settings"]["instances"], "IgnoreNew")
         if os.name == "nt":
-            # Run exactly the generated Windows command line with dry-run
-            # added. Scheduler functions above remain inert and unregistered.
             self.queue = self.work / "batch_queue.json"
             self.work.mkdir(parents=True, exist_ok=True)
             self.queue_tasks([{"record_id": "offline"}])

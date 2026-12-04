@@ -1,4 +1,3 @@
-"""观察、包装规格、购买量感和物理功能合同的正反边界；无需模型或媒体。"""
 import sys
 from pathlib import Path
 import unittest

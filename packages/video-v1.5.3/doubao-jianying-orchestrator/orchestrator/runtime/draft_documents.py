@@ -1,4 +1,3 @@
-"""Read the active draft format; never fall back from native to stale plaintext."""
 from __future__ import annotations
 import importlib.util
 import json
@@ -9,7 +8,6 @@ MARKER = 'headless-production.json'
 
 
 def native_backend():
-    # Also loaded by the acceptance contract as a standalone file.
     spec = importlib.util.spec_from_file_location('_video_headless_runtime', Path(__file__).with_name('headless.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -21,11 +19,6 @@ def is_native(root):
 
 
 def _plaintext_active_timeline(root: Path) -> dict:
-    """Read the desktop timeline index only when its active document is plaintext.
-
-    A root ``draft_info.json`` can survive after Jianying encrypts the timeline
-    actually being edited. That sidecar must not certify the draft.
-    """
     try:
         project = json.loads((root / 'Timelines' / 'project.json').read_text(encoding='utf-8-sig'))
         timeline_id = project.get('main_timeline_id') if isinstance(project, dict) else None
@@ -43,8 +36,6 @@ def documents(root, *, require_literal=True):
     root = Path(root)
     if is_native(root):
         return native_backend().inspect(root, require_literal=require_literal)
-    # Unknown migrated drafts remain unsupported; a plaintext root sidecar
-    # cannot establish the content of an encrypted active timeline.
     active = root / 'Timelines' / 'project.json'
     if active.is_file():
         timeline = _plaintext_active_timeline(root)

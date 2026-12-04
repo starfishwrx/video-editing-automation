@@ -1,4 +1,3 @@
-"""Task-directed observations. Search hints never become acceptance evidence."""
 from __future__ import annotations
 
 import json
@@ -165,8 +164,6 @@ def _phase_observation(prompt, path, sheet, shot, request):
     except ValueError as error:
         if str(error) != 'PAPER_REVIEW_PROTECTED_PHASE_ACCELERATED':
             raise
-    # A contradictory permission is a malformed response, not a bad picture.
-    # Re-observe once; never silently flip permissions or promote an old result.
     retry = Path(path).with_name(Path(path).stem + '-phase-schema-retry.json')
     correction = ('\n上次响应有格式矛盾：key_action/result 的 can_speed 被标为true。'
         'can_speed表示是否允许后续加速，不是对画面当前速度的描述。请重新看同一附图，'
@@ -197,7 +194,6 @@ def review(manifest, request, shot, media, directory):
                 'observation':quality['information_point'],'shot_usability':{**quality,'relation':'uncertain'},
                 'usability':gate,'supported_ids':[],'source_identity':media['before'],
                 'reviewed_window_us':{'start':round(media['start']*1e6),'end':round(media['end']*1e6)},'sheet':str(media['sheet'])}
-    # The observer never sees target narration duration or a proposed speed.
     context = {"product": manifest["product"], "sentence": request["text"], "checks": request["checks"],
         'display_goal':request.get('display_goal','visible_feature'),
         "require_action": request["require_action"], "require_result": request["require_result"],

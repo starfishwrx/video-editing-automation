@@ -1,4 +1,3 @@
-"""Load the separately installed, source-pinned native backend without UI use."""
 from __future__ import annotations
 
 import ast
@@ -53,7 +52,6 @@ def backend():
 
 
 def _prepare_media_tools(media=None):
-    """Use the same discovery as the engine and make it visible to the backend."""
     from . import platform_env
 
     for key in ('FFMPEG_BIN', 'FFPROBE_BIN'):
@@ -76,9 +74,6 @@ def _prepare_media_tools(media=None):
             raise ValueError('HEADLESS_EXECUTABLE_UNUSABLE:' + tool)
         paths[tool] = path
 
-    # Native backend invokes the command names; bind both to the binaries the
-    # engine actually selected. Refuse conflicting directories or renamed tools
-    # instead of claiming readiness for a different executable.
     current = os.environ.get('PATH', '')
     parents = list(dict.fromkeys(str(paths[name].parent) for name in ('ffmpeg', 'ffprobe')))
     for order in (parents, list(reversed(parents))):
@@ -135,7 +130,6 @@ def preflight(manifest=None, *, media=None):
 
 
 def production_environment_report(base_report, manifest=None):
-    """Combine cached toolchain facts with a fresh check of the selected writer."""
     report = {**base_report, 'profile': 'production',
               'base_ready': bool(base_report.get('ready')),
               'hints': list(base_report.get('hints') or [])}

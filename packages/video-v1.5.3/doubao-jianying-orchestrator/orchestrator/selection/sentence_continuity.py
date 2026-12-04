@@ -1,4 +1,3 @@
-"""Bounded joint review after short complete single-sentence alternatives fail."""
 from __future__ import annotations
 
 import copy
@@ -14,7 +13,6 @@ def _member_reviews(plan, sentence):
 
 
 def _anchors(plan, members, index, shots, rejected):
-    """Retrieve joint-review windows; these anchors never certify a member."""
     histories = {s["index"]: list(_member_reviews(plan, s)) + [
         r for r in plan.get("window_reviews", {}).values()
         if r.get("sentence_index") == s["index"] and not r.get("continuity_key")] for s in members}
@@ -35,9 +33,6 @@ def _anchors(plan, members, index, shots, rejected):
             windows = [ev for r in reviewed for ev in r[sid]["evidence_intervals_us"]]
             if novel(sid, windows):
                 yield sid, windows
-    # A failed sentence can supply an already observed compact anchor while a
-    # neighbour has never seen that source. Only a NEW full joint pixel review
-    # may establish the neighbour's phase; known negative observations still bar it.
     anchors = [r for r in plan.get("window_reviews", {}).values()
         if r.get("sentence_index") == index and not r.get("continuity_key")] + list(
             _member_reviews(plan, next(s for s in members if s['index'] == index)))
@@ -88,7 +83,6 @@ def _reserved_presentation(context, reserved, source_limit):
 
 
 def clear_conflicting_presentations(manifest, plan):
-    """Reserve claim evidence before filler, then prefer the earlier group."""
     reserved = []
     for key, context in sorted(_selected_presentations(plan), key=lambda pair: (
             not any(m.get('kind') == 'selling_point' for m in pair[1]['members']),
@@ -103,7 +97,6 @@ def clear_conflicting_presentations(manifest, plan):
 
 
 def proposals(manifest, analysis, plan, index, narration_timing, *, prefer_forward=False):
-    """Shared candidate IDs retrieve possibilities; only joint pixels certify them."""
     from .ai_editor import qc_rejected_shots
     rejected = qc_rejected_shots(manifest)
     shots = {s["shot_id"]: s for s in analysis["shots"]}
@@ -230,7 +223,6 @@ basis只允许editorial_fit、visible_result、readable_label、product_display�
 
 
 def install(plan, key, group):
-    """Store new observations separately; original wide-window facts stay untouched."""
     if continuity.is_experiment(group):
         from .experiment_groups import install as install_experiment
         return install_experiment(plan, key, group)
@@ -270,7 +262,6 @@ def validate_plan(manifest, analysis, plan, narration_timing):
         if continuity.is_experiment(group):
             from . import experiment_groups
             experiment_groups.validate_plan(manifest, analysis, plan, group, narration_timing)
-            # Compare every member, regardless of which row leads to this group.
             for index, target in experiment_groups.selected_rows(key, group).items():
                 current = next(r for r in plan["rows"] if r["index"] == index)
                 if current != target:
@@ -344,8 +335,6 @@ def repair(manifest, analysis, plan, directory, failure, narration_timing, *, me
             if other_index is None or other_index in members:
                 if not str(other).startswith(("AI_EDITOR_REPEATED_SOURCE_WINDOW:", "AI_EDITOR_SOURCE_REUSE_LIMIT:")):
                     continue
-                # The public error shows only the first conflict. A hidden
-                # group/structure conflict must not ride along with this exception.
                 try:
                     checked = editor._assemble(manifest, analysis, trial, narration_timing=narration_timing,
                                                verify_sources=True, validate_sequence=False)

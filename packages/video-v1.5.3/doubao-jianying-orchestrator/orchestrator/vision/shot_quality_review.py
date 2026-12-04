@@ -1,4 +1,3 @@
-"""Observe readability before seeing narration or a semantic match verdict."""
 import json
 from pathlib import Path
 

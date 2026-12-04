@@ -1,4 +1,3 @@
-"""Per-host material capacity profiles and pre-write admission control."""
 from __future__ import annotations
 
 import hashlib
@@ -16,16 +15,11 @@ from .platform_env import jianying_installation_report
 
 PROFILE_VERSION = 1
 MIN_SAFE_SOURCE_LIMIT = 13
-# Resource policy for an interactive JianYing session.  Between the soft and
-# critical limits we keep working at the lowest concurrency; only the
-# critical limit blocks a task because continuing can make the editor hang or
-# leave a partial draft.
 SOFT_MEMORY_LIMIT = 1024 * 1024 * 1024
 CRITICAL_MEMORY_LIMIT = 256 * 1024 * 1024
 
 
 def _memory_bytes() -> tuple[int, int]:
-    """Return total and currently available physical memory without psutil."""
     if sys.platform.startswith("win"):
         try:
             import ctypes
@@ -109,8 +103,6 @@ def create_profile(*, last_passing_count: int, storage_path: Path, samples: list
 
 def profile_state(profile: dict | None, *, storage_path: Path) -> tuple[str, dict]:
     current = host_fingerprint(storage_path)
-    # Do not begin an expensive task merely because a profile is absent. The
-    # current machine state is a harder safety bound than calibration history.
     if current["memory_available_bytes"] and current["memory_available_bytes"] < CRITICAL_MEMORY_LIMIT:
         return "resource_pressure", current
     if not profile:
@@ -120,16 +112,12 @@ def profile_state(profile: dict | None, *, storage_path: Path) -> tuple[str, dic
         return "stale", current
     saved_free = int(saved.get("disk_free_bytes", 0) or 0)
     current_free = int(current.get("disk_free_bytes", 0) or 0)
-    # Normal temp files change free space. Recalibrate only after a meaningful
-    # reduction, where the prior throughput result no longer represents this
-    # machine's available I/O headroom.
     if saved_free and current_free < min(saved_free * 0.6, saved_free - 5 * 1024 ** 3):
         return "stale", current
     return "ready", current
 
 
 def resource_snapshot(storage_path: Path | None = None) -> dict:
-    """A portable, best-effort telemetry sample used by calibration/task logs."""
     total, available = _memory_bytes()
     install = jianying_installation_report()
     root = Path(storage_path or Path.home())

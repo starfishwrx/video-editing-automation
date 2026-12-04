@@ -1,22 +1,3 @@
-"""场景规则后处理（v1.5.2，卫品指令）。
-
-选镜（``match_manifest``）完成后，对命中场景规则的句子重新定窗：
-
-* ``split_speed``（吸水实验）：同一条素材拆成「倒水 / 吸收 / 擦拭」三段，各段不同倍速，
-  三段均可按需加速且必须可辨，整组时长对齐配音；连续几句都在讲
-  吸水时，这几句合起来演一遍实验，按句子边界切给各句；
-* ``full_window``（撕包装、透灯光、荧光测试、正面指产品）：窗口必须盖住完整动作，
-  允许在规则给出的范围内倍速；``text_forces_visual``（拆包）文案命中就要动作画面，
-  选中的是袋面静态时换带动作的候选或素材池镜头，换不到保留原镜头记 SCENE_NO_FOOTAGE；
-  拆包配置了 ``group_*`` 时与吸水一样可跨相邻句连续播完同一条拆包动作，单句够用则不硬并；
-* ``single_shot``（背标）：一个镜头盖住整句，不拼接，最慢 0.85 倍；
-* ``require_visual``（面层）：口播提到面层时，镜头必须看得到面层。
-
-选中的镜头满足不了，就按推荐顺序换候选；都不行时，动作确实放不进这句话的在预览稿留黑屏
-（SCENE_ACTION_TOO_LONG），素材池里根本没有该场景画面的（SCENE_NO_FOOTAGE）同样留黑；正式稿保留
-原镜头并记录。吸水实验缺任一阶段记未满足，正式稿须通过三阶段联合复核。
-所有处理结果写进 ``scene_rules_report.json``。
-"""
 from __future__ import annotations
 
 import json
@@ -75,14 +56,9 @@ def _range(spec: Any, default: tuple[float, float] = (1.0, 1.0)) -> tuple[float,
     return default
 
 
-# ── 单镜定窗 ───────────────────────────────────────────────────────────
 def solve_single(shot: dict[str, Any], *, audio_us: int, manifest: dict[str, Any],
                  speed_range: tuple[float, float],
                  evidence: Optional[tuple[float, float]] = None) -> tuple[Any, list[float]]:
-    """按场景要求求一个单镜窗口。返回 ``(WindowSolution, [head_guard_s, tail_guard_s])``。
-
-    证据区间来自相位打点时，保护区缩到不越过动作起止点，避免把倒水的第一帧当废料裁掉。
-    """
     scene_in, scene_out = _number(shot.get("source_start")), _number(shot.get("source_end"))
     head, tail = _head_guard_us(manifest), _tail_guard_us(manifest)
     if evidence is not None:
@@ -101,10 +77,8 @@ def solve_single(shot: dict[str, Any], *, audio_us: int, manifest: dict[str, Any
     return timing_contract.solve_window(request), [round(head / US, 6), round(tail / US, 6)]
 
 
-# ── 吸水实验：同源三段不同倍速 ─────────────────────────────────────────
 def plan_split(shot: dict[str, Any], phases: dict[str, list[float]], scene: dict[str, Any], *,
                audio_us: int, manifest: dict[str, Any]) -> dict[str, Any]:
-    """Fit the three observed stages to narration. Joint event review certifies the final cuts."""
     from ..selection.experiment_retiming import fit_group
     names = [p["name"] for p in scene["phases"]]
     if names != ["pour", "absorb", "wipe"] or any(name not in phases for name in names):
@@ -123,7 +97,6 @@ def plan_split(shot: dict[str, Any], phases: dict[str, list[float]], scene: dict
         if ranges:
             if start < ranges[-1]["start"]:
                 return {"ok": False, "reason": SCENE_ACTION_INCOMPLETE}
-            # Sparse source observations may share one boundary sample.
             start = max(start, ranges[-1]["end"])
         frames = 19 if name == "wipe" else 2
         minimum = math.ceil(frames * US / fps)
@@ -153,11 +126,6 @@ def plan_split(shot: dict[str, Any], phases: dict[str, list[float]], scene: dict
 
 def slice_plan(plan: dict[str, Any], member_us: list[int], *, fps: float,
                limit_us: Optional[int] = None) -> Optional[list[list[dict[str, Any]]]]:
-    """把整组的「倒水 → 吸收 → 擦拭」按句子边界切开，每句拿到同一条素材上连续的一段或几段。
-
-    相位切点离句子切点不到一帧时对齐到句子切点，免得切出不足一帧的碎片。
-    素材终点超过 ``limit_us`` 或切不开时返回 None。
-    """
     parts = [dict(p) for p in plan.get("parts") or []]
     bounds, acc = [], 0
     for value in member_us:
@@ -204,7 +172,6 @@ def _tail_guard_us(manifest: dict[str, Any]) -> int:
     return timing_contract.us_of(manifest.get("tail_trim_s"), timing_contract.DEFAULT_TAIL_GUARD_US)
 
 
-# ── 段落字段 ──────────────────────────────────────────────────────────
 _SHOT_FIELDS = ("description", "visual_description", "visual_tags", "evidence_tags",
                 "action", "object", "result", "role", "evidence_strength", "analysis_confidence",
                 "has_subject", "readable_claims", "pointing_to_text", "explicit_pointing",
@@ -300,7 +267,6 @@ def _split_update(seg: dict[str, Any], shot: dict[str, Any], parts: list[dict[st
     return update
 
 
-# ── 主流程 ────────────────────────────────────────────────────────────
 def _contract(seg: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
     from . import demo_actions
     text = str(seg.get("text") or "")
@@ -326,24 +292,21 @@ def _candidates(seg: dict[str, Any], rec: dict[str, Any], shots_by_id: dict[str,
                 or (contract and not demo_actions.shot_fit(shot, contract))):
             continue
         swaps.append((shot, True))
-    # 展示句换镜时，别的任务用得少的排前面（候选原本按 AI 分排，排序稳定）。
     swaps.sort(key=lambda item: _other_uses(item[0], contract, others))
     return out + swaps
 
 
 def _source_budget(manifest: dict[str, Any]) -> int:
-    """整稿最多几个素材文件：选镜上限和本机容量校准的安全上限取小的（引擎按后者拦）。"""
     limit = max(1, int(manifest.get("max_final_materials", 24) or 24))
     try:
         from ..runtime import capacity
         safe = int((capacity.load_profile() or {}).get("safe_source_limit") or 0)
-    except Exception:  # noqa: BLE001 —— 没校准过就只按选镜上限
+    except Exception:  # noqa: BLE001
         safe = 0
     return min(limit, safe) if safe > 0 else limit
 
 
 def _source_clash(segments: list, position: int, video: str, budget: int) -> str:
-    """换上这个素材会不会和别的句子同名（素材库里同一文件常有几份拷贝），或让整稿素材数超上限。"""
     others = [s for i, s in enumerate(segments)
               if i != position and isinstance(s, dict) and s.get("video") and not s.get("visual_missing")]
     if Path(video).name.casefold() in {Path(str(s["video"])).name.casefold() for s in others}:
@@ -357,7 +320,6 @@ def _source_clash(segments: list, position: int, video: str, budget: int) -> str
 
 def _other_uses(shot: dict[str, Any], contract: Optional[dict[str, Any]],
                 others: Optional[dict[str, int]]) -> int:
-    """展示句（非效果演示）里这个镜头被别的任务用过几次；演示句不计。"""
     from . import demo_actions
     from ..selection import usage_ledger
     if not others or demo_actions.is_demo_contract(contract):
@@ -369,13 +331,6 @@ def _pool_fill(seg: dict[str, Any], rules: dict[str, Any], shots_by_id: dict[str
                used: set[str], segments: list, limit: int = 8,
                contract: Optional[dict[str, Any]] = None,
                others: Optional[dict[str, int]] = None) -> list[tuple[dict[str, Any], bool]]:
-    """带动作的镜头放不完整、候选也用完时，从素材池找没用过、不带待完成动作的镜头。
-
-    功能句（抽取、不破、湿度、擦拭、冲散……）只取画面主题对得上的，不管是不是补位句；
-    展示句里，补位句（``degraded``）任何镜头都可以，有明确意思的只取画面和文案对得上的
-    （报品牌的句子算产品展示镜头对得上）。跳过已经进成片的镜头和素材文件；开了相似画面去重时，
-    同机位同动作的排后面；展示句里别的任务用得少的靠前；产品展示优先。
-    """
     from . import demo_actions
     from ..selection.shot_analyzer import _candidate_score, _look_key
     text = str(seg.get("text") or "")
@@ -414,7 +369,6 @@ def _pool_fill(seg: dict[str, Any], rules: dict[str, Any], shots_by_id: dict[str
 
 
 def _scene_candidate_rank(scene: dict[str, Any], shot: dict[str, Any]) -> tuple:
-    """截断候选池前先试短的完整过程；最终仍由相位和真实音频窗口认证。"""
     return (not rulepack.shot_extends(scene, shot),
             _number(shot.get("duration"), float("inf")),
             -rulepack.shot_keyword_hits(scene, shot), str(shot.get("shot_id") or ""))
@@ -423,12 +377,6 @@ def _scene_candidate_rank(scene: dict[str, Any], shot: dict[str, Any]) -> tuple:
 def _visual_candidates(scene: dict[str, Any], candidates: list[tuple[dict[str, Any], bool]],
                        shots_by_id: dict[str, dict], used: set[str], segments: list, position: int,
                        contract: Optional[dict[str, Any]] = None) -> list[tuple[dict[str, Any], bool]]:
-    """文案强制要动作画面的规则（拆包）：只留带撕开/取出动作的换镜候选，并从素材池补几条。
-
-    排序：同一条素材拆完接着展开看面层的最前，其次其他带动作的，原镜头若只是袋面静态排最后
-    （留着它只为在报告里记下为什么换掉）。素材池按 ``pool_search_limit``（默认 8）取，
-    跳过已进成片的镜头和别的句子已经用了的素材文件。
-    """
     from . import demo_actions
     seen = {str(shot.get("shot_id")) for shot, _swapped in candidates}
     videos = {str(s.get("video") or "").casefold() for i, s in enumerate(segments)
@@ -458,10 +406,6 @@ def _visual_candidates(scene: dict[str, Any], candidates: list[tuple[dict[str, A
 
 def _plain_swap(seg: dict[str, Any], shot: dict[str, Any], *, manifest: dict[str, Any],
                 audio_us: int, fill: bool = False) -> dict[str, Any]:
-    """换成候选镜头，窗口按常规选镜口径求解（不加场景倍速和保护区覆盖）。
-
-    ``fill``：补位镜不当卖点证据，跟预览补镜一样只罩住审核帧，罩不住再按画面长度摆。
-    """
     from ..selection.shot_analyzer import candidate_evidence_interval, candidate_window, narrow_evidence
     probes: list[tuple[dict[str, Any], Optional[dict[str, Any]]]] = [(shot, None)]
     if fill:
@@ -507,7 +451,6 @@ def _plain_swap(seg: dict[str, Any], shot: dict[str, Any], *, manifest: dict[str
 def _settled_plan(seg: dict[str, Any], shot: dict[str, Any], action_end: float, *, audio_us: int,
                   manifest: dict[str, Any], speed_range: tuple[float, float],
                   swapped: bool) -> Optional[dict[str, Any]]:
-    """整段动作塞不进这句时，只用动作做完、产品已经定住之后的画面，不切在动作中途。"""
     start = max(_number(shot.get("source_start")), action_end)
     return _outside_plan(seg, shot, {"source_start": start}, "settled", audio_us=audio_us,
                          manifest=manifest, speed_range=speed_range, swapped=swapped)
@@ -526,7 +469,6 @@ def _outside_action(scene: dict[str, Any], seg: dict[str, Any], shot: dict[str, 
 def _lead_in_plan(seg: dict[str, Any], shot: dict[str, Any], action_start: float, *,
                   audio_us: int, manifest: dict[str, Any], speed_range: tuple[float, float],
                   swapped: bool) -> Optional[dict[str, Any]]:
-    """做完之后也没有定住的画面时，用动作开始之前的画面，同样不切在动作中途。"""
     end = min(_number(shot.get("source_end")), action_start)
     return _outside_plan(seg, shot, {"source_end": end}, "lead_in", audio_us=audio_us,
                          manifest=manifest, speed_range=speed_range, swapped=swapped)
@@ -551,11 +493,6 @@ def _outside_plan(seg: dict[str, Any], shot: dict[str, Any], bounds: dict[str, f
 
 def _segment_phases(scene: dict[str, Any], shot: dict[str, Any],
                     contract: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """视觉分析已按时间切好的动作分段里，取和这条规则、这句话主题都对得上的那一段。
-
-    一个镜头常先翻盖、再抽纸、再合盖；「单手一抽」只需要把抽纸那段放完整，
-    不必把整条镜头的动作都塞进这句话。分段边界来自稀疏抽帧，两端各外扩半个抽帧间隔。
-    """
     from . import demo_actions
     from ..vision.vision_analyzer import SAMPLE_STEP_S, segment_completed
     phases = scene.get("phases") or []
@@ -568,13 +505,10 @@ def _segment_phases(scene: dict[str, Any], shot: dict[str, Any],
 
     extend_words = [w for w in scene.get("extend_keywords") or [] if w]
     if (contract or {}).get("topics") and not extend_words:
-        # 功能句只认演这句主题的那段；找不到就交给相位打点，不拿别的动作顶替。
         hits = demo_actions.topic_segments(shot, contract)
     else:
-        # 拆包句即使同时讲面层，也要先盖住撕开/取出那段，不能只放面层或袋面静态。
         scene_words = [w for w in scene.get("shot_keywords") or [] if w]
         hits = [row for row in rows if any(w in row_text(row) for w in scene_words)]
-    # 只有写明结果的段才算做完；进行中的段交给相位打点去认证，不在这里造 complete。
     hits = [row for row in hits if segment_completed(row)]
     if not hits:
         return None
@@ -582,7 +516,6 @@ def _segment_phases(scene: dict[str, Any], shot: dict[str, Any],
     start, end = _number(hits[0].get("start")), _number(hits[0].get("end"))
     action_end = end
     if extend_words:
-        # 同一条素材拆完紧接着展开看面层：窗口连着放到面层展示；放不下时 tight 只留拆包段。
         for row in sorted(rows, key=lambda r: _number(r.get("start"))):
             row_start, row_end = _number(row.get("start")), _number(row.get("end"))
             if row_start < start or row_end <= end:
@@ -615,12 +548,9 @@ def _plan_for(scene: dict[str, Any], seg: dict[str, Any], shot: dict[str, Any], 
             return {"ok": True, "update": {}}
         return _plain_swap(seg, shot, manifest=manifest, audio_us=audio_us)
     if scene.get("text_forces_visual") and not rulepack.shot_has_visual(scene, shot):
-        # 拆包句选到的只是袋面静态：不送相位打点，直接换下一个候选。
         return {"ok": False, "reason": SCENE_VISUAL_MISSING}
     if (swapped and not scene.get("text_keywords") and (contract or {}).get("kind") != "functional"
             and rulepack.scene_for({"scenes": [scene]}, str(seg.get("text") or ""), shot) is None):
-        # 展示句换到不含原动作的镜头时，原场景规则不再适用。功能句仍须核实
-        # 对应动作；不能把一个普通替换窗口称作完整演示。
         return _plain_swap(seg, shot, manifest=manifest, audio_us=audio_us)
     if kind == "single_shot":
         rng = _range(speed.get("range"), (0.85, 1.2))
@@ -642,7 +572,6 @@ def _plan_for(scene: dict[str, Any], seg: dict[str, Any], shot: dict[str, Any], 
     if not located.get("complete"):
         name = (scene.get("phases") or [{}])[0].get("name")
         if settled_ok and kind == "full_window" and phases.get(name):
-            # 动作开头没拍全，但做完之后定住的画面还在。
             settled = _outside_action(scene, seg, shot, phases[name], audio_us=audio_us,
                                       manifest=manifest,
                                       speed_range=_range(speed.get("range"), (1.0, 1.6)),
@@ -663,7 +592,6 @@ def _plan_for(scene: dict[str, Any], seg: dict[str, Any], shot: dict[str, Any], 
                                         speed_range=rng, evidence=evidence)
         tight = located.get("tight")
         if not solution.ok and tight and solution.reason in _TOO_LONG:
-            # 外扩是给稀疏抽帧的边界留余量；放不下时用分段本身的起止再试一次。
             evidence = (tight[0], min(_number(shot.get("source_end")), tight[1] + hold))
             solution, guards = solve_single(shot, audio_us=audio_us, manifest=manifest,
                                             speed_range=rng, evidence=evidence)
@@ -681,9 +609,7 @@ def _plan_for(scene: dict[str, Any], seg: dict[str, Any], shot: dict[str, Any], 
     return {"ok": False, "reason": "SCENE_KIND_UNKNOWN"}
 
 
-# ── 吸水实验 / 拆包按句组处理 ─────────────────────────────────────────
 def _scene_uses_groups(scene: dict[str, Any]) -> bool:
-    """``split_speed`` 始终组句；其它场景（如拆包 full_window）配置了 ``group_*`` 才组句。"""
     if scene.get("kind") == "split_speed":
         return True
     return any(k in scene for k in ("group_bridge", "group_min_s", "group_extend_max", "group_max"))
@@ -692,17 +618,6 @@ def _scene_uses_groups(scene: dict[str, Any]) -> bool:
 def _split_groups(segments: list, rules: dict[str, Any],
                   shots_by_id: dict[str, dict], *,
                   category: str = "") -> list[dict[str, Any]]:
-    """连续几句都在讲同一场景动作时，合起来演一遍完整动作，而不是每句各演一遍。
-
-    吸水：文案提到吸水类卖点就要用实验画面；``trigger`` 记录组内是否已有选中镜头本身
-    就是实验画面。拆包：完整撕开/取出动作放不进单句时，联系上下句连续播同一条素材。
-
-    紧跟在组后的效果句（``follow_keywords``）续进组里，它们自己不开组。有画面缺失的句子
-    把组切断。组里夹着不超过 ``group_bridge`` 句别的话、后面还在讲同一场景时一起并进来；
-    整组配音仍短于 ``group_min_s`` 时，顺延后面相邻、没被其他场景（荧光/面层/促销等）占用的
-    句子，最多 ``group_extend_max`` 句。还没用完的顺延名额记在 ``spare``：所有候选都因动作
-    太长放不下时，再逐句借进来重试。单句配音已够 ``group_min_s`` 时不硬并邻居。
-    """
     groups: list[dict[str, Any]] = []
     scenes = list(rules.get("scenes") or [])
     for scene in scenes:
@@ -728,8 +643,6 @@ def _split_groups(segments: list, rules: dict[str, Any],
             return "follow" if rulepack.text_hits_scene(follow, seg.get("text")) else ""
 
         def free(seg: Any) -> bool:
-            # 自己有要证明的卖点（量大锁中央、透气……）时不能当桥接句并进组，
-            # 否则会跟着播倒水段，画面和那句证据对不上。
             if not usable(seg) or any(rulepack.text_hits_scene(o, seg.get("text")) for o in others):
                 return False
             from . import demo_actions
@@ -781,12 +694,10 @@ def _split_groups(segments: list, rules: dict[str, Any],
                    and int(segments[probe].get("audio_duration_us") or 0) > 0):
                 spare.append(probe)
                 probe += 1
-            # 选中镜头本身是否已有该场景画面（拆包 text_forces 时 scene_for 只看文案，不能用来判 trigger）。
             hit = any(
                 rulepack.shot_has_visual(
                     scene, shots_by_id.get(str(segments[p].get("temporary_shot_id") or "")) or {})
                 for p in run if role(segments[p]) == "hit")
-            # full_window 单句无邻句可借时继续走普通单句入口，避免重复占组。
             if (len(run) > 1 or spare
                     or scene.get("id") not in {"fluorescence", "ultra_thin"}):
                 groups.append({"scene": scene, "positions": run, "spare": spare,
@@ -798,12 +709,6 @@ def _split_groups(segments: list, rules: dict[str, Any],
 def _group_candidates(scene: dict[str, Any], members: list[dict[str, Any]], positions: list[int],
                       recs: dict[int, dict], shots_by_id: dict[str, dict],
                       used: set[str]) -> list[tuple[dict[str, Any], str]]:
-    """``[(镜头, 来源)]``：组内各句选中的 → 各句 AI 前三 → 素材池里画面像实验的。
-
-    AI 给吸水句挑的是「吸收效果」或卖点画面，完整拍了倒水→吸收→擦拭的素材常不在前三，
-    所以再按场景画面关键词从整池补几条（`pool_search_limit`，默认 8，按命中词数、时长排）。
-    画面描述里没有任何实验关键词的镜头不送去相位打点。
-    """
     own = {str(m.get("temporary_shot_id") or "") for m in members}
     seen: set[str] = set()
     out: list[tuple[dict[str, Any], str]] = []
@@ -829,7 +734,6 @@ def _group_candidates(scene: dict[str, Any], members: list[dict[str, Any]], posi
             continue
         hits = rulepack.shot_keyword_hits(scene, shot)
         if hits:
-            # 拆包：同一条素材拆完接着展面层的排最前（与单句 _visual_candidates 一致）。
             pool.append(shot)
     pool.sort(key=lambda shot: _scene_candidate_rank(scene, shot))
     limit = max(0, int(scene.get("pool_search_limit", 8) or 0))
@@ -837,8 +741,6 @@ def _group_candidates(scene: dict[str, Any], members: list[dict[str, Any]], posi
     if scene.get("extend_keywords"):
         out.sort(key=lambda item: (not rulepack.shot_extends(scene, item[0]),
                                    item[1] != "selected", item[1] != "top3"))
-    # 先试更短且完整的实验，避免 selected 的几十秒静置尾抢走池里几秒就演完的素材。
-    # 后续仍逐条验证相位完整与窗口可解，短片本身不获得通过资格。
     out.sort(key=lambda item: (
         not rulepack.shot_extends(scene, item[0]) if scene.get("extend_keywords") else False,
         _number(item[0].get("duration"), float("inf")),
@@ -849,7 +751,6 @@ def _group_candidates(scene: dict[str, Any], members: list[dict[str, Any]], posi
 def _plan_full_window_group(scene: dict[str, Any], members: list[dict[str, Any]],
                             shot: dict[str, Any], *, manifest: dict[str, Any],
                             report_dir: Path, locate: Callable[..., dict]) -> dict[str, Any]:
-    """拆包等 full_window：整组配音连续播完同一条素材上的完整动作，再按句切开。"""
     audio = [int(m.get("audio_duration_us") or 0) for m in members]
     if min(audio) <= 0:
         return {"ok": False, "reason": timing_contract.REASON_NO_AUDIO}
@@ -882,7 +783,6 @@ def _plan_full_window_group(scene: dict[str, Any], members: list[dict[str, Any]]
         reason = (SCENE_ACTION_TOO_LONG if solution.reason in _TOO_LONG
                   else solution.reason)
         return {"ok": False, "reason": reason, "detail": solution.detail, "phases": phases}
-    # 句间 pad 计入时间轴；按各句时间轴长度切连续源区间（末句吸收舍入误差）。
     timeline = [a + (pad if i < len(audio) - 1 else 0) for i, a in enumerate(audio)]
     speed = float(solution.speed)
     cursor = int(solution.source_start_us)
@@ -898,7 +798,6 @@ def _plan_full_window_group(scene: dict[str, Any], members: list[dict[str, Any]]
         piece_sol, piece_guards = solve_single(
             shot, audio_us=audio[index], manifest=manifest,
             speed_range=(speed, speed), evidence=piece_evidence)
-        # 连续切段时源区间按倍速四舍五入，可能比句长多 1µs，收 1µs 再试。
         if (not piece_sol.ok and piece_sol.reason in _TOO_LONG and piece_end > cursor + 1):
             piece_evidence = (cursor / US, (piece_end - 1) / US)
             piece_sol, piece_guards = solve_single(
@@ -976,7 +875,7 @@ def _apply_group(group: dict[str, Any], segments: list, *, recs: dict[int, dict]
             try:
                 result = _plan_group(scene, members, shot, manifest=manifest,
                                      report_dir=report_dir, locate=locate)
-            except Exception as exc:  # noqa: BLE001 —— 规则失败不拦整稿，如实记录
+            except Exception as exc:  # noqa: BLE001
                 result = {"ok": False, "reason": f"SCENE_RULE_ERROR:{type(exc).__name__}",
                           "detail": {"error": str(exc)[:300]}}
             attempts.append({"shot_id": shot.get("shot_id"), "source": origin,
@@ -1034,7 +933,6 @@ def _apply_group(group: dict[str, Any], segments: list, *, recs: dict[int, dict]
     if forced and all(r in (SCENE_VISUAL_MISSING, SCENE_SOURCE_DUPLICATE, SCENE_SOURCE_BUDGET)
                       for r in reasons):
         code = SCENE_NO_FOOTAGE
-    # 拆包文案强制画面：没拆包素材时保留原镜头记 unmet，不留黑（与单句路径一致）。
     if preview and code in hard_codes and not forced:
         message = (f"{scene.get('label')}：素材池里没有{scene.get('label')}画面"
                    if code == SCENE_NO_FOOTAGE else
@@ -1096,7 +994,6 @@ def _visual_missing(seg: dict[str, Any], reason: str, code: str) -> dict[str, An
 
 def _sync_visual_missing(matched: dict[str, Any], out_manifest: dict[str, Any],
                          segments: list) -> None:
-    """场景规则留黑的句子也记进选镜报告的留空清单，回执里的留空数才对得上。"""
     items = list(matched.get("visual_missing_matches") or [])
     known = {int(item.get("index") or 0) for item in items if isinstance(item, dict)}
     for position, seg in enumerate(segments):
@@ -1119,7 +1016,6 @@ def _sync_visual_missing(matched: dict[str, Any], out_manifest: dict[str, Any],
 
 def _prefetch_phases(segments: list, rules: dict[str, Any], shots_by_id: dict[str, dict],
                      report_dir: Path, locate: Callable[..., dict]) -> None:
-    """选中镜头里需要相位打点的先并发打一遍，结果进缓存；后面逐句处理时直接命中。"""
     from concurrent.futures import ThreadPoolExecutor
     jobs: dict[tuple[str, str], tuple[dict, dict]] = {}
     for seg in segments:
@@ -1137,7 +1033,7 @@ def _prefetch_phases(segments: list, rules: dict[str, Any], shots_by_id: dict[st
         for future in [pool.submit(locate, shot, scene, report_dir) for shot, scene in jobs.values()]:
             try:
                 future.result()
-            except Exception:  # noqa: BLE001 —— 预热失败不影响逐句处理
+            except Exception:  # noqa: BLE001
                 pass
 
 
@@ -1185,13 +1081,9 @@ def apply(manifest: dict[str, Any], matched: dict[str, Any], analysis: dict[str,
         contract = _contract(seg, manifest)
         text = str(seg.get("text") or "")
         scene = rulepack.scene_for(rules, text, shot)
-        # 功能句（芯体、透气、不磨腿……）不能被「镜头里刚好有人指包装」拐去正面指产品。
         if scene and scene.get("id") == "point_front" and contract.get("kind") == "functional":
             scene = None
         trigger = "text" if scene and scene.get("text_keywords") else "shot"
-        # 品牌、促销、报数量的句子本来就该给外包装（运营反馈「结尾改为产品外包装」），不跟着强制拆包。
-        # 文案已命中荧光/透光等强制场景时也不要被「连续袋面→拆包」抢走
-        # （「不含荧光剂」选中袋面镜头时 fluorescence 以前要对上画面才命中，会被 prior_static_pack 拐走）。
         if ((not scene or not scene.get("text_keywords")) and contract.get("kind") != "functional"
                 and not {"cta", "quantity", "brand"} & set(contract.get("intents") or [])
                 and not any(sc.get("text_forces_visual") and rulepack.text_hits_scene(sc, text)
@@ -1206,15 +1098,11 @@ def apply(manifest: dict[str, Any], matched: dict[str, Any], analysis: dict[str,
             continue
         attempts = []
         applied = None
-        # 文案强制要动作画面、但选中的只是袋面静态：换不到时保留原镜头记 unmet，不留黑。
         forced = bool(scene.get("text_forces_visual")) and not rulepack.shot_has_visual(scene, shot)
         candidates = _candidates(seg, recs.get(index, {}), shots_by_id, used, contract, others)
         if scene.get("text_forces_visual"):
             candidates = _visual_candidates(scene, candidates, shots_by_id, used, segments,
                                             position, contract)
-        # 先在所有候选里找能演完整动作的；都不行再退到「动作做完后定住的画面」；
-        # 最后换素材池里没用过的静态镜头（只由画面触发的规则才换，文案要求的场景不能换走）。
-        # 开了相似画面去重时，和成片里已有画面同机位同动作的换镜候选挪到素材池之后再试。
         repeats: list[tuple[dict[str, Any], bool]] = []
         if rules.get("avoid_similar_shots"):
             from ..selection.shot_analyzer import _look_key
@@ -1223,7 +1111,6 @@ def apply(manifest: dict[str, Any], matched: dict[str, Any], analysis: dict[str,
             repeats = [c for c in candidates if c[1] and _look_key(c[0]) in looks]
             candidates = [c for c in candidates if c not in repeats]
         stages = [(False, candidates, "")]
-        # settled / lead_in / pool_fill 只允许预览返工；formal 必须完整动作或 unmet。
         if preview and scene.get("settled_fallback"):
             stages.append((True, candidates, ""))
         if preview and not scene.get("text_keywords") and scene.get("settled_fallback"):
@@ -1255,7 +1142,7 @@ def apply(manifest: dict[str, Any], matched: dict[str, Any], analysis: dict[str,
                         result = _plan_for(scene, seg, candidate, swapped=swapped, manifest=manifest,
                                            report_dir=report_dir, locate=locate, settled_ok=settled_ok,
                                            contract=contract)
-                except Exception as exc:  # noqa: BLE001 —— 单句规则失败不拦整稿，如实记录
+                except Exception as exc:  # noqa: BLE001
                     result = {"ok": False, "reason": f"SCENE_RULE_ERROR:{type(exc).__name__}",
                               "detail": {"error": str(exc)[:300]}}
                 attempts.append({"shot_id": candidate.get("shot_id"), "swapped": swapped,
@@ -1275,8 +1162,6 @@ def apply(manifest: dict[str, Any], matched: dict[str, Any], analysis: dict[str,
             from ..selection.shot_analyzer import annotate_sentence_fit
             candidate, swapped, result = applied
             seg.update(result.get("update") or {})
-            # applied 只说明动作放完整了；换镜后这句口播还对不对得上另记 outcome：
-            # original 原镜头放完整，related_swap 换成同主题画面，display_swap 展示句换展示画面。
             if not swapped:
                 outcome = "original"
             elif contract.get("kind") == "functional":

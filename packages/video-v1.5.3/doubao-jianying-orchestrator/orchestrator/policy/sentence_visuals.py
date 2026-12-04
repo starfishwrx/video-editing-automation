@@ -1,4 +1,3 @@
-"""Resolve an operator's shot direction only for the approved order and script revision."""
 from __future__ import annotations
 
 import hashlib
@@ -32,9 +31,6 @@ def approved(manifest, index, spoken):
         if (entry.get("mode") not in {"display", "absorption"}
                 or not all(isinstance(entry.get(k), str) and entry[k].strip() for k in ("show", "source"))):
             raise ValueError("SENTENCE_VISUAL_APPROVAL_INVALID")
-        # The optional explicit role is an operator decision, never an inference
-        # from the spoken words. Reject unsupported combinations rather than
-        # silently treating them as a direction for another kind of sentence.
         if "sentence_kind" in entry and (entry["sentence_kind"] != "hook" or entry["mode"] != "display"):
             raise ValueError("SENTENCE_VISUAL_APPROVAL_INVALID")
         keys = ("task_id", "product", "script_sha256", "index", "text", "mode", "show", "source")
@@ -48,7 +44,6 @@ def approved(manifest, index, spoken):
 
 
 def project_single(manifest, index, spoken, single):
-    """Bind a one-row helper manifest to the already resolved original order."""
     entry = approved(manifest, index, spoken)
     single["sentence_visual_approvals"] = ([{**entry, "index": 1, "script_sha256": script_digest(spoken)}]
                                           if entry else [])
@@ -77,7 +72,6 @@ def presentation_visible(approval, capture, cuts, semantic_observation):
 
 
 def apply_to_sentence(row, approval):
-    # The language model may suggest shots but cannot create an operator approval.
     row.pop("approved_visual", None)
     if approval:
         is_hook = approval.get("sentence_kind") == "hook"

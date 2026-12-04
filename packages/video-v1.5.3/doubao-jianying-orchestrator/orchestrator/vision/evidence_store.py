@@ -1,4 +1,3 @@
-"""Local, content-addressed index of observations. Media stays on the filesystem."""
 from __future__ import annotations
 
 from contextvars import ContextVar
@@ -22,7 +21,6 @@ request_kind = ContextVar("evidence_request_kind", default="visual_analysis")
 
 
 def optional(default=None):
-    """Keep an unavailable accelerator out of the editor and QC success contracts."""
     def decorator(operation):
         @functools.wraps(operation)
         def wrapped(*args, **kwargs):
@@ -53,7 +51,6 @@ def scope(manifest):
 
 
 def _read_scopes(manifest):
-    # Older data was keyed before the editor translated category names (纸品 -> zhipin).
     from .. import rulepack
     fields = _scope_fields(manifest)
     normalized = rulepack.normalize_category(fields[0])
@@ -71,7 +68,6 @@ def protocol(manifest):
 
 
 def scene_protocol(manifest, scene_ids):
-    """Bind a factual cut observation to the visual requirements for its named scenes."""
     if not scene_ids:
         return None
     from . import vision_analyzer as vision
@@ -92,8 +88,6 @@ def _version(stream):
     if os.name == "nt":
         import ctypes
         import msvcrt
-        # Python 3.11 st_ctime is creation time on Windows. SMB and NTFS
-        # expose the actual change time in FILE_BASIC_INFO.ChangeTime.
         basic = (ctypes.c_int64 * 5)()
         handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
         if not ctypes.windll.kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(basic),
@@ -116,8 +110,6 @@ def _hash_version(path, version):
     with open(path, "rb") as stream:
         if _version(stream) != version:
             raise ValueError("MATERIAL_CHANGED_DURING_EVIDENCE_HASH")
-        # A new Windows process can reuse a digest only for the same volume,
-        # file ID and change-time. Recheck the open handle before returning it.
         db_path = database()
         key = json.dumps([path, *version], ensure_ascii=False)
         if db_path:
@@ -233,7 +225,6 @@ def index_analysis(manifest, analysis, origin):
             if (shot.get("shot_id") not in failed_text or shot.get("text_pass") != "failed"
                     or not shot.get("visual_observation_complete") or shot.get("action_complete") is not True):
                 continue
-            # Preserve the successful first pass. Text remains unknown on every future read.
             shot = {**shot, "status": "ready_for_matching"}
             shot.pop("analysis_error", None)
         path = shot.get("video")
@@ -317,7 +308,6 @@ def windows(manifest, shot):
 
 
 def archive(path):
-    """Copy a checked proof once, independent of the task directory lifecycle."""
     from ..runtime.file_safety import file_lock
     path = Path(path)
     sha = identity(path)
@@ -370,13 +360,11 @@ def portable_visual(manifest, shot):
     basic = next((entry for entry in facts if entry.get("text_pass") == "failed"), None)
     if basic is None:
         return None
-    # OCR may finish later under a different protocol. Only merge identical first-pass facts.
     text_fields = {"readable_claims", "pointed_claims", "text_agreed", "pointed_agreed", "text_pass",
                    "ocr_protocol", "text_reads"}
     def first_pass(entry):
         result = {k: v for k, v in entry.items() if k not in text_fields}
         if entry.get("text_pass") == "hires" and entry.get("pointed_agreed") and result.get("pointing_to_text") is True:
-            # The second read sets this flag on an agreed pointing result.
             if "pointing_to_text" in basic:
                 result["pointing_to_text"] = basic["pointing_to_text"]
             else:
@@ -387,7 +375,6 @@ def portable_visual(manifest, shot):
 
 @optional()
 def portable_text(manifest, shot):
-    """Recover only agreed high-resolution text at the exact original window."""
     if not database() or not scope(manifest):
         return None
     from . import vision_analyzer as vision
@@ -435,7 +422,6 @@ def _save_duration_probes(rows):
 
 @contextlib.contextmanager
 def duration_probe_writer(protocol):
-    """Buffer completed source probes until a batch fills or the workers finish."""
     if not protocol:
         yield None
         return
@@ -460,7 +446,6 @@ def duration_probe_writer(protocol):
 
 @optional()
 def duration_probe(source_key, protocol, confirmed=None):
-    """Read or record the lower duration observed by both video readers."""
     if confirmed is not None:
         _save_duration_probes([(source_key, protocol, confirmed["duration_us"], confirmed["source"])])
         return None

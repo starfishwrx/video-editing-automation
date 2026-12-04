@@ -1,4 +1,3 @@
-"""Observe process speedability in actual numbered videos, without a target duration."""
 import json
 from pathlib import Path
 
@@ -35,7 +34,6 @@ def prepare_review(manifest,pair,output):
     guard_paths(evidence_inputs,output,('.motion.json',))
     for target in targets:
         guard_paths(evidence_inputs,target,('.input.json','.call.json','.video','.window.mp4','.candidate.json'))
-    # Check every destination against both sources before creating any media.
     for member in pair['members']:
         validate_samples(member['samples'])
         guard_outputs(member['samples'],output,('.motion.json',))
@@ -62,8 +60,6 @@ def review(manifest,pair,output,*,ffmpeg='ffmpeg',ffprobe='ffprobe'):
         samples=validate_samples(member['samples']);target=output.with_name(output.stem+'-'+member['part']+'.json')
         guard_outputs(samples,target,('.input.json','.call.json','.video','.window.mp4','.candidate.json'))
         guard_outputs(samples,output,('.motion.json',))
-        # Submit only the already paired window, retaining its printed global
-        # frame IDs. Long unrelated tails obscure these short action boundaries.
         window=window_video(member,target,ffmpeg=ffmpeg,ffprobe=ffprobe)
         prompt=policy(manifest)+'''请完整观察带frame N编号的真实视频，只分析指定源窗口中的这一轮实验，不接收剪辑目标时长。
 A是倒液吸收，B是对应的纸巾按压验证。请标记各事件的源帧事实；成片由三阶段变速规则独立分配时长。

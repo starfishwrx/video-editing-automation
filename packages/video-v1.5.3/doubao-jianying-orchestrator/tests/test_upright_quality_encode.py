@@ -1,4 +1,3 @@
-"""Upright working copies use a capped high-quality rate, never lossless QP 0."""
 from contextlib import contextmanager
 from pathlib import Path
 import subprocess
@@ -49,7 +48,7 @@ class UprightQualityEncodeArgsTests(unittest.TestCase):
 
     def test_libx264_uses_crf_with_cap_and_keeps_10bit(self):
         name, calls = self.run_plan(["h264_nvenc", "libx264"], pixel_format="yuv420p10le")
-        self.assertEqual(name, "libx264")  # NVENC H.264 cannot carry 10-bit; skipped.
+        self.assertEqual(name, "libx264")
         cmd = calls[0][1]
         self.assertEqual(cmd[cmd.index("-crf") + 1], str(video_encode.QUALITY_X264_CRF))
         self.assertNotIn("-qp", cmd)

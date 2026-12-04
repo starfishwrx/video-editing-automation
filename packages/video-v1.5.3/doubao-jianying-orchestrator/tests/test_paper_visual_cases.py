@@ -1,7 +1,3 @@
-"""Semantic regression pairs, with frozen synthetic model judgments.
-
-These verify downstream acceptance/rejection, not GLM pixel recognition accuracy.
-"""
 import unittest
 import test_ai_editor as fixtures
 from orchestrator import ai_editor_contract as contract

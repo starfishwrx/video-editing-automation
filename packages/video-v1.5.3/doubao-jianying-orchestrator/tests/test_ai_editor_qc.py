@@ -1,4 +1,3 @@
-"""New mode through saved-draft QC and the worker's actual report consumer."""
 import contextlib
 import io
 import json
@@ -194,7 +193,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
                     paper_claims.confirms(plant, {"kind": "readable_label", "label_text": label}),
                     expected,
                 )
-        # Subset-to-superset only: generic plant/wood fiber never satisfies narrower material claims.
         _, cotton = paper_claims.requirements("100%棉纤维")[0]
         self.assertFalse(paper_claims.confirms(cotton, {"kind": "readable_label", "label_text": "100%进口热带木纤维"}))
         self.assertFalse(paper_claims.confirms(cotton, {"kind": "readable_label", "label_text": "100%植物纤维"}))
@@ -338,7 +336,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(frame["target_time"], 2.96)
         with Image.open(frame["path"]) as decoded:
             self.assertGreater(decoded.convert("L").getpixel((16, 16)), 220)
-        # Shift the file clock and omit alternate frames before the last tick.
         shifted = self.root / "shifted.mkv"
         subprocess.run([ffmpeg, "-v", "error", "-i", str(src), "-vf",
                         "select='lt(t,4.8)+mod(n,2)',setpts=PTS+2/TB",
@@ -522,7 +519,7 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         self.assertEqual(result["release_eligibility"], "PREVIEW_ONLY")
         self.assertIn("UPSTREAM_DELIVERY_MODE_PREVIEW", result["preview_only_reasons"])
         self.assertEqual(visual_qc_contract.report_status(result), "UNCERTIFIED")
-        result["status"] = "PASS"  # persisted status cannot erase preview provenance
+        result["status"] = "PASS"
         self.assertEqual(visual_qc_contract.report_status(result), "UNCERTIFIED")
 
     def test_v4_requires_explicit_build_mode_in_match_and_persisted_report(self):
@@ -568,7 +565,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         bound = recovery_audio.bind_and_record(manifest, self.match, self.report)
         identity_path = self.draft / "ai_selection_identity.json"
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
-        # This is the identity written by the native production backend.
         identity["selection_sha256"] = contract.digest(bound["segments"])
         identity_path.write_text(json.dumps(identity), encoding="utf-8")
         code, result = self.run_qc()
@@ -682,7 +678,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         row.update(presentation_check_required=True,presentation_expected_actors=['product'],
             action_check=dict(actor='product',change_visible=True,result_visibility='clear',observation='商品转正到位'))
         self.assertEqual(visual_qc_contract.report_status(result),'PASS')
-        # Self-consistency cannot authenticate a changed selection to the build.
         self.assertFalse(visual_qc_contract.report_matches_draft(result,self.draft))
         for key,value in [('presentation_check_required',None),('presentation_check_required',False),
                           ('presentation_expected_actors',[]),('action_check',None)]:

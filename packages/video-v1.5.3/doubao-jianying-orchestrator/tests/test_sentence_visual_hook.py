@@ -1,4 +1,3 @@
-"""An explicit operator hook direction is scoped and does not skip visual QC."""
 import json
 import tempfile
 import unittest
@@ -57,7 +56,6 @@ class SentenceVisualHookTest(unittest.TestCase):
             self.assertEqual(receipt["normalized"][0]["approval"], self.approval)
             self.assertEqual(lines[0]["text"], self.text)
             self.assertEqual(lines[0]["audio_us"], 2780396)
-        # A script mismatch must not make the model's original selling point disappear.
         lines[0]["approved_visual"] = sentence_visuals.approved({**self.manifest, "full_script": "另一稿"}, 8, self.text)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(catalog_editor._brief_lines(brief, lines, Path(tmp))[0], brief["lines"][0])

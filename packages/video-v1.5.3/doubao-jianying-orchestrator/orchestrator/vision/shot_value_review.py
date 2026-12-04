@@ -1,4 +1,3 @@
-"""Review the information value of an action against the original spoken claim."""
 import json
 from pathlib import Path
 

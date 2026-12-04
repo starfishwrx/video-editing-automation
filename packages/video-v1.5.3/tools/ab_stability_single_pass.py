@@ -1,11 +1,4 @@
-"""稳定窗口单次解码与旧版三次解码的 A/B 对照：选出的窗口必须完全一致。
-
-    python tools/ab_stability_single_pass.py <视频文件或目录...> [--limit N] [--out report.json]
-
-每个视频取若干（目标时长, 首选入点）组合，分别以 JY_STABILITY_SINGLE_PASS=0 / 1 调用
-生产里的 ``stability.find_stable_window``，比较入点、均值、峰值和 reason，并记录耗时。
-默认 JY_GPU_DISABLE=1，排除解码器差异；加 --gpu 则按生产路由走。只读源视频。
-"""
+'稳定窗口单次解码与旧版三次解码的 A/B 对照：选出的窗口必须完全一致。'
 from __future__ import annotations
 
 import argparse

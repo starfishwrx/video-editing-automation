@@ -1,4 +1,3 @@
-"""Observe complete experiments without narration-length pressure."""
 import json
 from pathlib import Path
 

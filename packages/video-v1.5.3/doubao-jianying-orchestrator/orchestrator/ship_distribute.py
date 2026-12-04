@@ -1,15 +1,4 @@
 # -*- coding: utf-8 -*-
-r"""定稿分发（ship & distribute）：一步完成
-  1. 素材路径可移植化改写（media/ 中真实存在的文件才改写）
-  2. 注入带实际时间轴与文件校验的 NAS 往返工具（独立组件 v4）
-  3. 复制到 NAS：测试产出\<草稿名> 与 测试产出\分发草稿\<草稿名>（--style unc 时）
-
-用法：
-  python orchestrator/ship_distribute.py --draft <草稿目录> [--style unc|local] [--skip-dist]
-风格：
-  unc   改写为 NAS UNC 并复制到 NAS（默认，给剪辑同学）
-  local 只改写为本机 media 绝对路径（不出货）
-"""
 import argparse, io, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -35,11 +24,8 @@ def log(m):
 
 
 def rewrite(root, style):
-    """改写 draft_info.json / draft_content.json 素材路径；返回改写条数。"""
     if style not in ('unc', 'local'):
         raise ValueError('UNSUPPORTED_SHIP_STYLE:' + str(style))
-    # Check the actual migrated timelines before touching any root sidecar.
-    # An encrypted active timeline cannot be certified using old plaintext.
     def document_snapshot():
         return {str(path.relative_to(root)): nas_portable.digest(path)
                 for path in nas_portable.project_files(Path(root))
@@ -60,9 +46,6 @@ def rewrite(root, style):
         prefix = os.path.abspath(root) + os.sep + 'media' + os.sep
         root_prefix = os.path.abspath(root)
         root_dir_prefix = os.path.dirname(os.path.abspath(root))
-    # Preflight the paired project metadata before changing any paths. A
-    # Encrypted active sidecar cannot be verified offline and must never
-    # be replaced with stale plaintext while publishing a draft.
     info_path = os.path.join(root, 'draft_info.json')
     meta_p = os.path.join(root, 'draft_meta_info.json')
     if not os.path.isfile(info_path):
@@ -105,7 +88,6 @@ def rewrite(root, style):
 
 
 def inject_tools(root):
-    """Bundle the checked NAS transport entrypoints; fail if incomplete."""
     injected = []
     required = [TEMPLATES / name for name in TOOLS] + [PIPE_ROOT / 'tools' / 'nas_portable.py']
     if not all(path.is_file() for path in required):
@@ -135,8 +117,6 @@ def mount_nas():
         raise RuntimeError(NAS_PASSWORD_ENV + '_MISSING')
     r = subprocess.run(['net', 'use', nas_share, password, '/user:' + nas_user],
                        capture_output=True, text=True, timeout=30)
-    # 1219 means this Windows session already has a connection to the server.
-    # An existing reachable share is the session we should use.
     if r.returncode == 0 or os.path.isdir(nas_share):
         return 0
     return r.returncode
@@ -146,12 +126,10 @@ def robocopy(src, dst):
     r = subprocess.run(['robocopy', src, dst, '/E', '/R:3', '/W:2', '/NJH', '/NJS', '/NFL', '/NDL', '/NP',
                         '/XD', '.recycle_bin', '/XF', '*.source.sha256'],
                        capture_output=True, text=True, timeout=240)
-    return r.returncode  # 0-7 = 成功
+    return r.returncode
 
 
 def _ship_staged(args, root, original_source=None, original_identity=None):
-    # Resolve the dependency before modifying a staging draft or publishing any
-    # NAS directory. A partial installation must fail before copying files.
     try:
         require_ship_dependencies(PIPE_ROOT)
         from tools.draft_delivery import publish_tree, verify_shared, verify_shared_tree
@@ -183,7 +161,6 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
             log(json.dumps({'status': 'FAIL', 'reason': 'net use failed'}, ensure_ascii=False))
             return 3
         try:
-            # Preflight both existing targets before creating either new one.
             for target in (nas_root, nas_dist):
                 if os.path.exists(target) and tree_identity(Path(target))['sha256'] != staged_identity['sha256']:
                     raise RuntimeError('DELIVERY_TARGET_IDENTITY_CONFLICT: ' + target)
@@ -242,8 +219,6 @@ def main():
         source = Path(args.draft).resolve()
         if args.style != 'unc' or args.skip_dist:
             return _ship_staged(args, str(source))
-        # The public UNC entrypoint also protects the original project. Only
-        # its newly collected private copy is ever rewritten.
         before = tree_identity(source)
         if args.work is None:
             work = Path(tempfile.mkdtemp(prefix='jy-shipping-'))

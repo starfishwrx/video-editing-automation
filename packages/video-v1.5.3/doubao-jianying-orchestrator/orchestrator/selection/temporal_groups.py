@@ -1,4 +1,3 @@
-"""Preview-only visual groups spanning fixed adjacent narration sentences."""
 from dataclasses import replace
 from fractions import Fraction
 import os
@@ -24,11 +23,6 @@ def _source_key(asset, by_id, original_paths=None):
 
 
 def replace_group(timeline, sentence_ids, clips, *, group_id, assets=(), group_kind="continuous_experiment", original_paths=None, matched_pairs=()):
-    """Fit already grounded source windows without moving any audio or caption.
-
-    Clips supply explicit target budgets and protected source intervals. This is
-    editorial assembly, not evidence acceptance; output review stays pending.
-    """
     timeline.validate()
     if group_kind not in {"continuous_experiment", "montage"}:
         raise ValueError("TEMPORAL_GROUP_KIND_INVALID")
@@ -89,7 +83,6 @@ def replace_group(timeline, sentence_ids, clips, *, group_id, assets=(), group_k
         start, end = clip["source_start_us"], clip["source_end_us"]
         if not 0 <= start < end <= asset.duration_us:
             raise ValueError("TEMPORAL_GROUP_SOURCE_BOUNDS")
-        # Never replay footage retained outside this group, or another clip.
         prior = [(_source_key(by_id[v.asset_id], by_id, original_paths), v.source_start_us,
                   v.source_start_us + v.source_duration_us) for v in kept] + used
         if any(path == _source_key(asset, by_id, original_paths) and max(start, left) < min(end, right)
@@ -128,8 +121,6 @@ def replace_group(timeline, sentence_ids, clips, *, group_id, assets=(), group_k
         used.append((_source_key(asset, by_id, original_paths), start, end))
     if cursor != hi:
         raise ValueError("TEMPORAL_GROUP_TARGET_COVERAGE")
-    # Only the exact diagnostic black-picture issue becomes obsolete. Source
-    # review does not resolve audio, captions, identity or prior quality issues.
     unresolved = tuple(u for u in timeline.unresolved if u not in obsolete)
     unresolved += ({"group_id": group_id, "sentence_ids": ids,
                     "reason": "TEMPORAL_GROUP_OUTPUT_REVIEW_PENDING"},)

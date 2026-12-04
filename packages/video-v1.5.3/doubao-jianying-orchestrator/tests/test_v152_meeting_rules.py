@@ -1,4 +1,3 @@
-"""v1.5.2：2026-10-12 会议纪要 + 卫品AI智能混剪通行指令。"""
 from __future__ import annotations
 
 import json
@@ -74,7 +73,6 @@ class RulepackTests(unittest.TestCase):
         self.assertEqual(weipin["tail_pad_s"], 0.0)
         self.assertEqual(weipin["rulepack"]["rulepacks"], ["global", "weipin"])
         preset_speed = rulepack.apply_manifest_defaults({"product": "夜用卫生巾", "voice": "紫薇1.2倍速"})
-        # 名称倍速走 ffmpeg atempo；SAMI 不认后缀，不能再误置 1.0
         self.assertEqual(preset_speed["voice_tempo"], 1.2)
         self.assertEqual(rulepack.voice_name_speed("憨熊1.1倍速"), 1.1)
         explicit = rulepack.apply_manifest_defaults(
@@ -87,8 +85,6 @@ class RulepackTests(unittest.TestCase):
         self.assertTrue(zhipin["auto_transition"])
 
     def test_gap_budget_global_no_gap(self):
-        # max_gap_frames=1 → 句尾留白为 0，相邻配音时间线首尾相接
-        # （各句内部仍可保留 edge_keep 自然静音，那不是句间气口）
         self.assertEqual(rulepack.gap_tail_pad_s(1, fps=30), 0.0)
         zhipin = rulepack.apply_manifest_defaults({"product": "湿厕纸"})
         self.assertEqual(zhipin["tail_pad_s"], 0.0)
@@ -102,7 +98,6 @@ class RulepackTests(unittest.TestCase):
         pour = {"action": "倾倒", "object": "蓝色液体+巾体", "description": "往卫生巾上倒水"}
         self.assertEqual(rulepack.scene_for(rules, "吸水实验看看瞬吸效果", pour)["id"], "absorb_test")
         self.assertIsNone(rulepack.scene_for(rules, "吸水实验看看瞬吸效果", {"action": "举起"}))
-        # 对光轻薄/透气：描述里写「吸水层」也不能当成倒液实验。
         backlight = {"description": "将巾体举到灯光前，光线透过巾体，可见内部压纹与吸水层结构",
                      "evidence_tags": ["对光展示光线透过巾体", "吸水层"]}
         absorb = next(s for s in rules["scenes"] if s["id"] == "absorb_test")
@@ -457,7 +452,6 @@ class SceneApplyTests(unittest.TestCase):
         self.assertNotIn("scene_rule", third)
 
     def test_too_long_becomes_visual_missing_in_preview(self):
-        # 0.5s 连 burst 4× 也装不下完整倒水+擦拭，才留黑。
         manifest = {**MANIFEST, "product": "萌睡裤", "delivery_mode": "preview"}
         matched = self._matched("吸水实验，倒下去瞬吸", int(0.5 * US))
         locate = mock.Mock(return_value={"ok": True, "complete": True, "phases": PHASES})
@@ -971,7 +965,6 @@ class VoicePostTests(unittest.TestCase):
     def test_tempo_normalize(self):
         self.assertEqual(voice_tts.normalize_tempo(None), 1.0)
         self.assertEqual(voice_tts.normalize_tempo("1.2"), 1.2)
-        # Operator input must not silently become a different requested tempo.
         with self.assertRaises(ValueError):
             voice_tts.normalize_tempo(9)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1004,8 +997,6 @@ class VoicePostTests(unittest.TestCase):
 
 
 class ExperimentGroupChainTests(unittest.TestCase):
-    """场景规则 → 引擎装配 → 去重闸门：连续句共用一段实验的整条链路。"""
-
     MANIFEST = {**MANIFEST, "product": "萌睡裤", "delivery_mode": "preview"}
 
     def _planned(self):
@@ -1095,7 +1086,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report = scene_rules.apply(self.MANIFEST, matched, analysis, Path(tmp), locate=locate)
         row = report["rows"][0]
-        # 「量大」也是吸水命中句，与吸收/反渗同一实验组连续播。
         self.assertEqual((row["indices"], row["trigger"], row["status"]),
                          ([2, 3, 4], "text", "applied"))
         self.assertEqual([(a["shot_id"], a["source"]) for a in row["attempts"]],
@@ -1193,7 +1183,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
                                  ("也能快速兜住", 1.32), ("表面干干爽爽的", 1.56), ("一点也不反渗", 1.25),
                                  ("而且这升级后的面层", 1.79)])
         groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        # 「量大」本身是吸水命中句；干爽/兜住续进组。面层句阻断。组最长 5 句。
         absorb = [g["positions"] for g in groups if g["scene"]["id"] == "absorb_test"]
         self.assertEqual(absorb, [[1, 2, 3, 4, 5]])
 
@@ -1209,7 +1198,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
         absorb = [g for g in groups if g["scene"]["id"] == "absorb_test"]
         self.assertEqual(len(absorb), 1)
         self.assertEqual(absorb[0]["positions"], [0, 1, 2, 3, 4])
-        # 透气主题不得吞进吸水组
         blocked = self._script([("吸收速度很快", 1.0), ("超透气不闷热", 1.0), ("一点也不反渗", 1.0)])
         groups = scene_rules._split_groups(blocked, rules, {"s1": SHOT}, category="weipin")
         absorb = [g for g in groups if g["scene"]["id"] == "absorb_test"]
@@ -1260,7 +1248,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
         matched["manifest"]["segments"].append(
             {"text": "姐妹们冲", "video": other["video"], "source_start": 10.0, "source_end": 30.0,
              "temporary_shot_id": "s2", "audio_duration_us": int(second_s * US)})
-        # 倒水 17s：单句 3.6s 连 burst 4× 仍不够，借 1s 后够；借 0.2s 仍不够。
         phases = {"pour": [11.0, 28.0], "absorb": [28.0, 30.0]}
         locate = mock.Mock(side_effect=lambda shot, _scene, _dir: (
             {"ok": True, "complete": False, "phases": phases} if shot["shot_id"] == "s1"
@@ -1312,8 +1299,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
 
 
 class PostDraftQcMappingTests(unittest.TestCase):
-    """后验 QC：一句拆成多段物理画面时，按句子收齐它的全部片段再验。"""
-
     def _run(self, claims, physical, *, verdict="DIRECT"):
         from orchestrator import draft_visual_qc as qc, vision_analyzer
         with tempfile.TemporaryDirectory() as tmp:

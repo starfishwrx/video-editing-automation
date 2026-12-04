@@ -13,11 +13,6 @@ def import_productless_observations(prior_task: dict[str, Any], prior_manifest: 
                                     cache_path: Path, *,
                                     prior_base_dir: Path | None = None,
                                     current_base_dir: Path | None = None) -> dict[str, int]:
-    """Import only exact-source/protocol observations with proven task identity.
-
-    This is a one-time operator action, not implicit cross-product cache lookup.
-    Existing keys win, and disabled/missing text stays unverified.
-    """
     prior_product = str(prior_task.get("product") or "").strip()
     current_product = str(current_manifest.get("product_id") or current_manifest.get("product")
                           or current_manifest.get("brand") or "").strip()
@@ -44,8 +39,6 @@ def import_productless_observations(prior_task: dict[str, Any], prior_manifest: 
             continue
         source = str(Path(str(row["video"])).expanduser().resolve()).casefold()
         old_key = str(row.get("analysis_cache_key") or "")
-        # Both identities must reproduce the original cache key. That proves
-        # source stat, window, rules, sampling protocol, backend and model agree.
         if (source not in sources or source not in prior_sources or not old_key
                 or vision._vision_cache_key(prior_manifest, row) != old_key
                 or vision._vision_cache_key(without_product, row) != old_key):

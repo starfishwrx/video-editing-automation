@@ -1,4 +1,3 @@
-"""Production checks have three independent outcomes; media validity is not content PASS."""
 import json
 from pathlib import Path
 import subprocess

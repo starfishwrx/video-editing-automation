@@ -1,4 +1,3 @@
-"""Bind separately observable paper specifications and demonstrations to the reviewed cut."""
 from __future__ import annotations
 
 import re
@@ -82,7 +81,6 @@ def requirements(text):
 
 
 def include_spoken_requirements(spoken, points):
-    """Retain a specific spoken fact when broad recall classified the line as a promotion."""
     known = [fact for p in points for _, fact in requirements(p["text"])]
     result = list(points)
     used = {p["id"] for p in points}
@@ -110,7 +108,6 @@ def checks_by_id(points):
 
 
 def split_points(points):
-    """A visible pack count may support one point while sheet count remains uncovered."""
     result = []
     used = {point["id"] for point in points}
     for point in points:
@@ -145,7 +142,6 @@ def _exact_at(text, start, end):
 
 
 def _observed_label(fact, basis):
-    """Older responses transcribe the actual label inside the per-point result."""
     if (basis != "readable_label" or fact.get("kind") not in (None, "readable_label")
             or fact.get("label_text") or fact.get("result_seen") is not True):
         return fact
@@ -163,7 +159,6 @@ def _observed_label(fact, basis):
 
 
 def bind_sample_times(fact, samples):
-    """Resolve a one-based sheet position or an observed microsecond label to that sample."""
     if not samples:
         return None
     anchors = {}
@@ -260,8 +255,6 @@ def counted(requirement, fact):
     if (re.search(r"随后|后来|又(?:加|进|放|拿)|另(?:一包|加入)|至少|至多|大约|约有", account)
             or re.search(number + r"\s*[-–—至到]\s*" + number, account)):
         return False
-    # Counts in explicit layers can be components of a stated total. A larger
-    # number cannot be part of the purported smaller same-frame group.
     items = [_number(m[1]) for m in _SPEC.finditer(account) if m[2] == requirement["unit"]]
     if any(value > fact["count"] for value in items) or (items and not totals and fact["count"] not in items):
         return False
@@ -269,7 +262,6 @@ def counted(requirement, fact):
 
 
 def wet_contact_observed(observation):
-    """Return True for visible wet use, False for explicit contrary evidence, otherwise None."""
     observation = str(observation or "")
     towel = r"(?:巾体|纸巾|棉柔巾|洁面巾|洗脸巾|毛巾|湿巾|纸张|巾面|纸面|布面|洗面巾)"
     contact = (r"打湿|浸湿|淋湿|沾水|蘸水|遇水|入水|浸水|冲淋|冲洗|冲刷|(?:浸|泡)(?:在|入)?水(?:中|里)|"
@@ -281,7 +273,6 @@ def wet_contact_observed(observation):
         if re.search(r"包装|标签|字样|印有|写着|图示|示意图|靠近|水龙头旁", clause):
             continue
         for action in re.finditer(contact + "|" + wipe, clause):
-            # Negation of damage is compatible with wetting. Negation of wetting is a contrary observation.
             prefix = re.sub(r"(?:没(?:有)?|未|无)(?:出现|见)?(?:破损|破裂|破洞|撕裂|掉絮|掉毛)", "", clause[:action.start()])
             if re.search(r"未|没|并非|不是|无法|不能|不曾|看不清|看不到|不确定|将要|准备|等待|等(?=水|着)|似乎|可能|即将", prefix):
                 return False
@@ -334,18 +325,15 @@ def _foreground_pack_words(raw, value):
 
 
 def _sheet_count_label(value, text, fact, source_observation, cut_observation):
-    """A PCS count belongs to single sheets only when the primary sheet pack is identifiable."""
     text = unicodedata.normalize("NFKC", text)
     matches = list(_PCS.finditer(text))
     if not matches or fact.get("object_matches") is not True:
         return False
     description = _foreground_pack_words(fact.get("result_observed"), value)
     observation = _foreground_pack_words(source_observation, value)
-    # A claim-aware QC description may contradict a label. It cannot supply a missing blind pack identity.
     if (description is None or observation is None or _foreground_pack_words(cut_observation, value) is None
             or _BULK_LABEL.search(text)):
         return False
-    # New observations record what is counted on this exact pack. Older observations need a visible sheet identity.
     scope = fact.get("pcs_scope")
     if scope is not None and scope != "single_sheet_pack":
         return False
@@ -419,9 +407,7 @@ def confirms(requirement, fact, *, source_observation=None, cut_observation=None
 
 
 def output_coverage(spoken, evidence, cuts, *, observed_cut=None):
-    """Attribute evidence only to source instants in the corresponding final timeline cuts."""
     required = [fact for _, fact in requirements(spoken)]
-    # Mixed sensory and specification copy still permits one genuinely observed point.
     features = {"soft_drape": r"柔软|柔韧|绵软", "embossing": r"压花|压纹", "stretch": r"有韧性|抗拉扯"}
     if required:
         required += [{"kind": "visible_feature", "feature": feature} for feature, pattern in features.items()
@@ -448,7 +434,6 @@ def output_coverage(spoken, evidence, cuts, *, observed_cut=None):
                 continue
         elif list(cuts).index(last[0]) != list(cuts).index(first[0]) + 1 or item.get("same_demonstration") is not True:
             continue
-        # Use the ordered frame positions here; source clocks may differ across cuts.
         bound = {**item, "action_us": a, "result_us": b}
         for req in required:
             if req["kind"] == "visible_feature":
@@ -468,7 +453,6 @@ def output_coverage(spoken, evidence, cuts, *, observed_cut=None):
 
 
 def count_disputed(covered, observation):
-    """Keep physical subgroup counts distinct from later additions and background inventory."""
     for req in covered:
         if req.get("kind") != "quantity" or req["unit"] != "包":
             continue

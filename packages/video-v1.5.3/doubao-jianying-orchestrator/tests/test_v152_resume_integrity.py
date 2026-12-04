@@ -17,7 +17,7 @@ from orchestrator import cli, demo_actions, vision_analyzer  # noqa: E402
 
 try:
     from PIL import Image  # type: ignore
-except Exception:  # pragma: no cover - Pillow ships with the Windows runtime
+except Exception:  # pragma: no cover
     Image = None
 
 SHOT_ID = "source_001_shot_001"
@@ -93,7 +93,6 @@ class ResumeIntegrityTest(unittest.TestCase):
         return result, prompts
 
     def _killed_during_text(self) -> dict:
-        """First run dies inside the text pass; returns the candidates file it left."""
         with self.assertRaises(TimeoutError):
             self._run({"shots": [self._shot()]}, [(True, _first_pass())])
         return json.loads((self.report / "shot_candidates.json").read_text(encoding="utf-8"))

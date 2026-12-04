@@ -1,9 +1,3 @@
-"""Replay paper shot selection from existing observations and fixed narration.
-
-This module does not synthesize speech, recognize a material library, write a
-Jianying project or deliver anything. Descriptions retrieve candidates; fresh
-window review supplies the action boundaries used by the retiming solver.
-"""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +19,6 @@ def _write(path: Path, value: dict) -> None:
 
 
 def validate_observation(row: dict, shot: dict, request: dict) -> dict:
-    """Require explicit speed permission and an unbroken reviewed source span."""
     if not isinstance(row, dict) or row.get("verdict") not in {"matched", "mismatch", "uncertain"}:
         raise ValueError("PAPER_REVIEW_VERDICT_INVALID")
     if row["verdict"] != "matched":
@@ -71,7 +64,6 @@ def validate_observation(row: dict, shot: dict, request: dict) -> dict:
 
 
 def review_candidate(manifest: dict, request: dict, shot: dict, directory: Path) -> dict:
-    """Use the existing GLM/Qwen adapter; it owns retries and account slots."""
     from . import ai_editor
     media = ai_editor._review_media(shot, directory, dense=True, fit=True)
     context = {
@@ -123,11 +115,6 @@ def plan_candidate(observation: dict, shot: dict, request: dict, *, fps: float =
 
 def reselect(manifest: dict, analysis: dict, requests: list[dict], directory: Path, *,
              reviewer: Callable | None = None, workers: int = 2) -> dict:
-    """Review at most three explicit retrieved candidates per fixed sentence.
-
-    Candidate IDs retrieve already analyzed shots. No library recognition or
-    speculative fallback is reachable from this entrypoint.
-    """
     from .. import rulepack
     if rulepack.detect_category(manifest)[0] != rulepack.CATEGORY_ZHIPIN:
         raise ValueError("PAPER_SELECTION_CATEGORY_REQUIRED")
@@ -162,8 +149,6 @@ def reselect(manifest: dict, analysis: dict, requests: list[dict], directory: Pa
         for sid in ids:
             if sid not in shots:
                 raise ValueError("PAPER_CANDIDATE_NOT_READY:" + str(sid))
-            # Optional bounded source subwindow is only a review region, never
-            # an observation or a permission to silently trim old evidence.
             shot = dict(shots[sid])
             hint = (request.get("candidate_windows") or {}).get(sid)
             if hint is not None:

@@ -1,4 +1,3 @@
-"""Text selection keeps evidence gates across the GLM and Qwen HTTP routes."""
 import json
 import os
 from pathlib import Path

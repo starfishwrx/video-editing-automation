@@ -14,7 +14,6 @@ def _timing_summary(values: list) -> dict | None:
                       and math.isfinite(value) and value >= 0)
     if not measured:
         return None
-    # Nearest-rank percentiles; sums can exceed run time when workers overlap.
     return {"samples": len(measured), "total_s": round(sum(measured), 3),
             "p50_s": round(measured[math.ceil(len(measured) * .50) - 1], 3),
             "p95_s": round(measured[math.ceil(len(measured) * .95) - 1], 3)}
@@ -34,7 +33,6 @@ def summarize(path: Path) -> dict:
     failures = sum(row.get("status") in {"ERROR", "BLOCKED", "PARTIAL", "UNCERTIFIED",
                    "PREVIEW_READY", "QC_READY_FOR_DELIVERY", "UNCERTIFIED_TIMEOUT"}
                    or row.get("rc", 0) != 0 for row in tasks)
-    # Logs from real requests are optional. A missing token count stays unknown.
     requests, reasons, tokens, peak = 0, Counter(), Counter(), None
     calls = []
     if run.get("request_events"):
@@ -66,7 +64,7 @@ def summarize(path: Path) -> dict:
                     for key in ("queue_wait_s", "material_wait_s", "worker_queue_wait_s")}
     return {"run": str(path), "vision_slots": policy["vision_slots"],
             "prep_slots": policy["prep_slots"], "elapsed_s": round(elapsed, 3),
-            "formal_deliveries": deliveries,  # legacy alias: drafts, never MP4s
+            "formal_deliveries": deliveries,
             "verified_draft_deliveries": deliveries,
             "verified_drafts_per_hour": round(deliveries * 3600 / elapsed, 4),
             "delivery_metric": "verified_draft_deliveries",
@@ -89,8 +87,6 @@ def compare(paths: list[Path], *, confirmed_account_capacity: int = 20) -> dict:
     eligible = [row for row in rows if row["vision_slots"] <= confirmed_account_capacity]
     if not eligible:
         raise ValueError("no run within confirmed account capacity")
-    # Higher concurrency qualifies only when its error rate does not worsen
-    # against the lower-concurrency observations supplied in this comparison.
     candidates = []
     for row in eligible:
         lower = [other for other in eligible if other["vision_slots"] <= row["vision_slots"]

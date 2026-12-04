@@ -1,4 +1,3 @@
-"""One contract for independent visual responses and their delivery consumers."""
 from __future__ import annotations
 
 import hashlib
@@ -63,7 +62,6 @@ def _source_bindings_valid(report: dict, draft: Path | None = None) -> bool:
         paths = [os.path.normcase(str(Path(row["path"]).resolve(strict=True))) for row in bindings]
         if any(_source_identity(row["path"]) != row["identity"] for row in bindings):
             return False
-        # Every source actually referenced by the video timeline needs a binding.
         info = _draft_documents().timeline(draft)
         used = {str(segment.get("material_id") or "") for track in info.get("tracks", [])
                 for segment in track.get("segments", [])}
@@ -84,7 +82,6 @@ def _source_bindings_valid(report: dict, draft: Path | None = None) -> bool:
 
 
 def draft_metadata_fingerprint(draft: Path) -> str:
-    """Hash JianYing timeline metadata only, never the referenced media tree."""
     root = Path(draft).resolve(strict=True)
     if not root.is_dir():
         raise ValueError("DRAFT_DIRECTORY_REQUIRED")
@@ -111,7 +108,6 @@ def draft_metadata_fingerprint(draft: Path) -> str:
 
 def normalize_match_level(row: dict[str, Any]) -> str:
     raw = str(row.get("match_level") or row.get("level") or "").strip().upper()
-    # Old negative judgments still block; a boolean success never proves DIRECT.
     level = {"FAIL": "MISMATCH", "UNCERTAIN": "INSUFFICIENT_EVIDENCE",
              "NOT_VERIFIED": "INSUFFICIENT_EVIDENCE",
              "DEGRADED": "ACCEPTABLE_DEGRADED"}.get(raw, raw)
@@ -172,7 +168,6 @@ def valid_experiment_observations(events):
 
 
 def _stained_result_supported(members):
-    """A visible stain needs support in the group's frozen narration, even for an inspect verdict."""
     texts = [str(member.get("text") or "") for member in members]
     neutral = re.compile(r"(?:会不会|是否|有没有|有无|看看.{0,6}有没有)(?:发生|出现|有)?(?:反渗|回渗|回流|湿痕|水渍|沾液|染色|变湿)")
     explicit_stain = re.compile(r"(?:纸巾|纸面|白纸)(?:上|确实|明显|已经|有|出现|了|可见|残留|沾有)*(?:湿痕|水渍|蓝色液体|被染湿|变湿)")
@@ -182,10 +177,7 @@ def _stained_result_supported(members):
 
 
 def _opposes_outcome(fact, outcome):
-    # Only an explicit observation about this object can contradict the typed result.
     if outcome == "receding":
-        # A description may establish the liquid as subject in one clause and
-        # state the comparison in the next. Preserve that scope up to a new subject.
         for sentence in re.split(r"[。！？;；\n]", fact):
             subject = None
             for clause in re.split(r"[,，]", sentence):
@@ -210,7 +202,6 @@ def _opposes_outcome(fact, outcome):
 
 
 def experiment_outcomes_disputed(group, rows):
-    """Uncertain or conflicting readings require another look at the same draft."""
     for member in group["input"]["members"]:
         row = rows.get(member["index"]) or {}
         for event in row.get("visible_experiment_events") or []:
@@ -227,7 +218,6 @@ def experiment_outcomes_disputed(group, rows):
 
 
 def group_events_visible(group, model_rows):
-    """Check the independently reported events against the actual per-sentence cuts."""
     observed = []
     tissue = _ai_contract().continuity.tissue_event_observed
     contact = lift = False
@@ -326,7 +316,6 @@ def member_repair(row):
 
 
 def carton_landing_required(item):
-    """Identify a single carton reveal or generic parcel presentation by its selected purpose."""
     if item.get('selection_mode') != 'ai_editor' or item.get('multi_shot') or item.get('continuity_group'):
         return False
     receipt = item.get('ai_selection') or {}
@@ -347,7 +336,6 @@ def clear_carton_landing(check):
 
 
 def presentation_selection_errors(segments,rows):
-    """Derive required action checks from the bound selection, never row flags."""
     contract=_ai_contract()
     by_index={r.get('index'):r for r in rows if isinstance(r,dict)}
     expected,groups={},{}
@@ -451,11 +439,6 @@ def response_errors(model: dict[str, Any], expected_count: int, *, expected_vers
 
 
 def report_status(report: Any, *, report_dir=None, manifest=None) -> str:
-    """Check report consistency; consumers must also call report_matches_draft.
-
-    A self-contained report cannot authenticate its own selection digest. Only
-    the draft identity in report_matches_draft anchors that digest to the build.
-    """
     try:
         status = _report_status(report)
         if status not in {"PASS", "PASS_WITH_DEGRADED", "PASS_WITH_GAPS"}:
@@ -463,8 +446,6 @@ def report_status(report: Any, *, report_dir=None, manifest=None) -> str:
         ai_mode = report.get("version") == AI_REPORT_VERSION
         if ai_mode and not (report_dir or manifest):
             return status
-        # Historical rule-only reports did not bind category or experiment cuts.
-        # Recover those facts from the retained selection and task before accepting one.
         match = {}
         path = Path(report_dir) / "shot_match_report.json" if report_dir else None
         if path and path.is_file():
@@ -510,7 +491,6 @@ def report_status(report: Any, *, report_dir=None, manifest=None) -> str:
 
 
 def report_matches_draft(report: Any, draft: Path) -> bool:
-    """Bind a persisted QC report to the exact draft directory it inspected."""
     if not isinstance(report, dict) or not isinstance(report.get("draft"), str):
         return False
     try:
@@ -542,7 +522,6 @@ def report_matches_draft(report: Any, draft: Path) -> bool:
 
 
 def _report_status(report: Any) -> str:
-    """Recheck the same evidence contract before trusting a persisted PASS."""
     if not isinstance(report, dict):
         return "UNCERTIFIED"
     rows = report.get("model_review") or []

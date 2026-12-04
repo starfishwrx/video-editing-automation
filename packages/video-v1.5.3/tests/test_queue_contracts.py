@@ -1,4 +1,3 @@
-"""Queue decisions remain usable without initializing the production worker."""
 from __future__ import annotations
 
 import copy
@@ -288,7 +287,6 @@ class QCRejectionRecoveryTests(unittest.TestCase):
         self.latest_failure("shot-A")
         identity, rejected = self.worker.restore_qc_rejections(self.report_dir, self.manifest)
         self.assertEqual(rejected, {1: {"shot-A"}})
-        # A later QC report replaces the first; a crash happens before checkpoint B.
         self.latest_failure("shot-B")
         result = subprocess.run([sys.executable, "-X", "utf8", "-c",
             "import json,sys,pathlib; sys.path.insert(0, 'doubao-jianying-orchestrator'); "
@@ -299,7 +297,6 @@ class QCRejectionRecoveryTests(unittest.TestCase):
             text=True, encoding="utf-8", capture_output=True, check=True)
         restored = {int(k): set(v) for k, v in json.loads(result.stdout).items()}
         self.assertEqual(restored, {1: {"shot-A", "shot-B"}})
-        # The cumulative record survives even when another build overwrites both reports.
         (self.report_dir / "draft_visual_qc.json").write_text("{}", encoding="utf-8")
         (self.report_dir / "shot_match_report.json").write_text("{}", encoding="utf-8")
         _, again = self.worker.restore_qc_rejections(self.report_dir, self.manifest)
@@ -329,7 +326,6 @@ class QCRejectionRecoveryTests(unittest.TestCase):
         self.latest_failure("shot-B", manifest=enriched)
         _, rejected = self.worker.restore_qc_rejections(self.report_dir, self.manifest)
         self.assertEqual(rejected, {1: {"shot-A", "shot-B"}})
-        # An enriched input with changed editorial fields cannot borrow that lineage.
         self.worker.save_qc_rejections(self.report_dir, identity, {1: {"shot-A"}})
         self.latest_failure("shot-C", manifest={**enriched, "voice_selected": "different"})
         _, rejected = self.worker.restore_qc_rejections(self.report_dir, self.manifest)
@@ -369,7 +365,6 @@ class QCRejectionRecoveryTests(unittest.TestCase):
                     self.latest_failure("shot-A", claim="other" if mutate == "different_claim" else "")
                 else:
                     os.utime(qc_path, ns=(1, 1))
-                # Control report freshness so missing identity, not timestamp ordering, is tested.
                 if mutate != "old_qc":
                     stamp = max(qc_path.stat().st_mtime_ns, match_path.stat().st_mtime_ns) + 1
                     os.utime(qc_path, ns=(stamp, stamp))

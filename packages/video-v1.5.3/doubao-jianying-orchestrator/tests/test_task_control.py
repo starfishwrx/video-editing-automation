@@ -411,7 +411,6 @@ class RecoveryStageTests(unittest.TestCase):
                 engine.return_value.run.return_value = {"status": "SUCCESS"}
                 self.assertEqual(cli.cmd_recover(argparse.Namespace(
                     input=str(source), report_dir=str(report), stage="semantic_match")), 0)
-                # The standalone build input remains a bare manifest.
                 self.assertEqual(json.loads((report / "matched_manifest.json").read_text()), selected)
                 self.assertEqual(cli.cmd_recover(argparse.Namespace(
                     input=str(source), report_dir=str(report), stage="draft_write")), 0)
@@ -527,8 +526,6 @@ class RecoveryStageTests(unittest.TestCase):
                     saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
                     self.assertEqual(saved["reason"], "RECOVERY_CONTEXT_SEGMENTS_MISMATCH")
 
-            # Older reports did not carry context dependencies; their prior
-            # recovery behavior remains unchanged even if these arrays differ.
             legacy_top = [{"video": "old.mov"}]
             legacy_nested = [{"video": "stored.mov"}]
             for top, nested in ((rows, rows), (legacy_top, legacy_nested)):
@@ -621,8 +618,6 @@ class RecoveryStageTests(unittest.TestCase):
             root = Path(raw)
             report = root / "report"
             report.mkdir()
-            # A raw input manifest has segments too, but it is not the nested
-            # successful result emitted by semantic_match.
             (report / "matched_manifest.json").write_text(json.dumps({
                 "segments": [{"video": "already-listed.mov", "duration": 1}],
             }), encoding="utf-8")

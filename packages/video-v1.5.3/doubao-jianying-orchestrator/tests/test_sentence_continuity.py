@@ -1,4 +1,3 @@
-"""Frozen joint pixel observations; no service, installed runtime, or real draft writes."""
 import copy
 import json
 from pathlib import Path

@@ -1,4 +1,3 @@
-"""Load the editor's pure caption geometry without loading its draft runtime."""
 import importlib.util
 from pathlib import Path
 

@@ -59,7 +59,6 @@ class ThroughputCalibrationTests(unittest.TestCase):
         self.assertEqual(result["wait_timings"]["queue_wait_s"]["samples"], 1)
         self.assertEqual(result["phase_timings"]["material"]["total_s"], 3)
         self.assertIsNone(result["phase_timings"]["qc"])
-        # Shared preparation failure is measured once, not another failed task.
         self.assertEqual(result["task_count"], 4)
         self.assertEqual(result["task_failures"], 2)
 

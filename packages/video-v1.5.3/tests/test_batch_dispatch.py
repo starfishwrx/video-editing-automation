@@ -278,14 +278,12 @@ class BatchDispatchTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0, proc.stdout)
 
     def test_wait_uses_short_timeout_to_allow_periodic_polling(self):
-        # Verify that dispatch.wait is called with a timeout to enable periodic polling
         called = {"timeout_values": []}
 
         real_wait = dispatch.wait
 
         def wrapped_wait(fs, timeout=None, return_when=None):
             called["timeout_values"].append(timeout)
-            # Defer to the real wait but respect the provided timeout
             return real_wait(fs, timeout=timeout, return_when=return_when)
 
         def preparer(task, directory, env):
@@ -299,7 +297,7 @@ class BatchDispatchTests(unittest.TestCase):
 
         old = dispatch.wait
         try:
-            dispatch.wait = wrapped_wait  # monkeypatch module-level imported wait
+            dispatch.wait = wrapped_wait
             dispatch.dispatch([{"record_id": "one", "material_dir": "m"}],
                               work=self.root, policy=self.policy,
                               preparer=preparer, runner=runner)

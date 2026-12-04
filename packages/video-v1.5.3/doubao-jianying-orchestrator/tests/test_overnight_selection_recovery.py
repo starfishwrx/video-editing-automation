@@ -1,4 +1,3 @@
-"""Focused tests for the 2026-11-09 fix rerun (boundary, sampling, pairs, feedback scope, clamp)."""
 import copy
 import sys
 import tempfile
@@ -12,7 +11,6 @@ from orchestrator.selection import ai_editor, experiment_contract, experiment_gr
 from orchestrator.vision import experiment_event_review as events
 
 
-# Synthetic contiguous B observation (frames-only) and the ids it was shown.
 B_ROW = {"verdict": "observed", "coverage": "complete_verification", "effective_window_frame_ids": [94, 159],
          "contact_first_frame": 94, "release_first_frame": 127, "result_first_frame": 157,
          "events": [{"kind": "press", "first_frame": 94, "last_frame": 126, "observed": "x"},
@@ -26,7 +24,6 @@ B_SHOWN = [0, 1, 31, 32, 33, 62, 63, 64, 94, 95, 96, 125, 126, 127, 157, 158, 15
 
 class BoundaryTests(unittest.TestCase):
     def test_interior_last_frame_follows_contiguity(self):
-        # Old check rejected lift.last_frame=156 (result starts at shown 157).
         self.assertEqual(events.unshown_boundaries(B_ROW, B_SHOWN), [])
         row, settled = events.settle_boundaries(B_ROW, B_SHOWN, lambda r: True,
                                                 lambda m: self.fail("no reask needed"))
@@ -70,7 +67,7 @@ class PairSamplingTests(unittest.TestCase):
                          sorted({round(10 + i * 240 / 7) for i in range(8)}))
 
     def test_long_window_denser_and_bounded(self):
-        s = samples(700)  # 68 s clip
+        s = samples(700)
         ids = experiment_contract.pair_sample_ids(s, 0, 680)
         self.assertEqual(len(ids), 14)
         self.assertLessEqual(max(b - a for a, b in zip(ids, ids[1:])), 53)
@@ -105,7 +102,7 @@ class FeedbackScopeTests(unittest.TestCase):
         scoped = ai_editor._feedback_for_shot(self.sentence, "s2")
         self.assertNotIn("same_shot_recut", scoped["qc_feedback"])
         self.assertIn("applies_to", scoped["qc_feedback"])
-        self.assertIn("same_shot_recut", self.sentence["qc_feedback"])  # original untouched
+        self.assertIn("same_shot_recut", self.sentence["qc_feedback"])
 
 
 class ContinuityRefillTests(unittest.TestCase):
@@ -218,7 +215,7 @@ class PlacementClampTests(unittest.TestCase):
         return out, clamp_files
 
     def test_18ms_overshoot_clamped(self):
-        out, files = self.run_review(6_114_000)  # edge rounding: +18.292 ms
+        out, files = self.run_review(6_114_000)
         self.assertEqual(out["evidence_intervals_us"], [{"start": 2_038_000, "end": 6_095_708}])
         self.assertEqual(out["verdict"], "matched"); self.assertEqual(len(files), 1)
 
