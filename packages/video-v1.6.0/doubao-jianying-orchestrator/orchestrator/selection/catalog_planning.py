@@ -1,9 +1,84 @@
 from bisect import bisect_left, bisect_right
+from collections import defaultdict, deque
 from functools import lru_cache
 from itertools import combinations
 from operator import itemgetter
 
-from . import shot_analyzer, timing_contract
+from .. import ai_editor_contract as contract
+from . import shot_analyzer, timing_contract, usage_ledger
+
+
+def display_sources(shots):
+    result = {}
+    for shot in shots:
+        path = usage_ledger._norm_path(shot.get("video"))
+        if "产品展示" in path.split("/")[:-1]:
+            result[shot["shot_id"]] = shot.get("source_sha256") or path
+    return result
+
+
+def _round_robin(groups):
+    active = deque(iter(group) for group in groups)
+    while active:
+        group = active.popleft()
+        item = next(group, None)
+        if item is not None:
+            yield item
+            active.append(group)
+
+
+def display_window_order(shots, sources, manifest, history):
+    """Vary interchangeable display candidates by order, preserving the observed windows."""
+    task, draft = usage_ledger._identity(manifest)
+    seed = task or draft
+    if not sources or not seed:
+        return shots
+    groups = defaultdict(list)
+    for shot in shots:
+        if source := sources.get(shot["shot_id"]):
+            groups[source].append(shot)
+
+    def source_rank(source):
+        used = any(history.get(shot["shot_id"]) for shot in groups[source])
+        return used, contract.digest([seed, source])
+
+    def window_rank(shot):
+        return bool(history.get(shot["shot_id"])), contract.digest([seed, shot["shot_id"]])
+
+    varied = _round_robin(sorted(groups[source], key=window_rank)
+                          for source in sorted(groups, key=source_rank))
+    return [next(varied) if shot["shot_id"] in sources else shot for shot in shots]
+
+
+def spread_display_options(options, sources, manifest, history):
+    """Offer one feasible choice per source before repeating a source's other facts."""
+    if not sources:
+        return options
+    task, draft = usage_ledger._identity(manifest)
+    seed = task or draft
+
+    @lru_cache(maxsize=None)
+    def preference(facts):
+        return contract.digest([seed, facts])
+
+    def option_rank(choice):
+        window = choice["full_window_us"]
+        replay = window and any(prior["start_us"] < window["end"] and prior["end_us"] > window["start"]
+                                for prior in history.get(choice["shot"], []))
+        return window is None, bool(replay), preference(tuple(choice["facts"]))
+
+    result = {}
+    for index, choices in options.items():
+        groups = defaultdict(list)
+        for choice in choices:
+            if source := sources.get(choice["shot"]):
+                groups[source].append(choice)
+        if seed:
+            for group in groups.values():
+                group.sort(key=option_rank)
+        varied = _round_robin(groups.values())
+        result[index] = [next(varied) if choice["shot"] in sources else choice for choice in choices]
+    return result
 
 
 def solve(shot, facts, duration, manifest, *, tail_pad_s):
@@ -127,14 +202,16 @@ def share(options_by_line):
     return list(groups.values()), per_line
 
 
-def continuing_options(indices, options_by_line, frame_us):
+def continuing_options(indices, options_by_line, frame_us, source_ids=None):
+    source_ids = source_ids or {}
     following = {}
     for index in indices[1:]:
         shots = {}
         for option in options_by_line[index]:
             window = option["full_window_us"]
             if window:
-                shots.setdefault(option["shot"], []).append((window["start"], window["end"], option["id"]))
+                source = source_ids.get(option["shot"], option["shot"])
+                shots.setdefault(source, []).append((window["start"], window["end"], option["id"]))
         following[index] = {shot: sorted(rows) for shot, rows in shots.items()}
 
     @lru_cache(maxsize=None)
@@ -154,10 +231,11 @@ def continuing_options(indices, options_by_line, frame_us):
     offered = set()
     for option in options_by_line[indices[0]]:
         first = option["full_window_us"]
-        identity = (option["shot"], first["start"], first["end"]) if first else None
+        source = source_ids.get(option["shot"], option["shot"])
+        identity = (source, first["start"], first["end"]) if first else None
         if not first or identity in offered:
             continue
-        tail = suffix(1, option["shot"], first["end"])
+        tail = suffix(1, source, first["end"])
         if tail is not None:
             offered.add(identity)
             sequences.append([option["id"], *tail])
@@ -172,6 +250,8 @@ def compact_menu(menu):
         shot = entry["shot"]
         shots.setdefault(shot, {key: entry.get(key) for key in
                                 ("window_s", "overview", "unknown", "prior_uses")})
+        if "display_source" in entry:
+            shots[shot]["display_source"] = entry["display_source"]
         members = [entry["fact"]] if isinstance(entry.get("fact"), dict) else entry.get("facts", [])
         for fact in members:
             facts[fact["id"]] = {key: value for key, value in fact.items() if key != "id"}

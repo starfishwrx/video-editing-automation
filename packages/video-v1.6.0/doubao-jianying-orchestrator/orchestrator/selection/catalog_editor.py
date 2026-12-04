@@ -180,9 +180,7 @@ def _brief_lines(brief, lines, calls):
     return resolved
 
 
-def _inventory(manifest, table):
-    openings = []
-    history = edit_history.candidate_history(manifest, table["shots"], openings=openings)
+def _inventory(table, history, display_sources):
     rows, evidence = [], {}
     unread_source_notes = dict(table.get("source_readable_text") or {})
     for shot in table["shots"]:
@@ -198,13 +196,15 @@ def _inventory(manifest, table):
             overview += " 原片级检索提示（已读到，但具体时刻未知）：" + "、".join(note["text"]) + "。本窗可读文字须有带时点的独立事实。"
         rows.append({"shot": sid, "window_s": [shot["source_start"], shot["source_end"]], "overview": overview,
                      "facts": facts, "unknown": shot["unknown"], "prior_uses": history.get(sid, [])})
-    return rows, evidence, openings
+        if sid in display_sources:
+            rows[-1]["display_source"] = contract.digest(display_sources[sid])[:16]
+    return rows, evidence
 
 
 def _menu(rows, context, directory):
     if len(_json(rows)) <= 55000:
         return rows
-    entries = [{k: row[k] for k in ("shot", "window_s", "unknown", "overview", "prior_uses")} | {"fact": fact}
+    entries = [{k: row[k] for k in ("shot", "window_s", "unknown", "overview", "prior_uses", "display_source") if k in row} | {"fact": fact}
                for row in rows for fact in row["facts"] or [None]]
     pages, page, size = [], [], 0
     for entry in entries:
@@ -1034,7 +1034,12 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         outline = _brief_lines(brief, lines, calls)
         for line, entry in zip(lines, outline):
             line.update(kind=entry["kind"], claims=entry["claims"])
-        inventory, evidence, openings = _inventory(manifest, table)
+        openings = []
+        history = edit_history.candidate_history(manifest, table["shots"], openings=openings)
+        display_sources = catalog_planning.display_sources(table["shots"])
+        planning_table = {**table, "shots": catalog_planning.display_window_order(
+            table["shots"], display_sources, manifest, history)}
+        inventory, evidence = _inventory(planning_table, history, display_sources)
         frozen_context = []
         for index, segment in frozen.items():
             parts = segment.get("span_parts") or [segment]
@@ -1068,7 +1073,8 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         context["revision_feedback"] = manifest.get("ai_refill_feedback") or manifest.get("revision_feedback")
         marker["phase"] = "selection_edit"
         atomic_write_text(directory / "state.json", _json(marker))
-        feasible = catalog_planning.options(lines, table, manifest)
+        feasible = catalog_planning.options(lines, planning_table, manifest)
+        feasible = catalog_planning.spread_display_options(feasible, display_sources, manifest, history)
         eligible_inventory = catalog_planning.filter_menu(inventory, feasible)
         menu = catalog_planning.preserve_labels(_menu(eligible_inventory, context, calls), eligible_inventory)
         shared_options, sentence_options = catalog_planning.share(catalog_planning.available(feasible, menu))
@@ -1076,10 +1082,14 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
             frame = timing_contract.frame_us(manifest.get("fps") or 30)
             context["continuity_options"] = [
                 {"indices": group["indices"], "ordered_option_ids": catalog_planning.continuing_options(
-                        group["indices"], sentence_options, frame)} for group in ordinary_groups]
+                        group["indices"], sentence_options, frame, display_sources)} for group in ordinary_groups]
         compact = catalog_planning.compact_menu(menu)
         prompt = (DIRECTIONS + "\n先读continuity_groups。对同一动作优先查看continuity_options里的原片前后相接组合，"
                   "检查各句可见事实与阶段再采用。没有合适组合时可自然换角，各段需推进组意。同源重复回放不算衔接。"
+                  "\n普通展示按组比较候选中的使用情境、景别和动作阶段。开场在对应口播内交代商品或使用场景，"
+                  "收尾留一个看得清的动作或结果。display_source 相同表示同一展示原片。"
+                  "同样贴合的候选，结合 prior_uses、prior_openings 优先考虑其他场景。"
+                  "原片中后段也按可见事实选用，按口播需要保留标称、数量和实验。"
                   "\n冻结句子无需输出。事实字典的键为事实ID；每个候选只出现一次，"
                   "full_windows每项是[句号,原片入点微秒,原片出点微秒]；part_only列出仅可作多镜一部分的句号。"
                   "\n" + _json({"context": context, "catalog": compact, "options": shared_options}))

@@ -313,6 +313,13 @@ def _purchase_cue(text: str) -> bool:
                              r"(?:闭眼冲|赶紧冲|快入手|赶紧囤|快来囤|下单)(?:货|吧|啦|了|呀|啊)?[！!。]?", text.strip()))
 
 
+def _promotion_cue(text: str) -> bool:
+    if _purchase_cue(text):
+        return True
+    return bool(re.fullmatch(r"(?:(?:你们?看(?:看)?)?(?:到手|现在)?(?:才|要)?多少钱"
+                             r"|(?:赶紧|赶快|快点|快)(?:退掉|退货|退回去))(?:吧|呢|呀|啊)?[。！？!?]?", text.strip()))
+
+
 def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequence[dict] = ()) -> dict:
     sentences = [current["sentences"][i - 1] for i in indices]
     start, end = sentences[0]["start"], sentences[-1]["end"]
@@ -803,7 +810,7 @@ def _sentence_status(value: dict, scope: dict | None = None, partial: dict | Non
                     and all(("腿" in goal or "腰" in goal) and not re.search(either_opening, goal) for goal in goals)):
                 return "UNCERTIFIED"
         spoken = "".join(scope["texts"])
-        purchase = (value["kind"] == "cta" and _purchase_cue(spoken)
+        purchase = (value["kind"] == "cta" and _promotion_cue(spoken)
                     and any("展示" in target["show"] or "陈列" in target["show"] for target in scope["visual_targets"]))
         if status == "PASS" and value["matched_visual_targets"] and value["supported_selling_points"]:
             observation = value["observed"]

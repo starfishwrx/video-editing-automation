@@ -315,6 +315,15 @@ class CatalogCutQcTests(unittest.TestCase):
                     "matched_visual_targets": [1]}
         self.assertEqual(qc._sentence_status(response, scope), "PASS")
         self.assertEqual(qc._sentence_status({**response, "matched_visual_targets": []}, scope), "FAIL")
+        for words in ("你看才多少钱", "到手多少钱呢？", "赶紧退掉"):
+            promo = {"texts": [words], "visual_targets": [{"claim": words, "show": "同款多包展示"}]}
+            self.assertEqual(qc._sentence_status(response, promo), "PASS")
+            self.assertEqual(qc._sentence_status({**response, "verdict": "fail"}, promo), "FAIL")
+            self.assertEqual(qc._sentence_status({**response, "matched_visual_targets": []}, promo), "FAIL")
+            self.assertFalse(qc._purchase_cue(words))
+        for words in ("现在只要19元", "买两包送三包", "赶紧退掉因为它会侧漏", "你看才多少钱还吸得快"):
+            claim = {"texts": [words], "visual_targets": [{"claim": words, "show": "整箱展示"}]}
+            self.assertEqual(qc._sentence_status(response, claim), "FAIL")
         scope["texts"] = ["面层很柔软"]
         self.assertEqual(qc._sentence_status(response, scope), "FAIL")
         scope.update(texts=["一点也不会磨腿"], neighbor_texts=["柔软亲肤", "一点也不会磨腿"],
