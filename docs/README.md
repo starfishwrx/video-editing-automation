@@ -7,11 +7,11 @@
 - [Windows 整体脚本与定时运行](windows-pipeline.md)：完整流水线、配置、状态和恢复。
 - [快速开始](quickstart.md)：安装、离线验证、合成抽帧示例与真实任务预览入口。
 - [模型与视觉流程](model-and-vision.md)：默认 GLM-5.3-Flash 的完整型号、图片输入与配置优先级。
-- [环境配置](../packages/video-v1.5.3/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
+- [环境配置](../packages/video-v1.6.0/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
 - [贡献与分支约定](../CONTRIBUTING.md)：功能分支、PR、CI、tag/Release 的职责。
 - [字幕安全区与居中](subtitle-layout.md)：自动换行、位置保护、无头后端依赖和验证边界。
 
-当前维护包是 `video-v1.5.3/`，实际版本读取[包内 VERSION](../packages/video-v1.5.3/VERSION)；1.5.4/1.5.5 隔离索引实验和更早版本保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
+当前维护包是 `video-v1.6.0/`，实际版本读取[包内 VERSION](../packages/video-v1.6.0/VERSION)；1.5.4/1.5.5 隔离索引实验和更早版本保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
 下载包与生产安装分别核对，见根 README 的[版本与下载](../README.md#版本与下载)。
 
 ## 当前边界与接续位置
@@ -77,7 +77,7 @@
 
 - [默认生产播放规则](production-playback.md)：完整短窗与过程加速各自许可、旧计划重验、局部重选，以及已接入默认 AI 的单源分相、连续句组和跨文件实验组；实际部署及真实成片验收另核验。
 
-路径一律相对活包 `packages/video-v1.5.3/`（真实版本见该目录 `VERSION`）。
+路径一律相对活包 `packages/video-v1.6.0/`（真实版本见该目录 `VERSION`）。
 
 | 文件 | 主题 |
 |---|---|
@@ -95,9 +95,9 @@
 
 | 路径 | 内容 |
 |---|---|
-| `packages/video-v1.5.3/README.md` | 候选包说明与 uv 命令 |
-| `packages/video-v1.5.3/ENVIRONMENT.md` | 环境变量合同 |
-| `packages/video-v1.5.3/RULES.md` | 视觉业务规则 1.4.1 |
+| `packages/video-v1.6.0/README.md` | 候选包说明与 uv 命令 |
+| `packages/video-v1.6.0/ENVIRONMENT.md` | 环境变量合同 |
+| `packages/video-v1.6.0/RULES.md` | 视觉业务规则 1.4.1 |
 | `.../doubao-jianying-orchestrator/SKILL.md` | 编排技能入口 |
 | `.../doubao-jianying-orchestrator/references/` | 运行时合同、交付恢复、质量课、合包技能 |
-| `packages/video-v1.5.3/docs/` | 选镜审稿、阶段性更新、卫品历史踩坑 |
+| `packages/video-v1.6.0/docs/` | 选镜审稿、阶段性更新、卫品历史踩坑 |

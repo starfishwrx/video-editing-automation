@@ -443,7 +443,7 @@ def check_python_deps() -> dict:
               "optional": _scan(optional_win), "missing_required": [],
               "missing_recommended": [],
               "install_tool": "uv",
-              "install_hint": "uv sync  # 包根 packages/video-v1.5.3 或 JY_PIPE_ROOT"}
+              "install_hint": "uv sync --locked  # 在包含 pyproject.toml 的包根目录或 JY_PIPE_ROOT 运行"}
     status["missing_required"] = [v["uv"] for k, v in status["required"].items()
                                   if not v["installed"]]
     status["missing_recommended"] = [v["uv"] for k, v in status["recommended"].items()

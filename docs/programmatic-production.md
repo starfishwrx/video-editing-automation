@@ -6,7 +6,7 @@
 
 ## 命令
 
-在活包 `packages/video-v1.5.3` 执行。`$selectedManifest` 为包含固定 `segments` 的 JSON；`$newReport`、`$newRender` 为新的包外目录。
+在活包 `packages/video-v1.6.0` 执行。`$selectedManifest` 为包含固定 `segments` 的 JSON；`$newReport`、`$newRender` 为新的包外目录。
 
 ```powershell
 uv run --frozen python -X utf8 -m tools.production prepare --input $selectedManifest --report-dir $newReport

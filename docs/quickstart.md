@@ -4,11 +4,11 @@
 
 ## 1. 获取源码与依赖
 
-需要 Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.11 或 3.12。当前活代码目录名为 `video-v1.5.3`，实际版本从 `VERSION` 读取。
+需要 Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.11 或 3.12。当前活代码目录名为 `video-v1.6.0`，实际版本从 `VERSION` 读取。
 
 ```powershell
 git clone https://github.com/starfishwrx/video-editing-automation.git
-cd video-editing-automation/packages/video-v1.5.3
+cd video-editing-automation/packages/video-v1.6.0
 uv sync --frozen
 Get-Content VERSION
 uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py --help
@@ -16,7 +16,7 @@ uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py --help
 
 后续命令都在这个包根执行。不要切到实验包，也不要对系统 Python 安装依赖。
 
-音色表和自动 BGM 曲库随仓库及源码包交付，无需从其他机器复制 `data/`。可离线运行 `run.py list-library --kw TVB` 检查名称；生产 `env` 会检查表是否缺失或损坏。元数据能查询不等于云端合成／下载已获授权或可用，详见[资源说明](../packages/video-v1.5.3/jianying-editor/resources/catalogs/README.md)。
+音色表和自动 BGM 曲库随仓库及源码包交付，无需从其他机器复制 `data/`。可离线运行 `run.py list-library --kw TVB` 检查名称；生产 `env` 会检查表是否缺失或损坏。元数据能查询不等于云端合成／下载已获授权或可用，详见[资源说明](../packages/video-v1.6.0/jianying-editor/resources/catalogs/README.md)。
 
 ## 2. 离线代码验证
 
@@ -41,7 +41,7 @@ if (-not (Test-Path work/config.local.ps1)) {
 Copy-Item examples/manifest.preview.json work/quickstart/manifest.json
 ```
 
-配置模板明确使用 **GLM-5.3-Flash** / `glm-5.3-flash`，不写入或覆盖密钥。运行时只支持 GLM（`volc_glm` / `glm` / `volc`）与 Qwen（`qwen` / `qwen_compatible`）直连，不需要启动额外的编码 Agent。使用 Qwen 时显式提供 `JY_QWEN_BASE_URL`、`JY_QWEN_MODEL` 和 `JY_QWEN_API_KEY`；旧通道及未知值直接报错。当前通用配置读取进程环境变量，`.env` 文件不会自动加载；文字复核、`JY_AI_EDITOR_QWEN` 与完整变量说明见[环境合同](../packages/video-v1.5.3/ENVIRONMENT.md)。
+配置模板明确使用 **GLM-5.3-Flash** / `glm-5.3-flash`，不写入或覆盖密钥。运行时只支持 GLM（`volc_glm` / `glm` / `volc`）与 Qwen（`qwen` / `qwen_compatible`）直连，不需要启动额外的编码 Agent。使用 Qwen 时显式提供 `JY_QWEN_BASE_URL`、`JY_QWEN_MODEL` 和 `JY_QWEN_API_KEY`；旧通道及未知值直接报错。当前通用配置读取进程环境变量，`.env` 文件不会自动加载；文字复核、`JY_AI_EDITOR_QWEN` 与完整变量说明见[环境合同](../packages/video-v1.6.0/ENVIRONMENT.md)。
 
 准备 FFmpeg。若已配置 `FFMPEG_BIN` / `FFPROBE_BIN`，会直接复用；否则 Windows 引导器下载便携工具到技能的 `bin/`（需要网络，不运行安装器）。
 

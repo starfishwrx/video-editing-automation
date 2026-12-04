@@ -52,7 +52,7 @@ uv run --frozen python -m tools.throughput_calibration --run <run20.json> --run 
 
 ## 安装边界
 
-源码目录仍是 `packages/video-v1.5.3`，实际版本读 `VERSION`。本次属于源码PR，不刷新历史发布清单。部署前先让现有批次排空，备份必要本机修订，再统一更新pipeline、skills及依赖；运行中不替换代码或策略。未启用的历史JyPoll队列继续保持关闭。真实成片、人工审核和生产吞吐需在安装后的正常任务中另行验收。
+当前维护源码位于 `packages/video-v1.6.0`，实际版本读 `VERSION`。本次属于源码PR，不刷新历史发布清单。部署前先让现有批次排空，备份必要本机修订，再统一更新pipeline、skills及依赖；运行中不替换代码或策略。未启用的历史JyPoll队列继续保持关闭。真实成片、人工审核和生产吞吐需在安装后的正常任务中另行验收。
 
 ## 2026-10-28 优化候选
 

@@ -1,6 +1,6 @@
 # 子系统：媒体编解码（media-codec）
 
-- 代码：`packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/media/{video_decode,video_encode,ffmpeg_bootstrap,frames,action_frames,source_normalization}.py`；环境探测位于 `orchestrator/runtime/platform_env.py`
+- 代码：`packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/media/{video_decode,video_encode,ffmpeg_bootstrap,frames,action_frames,source_normalization}.py`；环境探测位于 `orchestrator/runtime/platform_env.py`
 
 ## 1. 职责
 - 统一/稳健的 FFmpeg 定位与绿色引导（macOS/Windows）

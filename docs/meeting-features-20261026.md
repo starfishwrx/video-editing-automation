@@ -20,7 +20,7 @@
 ## 本地配置
 
 ```powershell
-cd packages/video-v1.5.3
+cd packages/video-v1.6.0
 uv sync --frozen
 uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py build --input <manifest.json> --report-dir <new-report-dir>
 ```

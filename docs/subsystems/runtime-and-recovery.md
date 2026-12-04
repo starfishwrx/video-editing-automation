@@ -1,6 +1,6 @@
 # 子系统：运行时与恢复（runtime-and-recovery）
 
-- 代码：`packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/runtime/{capacity,resource_profile,task_log,platform_env}.py`；诊断/安全检查位于 `orchestrator/quality/{diagnostics,draft_safety}.py`，官方迁移位于 `orchestrator/delivery/migration.py`
+- 代码：`packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/runtime/{capacity,resource_profile,task_log,platform_env}.py`；诊断/安全检查位于 `orchestrator/quality/{diagnostics,draft_safety}.py`，官方迁移位于 `orchestrator/delivery/migration.py`
 
 ## 1. 职责
 - 资源画像/容量标定/进程权重：避免与交互式剪映抢资源

@@ -8,7 +8,7 @@
 
 ## 普通画面的规则与生效点
 
-规范性关键词见[要求用语与适用范围](../packages/video-v1.5.3/doubao-jianying-orchestrator/references/requirement_levels.md)。过程分相与完整短窗各用自己的许可，不合并为通用加速权限。
+规范性关键词见[要求用语与适用范围](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/requirement_levels.md)。过程分相与完整短窗各用自己的许可，不合并为通用加速权限。
 
 `orchestrator/policy/playback.py` 是版本化的唯一生产播放政策，身份为 `production-playback-v1`，独立于素材理解和语义政策版本。普通 AI 选镜、规则后的 AI 补选、最终求解、旧选镜计划复用及 `OrchestrationEngine.write_draft` 共用它。
 
@@ -19,7 +19,7 @@
 - `playback_observation` 是来自候选实际窗口复看的观察，包含 schema、纯过程类型、整数微秒边界及观察事实。许可只对该窗口有效。不能让一个过程的许可覆盖未复看的首尾或结果。
 - 数字上限不是写稿后端能力。求解器对历史 8/20 倍范围取最多 3 倍；写稿入口同时核验实际源区间/目标时长和声明速度，对没有上述短窗放置许可的未知阶段执行 1 倍；`time_sensitive` 始终保持 1 倍。preview、旧缓存及后端选择不能绕过。
 - 任务配置的 `max_absorb_demo_speed` 继续约束普通 AI 窗口的选镜、补选、最终求解和写稿。卫品吸水组用本页的三阶段规则确定每个实际源窗的变速和可见时长。
-- 新收据MUST绑定生效的任务上限，独立QC MUST核对活动草稿的真实源/目标时长、固定段速及唯一固定速度素材；需要验证的限制缺失、改变、曲线或不一致时MUST NOT认证。新旧任务与恢复范围见[AI编辑合同](../packages/video-v1.5.3/docs/AI_EDITOR.md#显式任务速度上限)。
+- 新收据MUST绑定生效的任务上限，独立QC MUST核对活动草稿的真实源/目标时长、固定段速及唯一固定速度素材；需要验证的限制缺失、改变、曲线或不一致时MUST NOT认证。新旧任务与恢复范围见[AI编辑合同](../packages/video-v1.6.0/docs/AI_EDITOR.md#显式任务速度上限)。
 
 ## 时长感知重选与恢复
 

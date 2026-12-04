@@ -29,4 +29,4 @@
 
 ## 证据
 
-[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.5.3/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
+[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。

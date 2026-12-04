@@ -310,11 +310,11 @@ PR1、PR2、PR4 可先用固定正确选镜构成最小端到端技术闭环；�
 
 以下路径均为本方案基线的实际实现，不指向旧兼容壳：
 
-- [引擎及写稿](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/application/engine.py)：write_draft、_normalize_narrations、align_audio_video。
-- [环境预检](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/runtime/platform_env.py)：environment_report。
-- [草稿视觉 QC](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/quality/draft_visual_qc.py)：_load_json、_timeline_items。
-- [诊断预览](../../packages/video-v1.5.3/tools/selection_preview.py)：render、_validated_frame_map、subtitle_text。
-- [动作事件](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/selection/paper_action_events.py)与[帧域窗口](../../packages/video-v1.5.3/doubao-jianying-orchestrator/orchestrator/selection/paper_action_windows.py)：独立观察及纯求解。
-- [最终交付闸门](../../packages/video-v1.5.3/tools/acceptance/delivery_gate.py)：issues、qc_statuses。
-- [句级反馈](../../packages/video-v1.5.3/tools/sentence_review.py)：normalize_reviews、evaluate。
-- [Windows 调度](../../packages/video-v1.5.3/tools/workflow/scheduled.py)：有界执行与恢复。
+- [引擎及写稿](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)：write_draft、_normalize_narrations、align_audio_video。
+- [环境预检](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/runtime/platform_env.py)：environment_report。
+- [草稿视觉 QC](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/quality/draft_visual_qc.py)：_load_json、_timeline_items。
+- [诊断预览](../../packages/video-v1.6.0/tools/selection_preview.py)：render、_validated_frame_map、subtitle_text。
+- [动作事件](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/selection/paper_action_events.py)与[帧域窗口](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/selection/paper_action_windows.py)：独立观察及纯求解。
+- [最终交付闸门](../../packages/video-v1.6.0/tools/acceptance/delivery_gate.py)：issues、qc_statuses。
+- [句级反馈](../../packages/video-v1.6.0/tools/sentence_review.py)：normalize_reviews、evaluate。
+- [Windows 调度](../../packages/video-v1.6.0/tools/workflow/scheduled.py)：有界执行与恢复。

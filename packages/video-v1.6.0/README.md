@@ -48,7 +48,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | ie
 $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 
 # 在包根同步依赖（写入 .venv + uv.lock）
-cd packages/video-v1.5.3
+cd packages/video-v1.6.0
 uv sync --frozen
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
 uv run --frozen python -X utf8 -m unittest discover -s tests -q

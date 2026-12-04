@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-  Sync Python deps for video-v1.5.3 with uv (never pip).
+  Sync the package's Python dependencies with uv.
 #>
 $ErrorActionPreference = "Stop"
 $uv = Join-Path $env:USERPROFILE ".local\bin\uv.exe"

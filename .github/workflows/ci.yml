@@ -29,7 +29,7 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: packages/video-v1.5.3
+        working-directory: packages/video-v1.6.0
     env:
       PYTHONUTF8: "1"
     steps:
@@ -44,7 +44,7 @@ jobs:
           version: "0.10.6"
           python-version: "3.11"
           enable-cache: true
-          cache-dependency-glob: packages/video-v1.5.3/uv.lock
+          cache-dependency-glob: packages/video-v1.6.0/uv.lock
       - name: Sync locked dependencies
         run: uv sync --frozen
       - name: Check CLI entrypoint

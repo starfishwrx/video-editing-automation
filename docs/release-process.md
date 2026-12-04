@@ -1,6 +1,6 @@
 # 源码包发布与部署边界
 
-当前维护源码固定在 packages/video-v1.5.3，版本从包内 VERSION 读取。日常功能和文档修改不刷新库存、不创建 tag、不部署。旧版本及索引实验保留在 Git 历史，需要时恢复到独立目录。
+当前维护源码位于 `packages/video-v1.6.0/`，版本从包内 `VERSION` 读取。日常功能和文档修改不刷新库存、不创建 tag、不部署。旧版本及索引实验保留在 Git 历史，需要时恢复到独立目录。
 
 ## 恢复历史源码到独立目录
 
@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw '历史源码解压失败。' }
 
 ## 当前包的唯一发布入口
 
-从 packages/video-v1.5.3 执行：
+从 packages/video-v1.6.0 执行：
 
 ~~~powershell
 uv sync --frozen
@@ -46,7 +46,7 @@ uv run --frozen python -X utf8 -m tools.release_package verify --package $unpack
 
 verify 核对版本、必需文件、目录库存与路径边界，不证明真实画面/字幕质量。已有输出目录不覆盖；失败后保留结果用于检查，并选择新输出目录重试。
 
-工具的完整合同见[已验证修复合包说明](../packages/video-v1.5.3/doubao-jianying-orchestrator/references/validated_fix_to_release.md)。
+工具的完整合同见[已验证修复合包说明](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/validated_fix_to_release.md)。
 
 ## 候选检查与 GitHub Release
 

@@ -1,6 +1,6 @@
 # Runtime environment contract
 
-This contract applies to the maintained `video-v1.5.3` source tree; read its
+This contract applies to the maintained `video-v1.6.0` source tree; read its
 `VERSION` for the actual package version. The indexed 1.5.4/1.5.5 experiments
 have separate environment contracts. For a first local run, see the repository
 [quickstart](https://github.com/starfishwrx/video-editing-automation/blob/main/docs/quickstart.md).
@@ -10,7 +10,7 @@ have separate environment contracts. For a first local run, see the repository
 Use **uv** only (`uv sync` / `uv add` / `uv run`). Do not use `pip install`
 against the system interpreter for this package or its deployment host.
 
-- Package project: `packages/video-v1.5.3/pyproject.toml`
+- Package project: `packages/video-v1.6.0/pyproject.toml`
 - Host project: the `pyproject.toml` under the configured `JY_PIPE_ROOT`
 - Helper: `scripts/uv_sync.ps1` (package)
 
