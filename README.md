@@ -73,7 +73,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 ## 版本与下载
 
-当前维护源码在 `packages/video-v1.5.3/`，目录名沿用历史版本，包内 `VERSION` 当前为 **1.6.0**。下载附件以 GitHub Releases 为准，部署机器上实际启用的版本以 `ACTIVE_VIDEO_RUNTIME.json` 为准。[包内版本](packages/video-v1.5.3/VERSION) · [GitHub Releases](https://github.com/starfishwrx/video-editing-automation/releases) · [发布流程](docs/release-process.md)
+当前工作树保留维护源码 `packages/video-v1.5.3/`，目录名沿用历史版本，包内 `VERSION` 当前为 **1.6.0**。旧版本和 1.5.4/1.5.5 索引实验保留在 Git 历史，需要时可恢复到独立目录。下载附件以 GitHub Releases 为准，部署机器上实际启用的版本以 `ACTIVE_VIDEO_RUNTIME.json` 为准。[包内版本](packages/video-v1.5.3/VERSION) · [历史源码恢复](docs/release-process.md#恢复历史源码到独立目录) · [GitHub Releases](https://github.com/starfishwrx/video-editing-automation/releases) · [发布流程](docs/release-process.md)
 
 仓库示例使用虚构数据。真实素材、密钥、模型响应和任务产物放在本机 `work/` 或其他私有目录。模型服务会收到任务相关的抽帧和文案，请在本机配置获准使用的服务。
 

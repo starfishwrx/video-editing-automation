@@ -4,8 +4,8 @@
 
 ## 0. 开始前先读
 
-1. **版本身份**：可改的候选包目录是 `packages/video-v1.5.3/`（目录名是历史代号，不随小版本改名）。真实版本只读该目录下的 `VERSION`（当前候选 **1.6.0**）。生产以部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 与实际安装文件为准。开发使用从 `main` 创建的干净功能分支/工作树。1.5.4/1.5.5 为隔离索引实验，不作默认入口。
-2. **文档入口**：先读 [`docs/README.md`](docs/README.md)。子系统文档与代码路径一律指向 `packages/video-v1.5.3/`。`packages/video-v1.5.2/` 及更早是历史归档，禁止修改。
+1. **版本身份**：当前工作树保留 `packages/video-v1.5.3/`（目录名是历史代号，不随小版本改名）。真实版本只读该目录下的 `VERSION`（当前候选 **1.6.0**）。生产以部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 与实际安装文件为准。开发使用从 `main` 创建的干净功能分支/工作树。1.5.4/1.5.5 的隔离索引实验保存在 Git 历史中，不是默认入口。
+2. **文档入口**：先读 [`docs/README.md`](docs/README.md)。子系统文档与代码路径一律指向 `packages/video-v1.5.3/`。六个旧版本留在 Git 历史；需要时按[恢复说明](docs/release-process.md#恢复历史源码到独立目录)提取到独立目录，不覆盖现有包。
 3. **凭据**：只能来自环境变量 `JY_SKILL_ROOT` `JY_DRAFT_ROOT` `JY_INSTALL_ROOT` `JY_NAS_SHARE` `JY_NAS_USER` `NAS_PASSWORD` `LARK_BASE_TOKEN` 等（完整列表见包内 `ENVIRONMENT.md`）。不得写进代码、测试、日志或提交。
 4. **闸门**：`RULES.md` 的成片证据要求继续生效；formal 模式只认 `PASS`。素材缺失、窗口越界、字幕内容不符或独立 QC 失败必须拦住。哈希、签名或逐文件发布清单不是成片质量证据，禁止为普通修改新增这类门槛。
 5. **架构决策同步（必做）**：新增、调整或废弃架构决策时，必须在同一次变更、同一 PR 中新增或更新 [ADR](docs/adr/README.md)，记录日期、状态、背景、选择、原因、代价和证据；同步 ADR 索引、受影响的 RFC／子系统文档，并在 `docs/working.md` 留痕。不能只记在对话、计划或开发日志里。替代旧决策时保留原记录，更新其状态并双向关联。未改变架构决策的普通修复无需新增 ADR。
@@ -69,7 +69,7 @@ uv run --frozen python -X utf8 -m orchestrator.cli review-script --input /abs/ma
 - 不将默认 GLM-5.3-Flash（`glm-5.3-flash`）简称为 GLM-5.3 或 ChatGLM3；transport、模型 ID、选镜模式与 QC 版本分开说明，改默认值时同步入口文档。
 - 运行时视觉与文字请求只走 GLM（`volc_glm` / `glm` / `volc`）或 Qwen（`qwen` / `qwen_compatible`）直连。不得恢复 Codex CLI、Anthropic 或 CCSwitch 调用；旧通道和未知值必须明确拒绝。`legacy` / `rule_then_ai` 是保留的选镜策略，不是旧调用后端。
 - 历史 JyPoll/JyRun 执行链已退役；`jy_poll.ps1` 与 `run_task.template.ps1` 仅保留立即失败的入口，不恢复 Agent 调度。整体运行从 `scripts/run_pipeline.ps1` 或 `python -m tools.workflow.scheduled` 进入；内部复用 dispatcher。注册计划任务须显式运行安装脚本，开发验证不启用真实队列或改宿主计划任务。
-- 不 push 到 main；只开 PR。不改历史版本目录。不改 `vendor/` 除非 PR 说明原因。
+- 不 push 到 main；只开 PR。不改写 Git 历史或已恢复的历史归档。不改 `vendor/` 除非 PR 说明原因。
 - 不放宽 `DIRECT → ACCEPTABLE_DEGRADED → MATERIAL_GAP` 顺序，不让 preview 稿进入正式交付。
 - 不在提示词或代码里手写版本号；版本从 `VERSION` 文件回读。
 - 不把 `docs/working.md` / `LESSONS.md` 当成可选项；有行为变更就要留痕迹。

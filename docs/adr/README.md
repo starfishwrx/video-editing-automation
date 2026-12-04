@@ -35,3 +35,5 @@
 - [0015 素材观察与任务选镜分开](0015-material-catalog-editing.md)
 
 - [0016 入库时核对动作时间，按口播时长查表选镜并核对邻镜证据](0016-window-catalog.md)
+
+- [0018 历史源码包保留在 Git 历史](0018-historical-package-archive.md)

@@ -1,6 +1,30 @@
 # 源码包发布与部署边界
 
-当前维护源码固定在 packages/video-v1.5.3，版本从包内 VERSION 读取。日常功能和文档修改不刷新库存、不创建 tag、不部署。历史包只读；索引实验沿用各自说明。
+当前维护源码固定在 packages/video-v1.5.3，版本从包内 VERSION 读取。日常功能和文档修改不刷新库存、不创建 tag、不部署。旧版本及索引实验保留在 Git 历史，需要时恢复到独立目录。
+
+## 恢复历史源码到独立目录
+
+`video-v1.4.0`、`video-v1.5.0`、`video-v1.5.1`、`video-v1.5.2`、`video-v1.5.4` 和 `video-v1.5.5` 的完整源码保留在提交 `6e62033d65798fd1db1e704c141c7bfab7c90df3` 中。当前工作树不再包含这些目录；已有 `releases/` 附件不受影响。恢复源码不代表安装、部署或真实成片验收。
+
+在仓库根目录使用 PowerShell 7 执行。先选择一个**尚不存在、位于仓库外**的目录；下面会保留导出的 tar 文件，避免覆盖现有文件。若本地缺少这个历史提交，需先取得包含该提交的 Git 历史。
+
+~~~powershell
+$restoreRoot = 'D:\jy-history-6e62033'
+$sourceCommit = '6e62033d65798fd1db1e704c141c7bfab7c90df3'
+if (Test-Path -LiteralPath $restoreRoot) { throw '恢复目录已存在，请换一个新目录。' }
+git cat-file -e "${sourceCommit}^{commit}"
+if ($LASTEXITCODE -ne 0) { throw '本地缺少历史提交，请先取得对应 Git 历史。' }
+New-Item -ItemType Directory -Path $restoreRoot -ErrorAction Stop | Out-Null
+$archiveTar = Join-Path $restoreRoot 'historical-packages.tar'
+git -c core.autocrlf=false -c core.eol=lf archive --format=tar "--output=$archiveTar" $sourceCommit -- `
+  packages/video-v1.4.0 packages/video-v1.5.0 packages/video-v1.5.1 `
+  packages/video-v1.5.2 packages/video-v1.5.4 packages/video-v1.5.5
+if ($LASTEXITCODE -ne 0) { throw '历史源码导出失败。' }
+tar -xf $archiveTar -C $restoreRoot
+if ($LASTEXITCODE -ne 0) { throw '历史源码解压失败。' }
+~~~
+
+命令级关闭自动换行转换，避免 Windows 的 `core.autocrlf` 改变文件字节。本次用上述参数核对 933 个文件，均与该提交的 Git 对象一致。恢复后六个目录位于 `$restoreRoot\packages\`；旧版依赖、历史清单和运行环境仍需按各版本说明单独核对，不能覆盖当前维护包或生产安装。[决策与取舍](adr/0018-historical-package-archive.md)
 
 ## 当前包的唯一发布入口
 
@@ -52,5 +76,5 @@ uv run --frozen python -X utf8 -m tools.delivery_runtime --package $candidatePac
 
 ## 历史记录
 
-旧包的 PACKAGE_CONTENTS.sha256 和手工 PowerShell 清单流程仅是历史合同，记录保留在 [RELEASES](RELEASES.md) 和对应只读包内，不用于当前包发布。不得为重整仓库而重写历史归档、第三方 vendor 或已有生产草稿。
+旧包的 PACKAGE_CONTENTS.sha256 和手工 PowerShell 清单流程仅是历史合同，记录保留在 [RELEASES](RELEASES.md) 和 Git 历史中的对应包内，不用于当前包发布。不得为重整仓库而重写历史、第三方 vendor 或已有生产草稿。
 

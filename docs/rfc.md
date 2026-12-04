@@ -6,7 +6,7 @@
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
-| 包布局 | `packages/video-v1.x.y/` 多版本并存 | 历史包与校验清单绑定；禁止改归档 |
+| 包布局 | 工作树只保留当前维护包；旧包和索引实验留在 Git 历史 | 减少重复源码，历史内容可按固定提交恢复到独立目录，见 [ADR 0018](adr/0018-historical-package-archive.md) |
 | 活代码目录名 | 固定 `packages/video-v1.5.3/` | 小版本升级只改 `VERSION`，避免整树改名与路径断裂 |
 | 真实版本 | 只读 `VERSION` / `release-manifest.json` | 禁止在提示词或代码里手写版本号做等值闸门 |
 | 生产真相 | 部署机器的 `ACTIVE_VIDEO_RUNTIME.json` + 实际安装文件 | 候选 worktree ≠ 已部署 |
@@ -84,7 +84,7 @@
 - 依赖合同：`pyproject.toml` + `uv.lock`；宿主与包统一 uv。
 - 发版入口：`python -m tools.release_package build|verify`（见 `references/validated_fix_to_release.md`）。
 - 历史手工 `PACKAGE_CONTENTS.sha256` PowerShell 流程仅适用于旧包说明；当前包走合包命令。
-- 冻结：`video-v1.5.2/` 及更早只读。
+- 旧版本冻结在 Git 历史，需要时[恢复到独立目录](release-process.md#恢复历史源码到独立目录)，不覆盖维护包。
 
 ## 7. 文档分层（对齐鸭哥脚手架）
 
