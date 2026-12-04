@@ -1,11 +1,14 @@
 """Offline integration checks for selected-draft admission; never real QC."""
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -136,6 +139,144 @@ class CatalogIntakeTests(unittest.TestCase):
             marker.write_text("edge\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "TTS_PROVENANCE_INVALID"):
                 catalog_intake.windows_check(self.task, self.draft)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is required")
+    def test_binding_rechecks_each_real_pcm_and_rejects_corrupt_or_missing_media(self):
+        from orchestrator.audio import voice_tts
+
+        rows, chunks = [], []
+        for index in range(3):
+            raw = self.root / f"sentence{index}.wav"
+            processed = self.root / f"sentence{index}.processed.wav"
+            chunk = bytes((index + 1, 1)) * 4800
+            with wave.open(str(raw), "wb") as stream:
+                stream.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                stream.writeframes(chunk)
+            shutil.copyfile(raw, processed)
+            marker = Path(str(raw) + ".backend")
+            marker.write_text("sami", encoding="utf-8")
+            rows.append({"text": f"sentence{index}", "start_us": index * 100000,
+                         "end_us": (index + 1) * 100000, "raw_sami": str(raw),
+                         "raw_sha256": evaluation.file_hash(raw), "backend_marker": str(marker),
+                         "tts_path": str(processed), "tts_sha256": evaluation.file_hash(processed),
+                         "pcm_sample_count": 4800, "pcm_match": "EXACT"})
+            chunks.append(chunk)
+        def write_full(data):
+            with wave.open(str(self.full), "wb") as stream:
+                stream.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                stream.writeframes(data)
+        expected = b"".join(chunks)
+        write_full(expected)
+        timing = {"task_id": "rec1", "tempo": 1.2, "rows": rows}
+        preset = SimpleNamespace(sami="fixture")
+        with mock.patch.object(voice_tts, "_cache_name", side_effect=lambda text, _: text + ".wav"), \
+             mock.patch.object(voice_tts, "_post_name", side_effect=lambda raw, *_: raw.with_name(raw.stem + ".processed.wav")):
+            catalog_intake._verify_narration_binding(self.task, timing, self.full, preset)
+            changed = bytearray(expected)
+            changed[-2] ^= 1
+            write_full(changed)
+            with self.assertRaisesRegex(ValueError, "TTS_PCM_MISMATCH"):
+                catalog_intake._verify_narration_binding(self.task, timing, self.full, preset)
+            write_full(expected)
+            processed = Path(rows[2]["tts_path"])
+            processed.write_bytes(b"not a valid audio file")
+            rows[2]["tts_sha256"] = evaluation.file_hash(processed)
+            with self.assertRaises(subprocess.CalledProcessError):
+                catalog_intake._verify_narration_binding(self.task, timing, self.full, preset)
+            Path(rows[0]["backend_marker"]).unlink()
+            with self.assertRaisesRegex(ValueError, "TTS_BACKEND_NOT_READABLE"):
+                catalog_intake._verify_narration_binding(self.task, timing, self.full, preset)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
+    def test_real_media_and_copied_bytes_are_rechecked_on_each_run(self):
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                        "-i", "color=c=white:s=64x64:r=30:d=1", "-an", "-c:v", "mpeg4",
+                        "-y", str(self.video)], check=True, capture_output=True)
+        copied = self.root / "copied.mp4"
+        shutil.copyfile(self.video, copied)
+        self.draft_json["materials"]["videos"][0]["path"] = str(copied)
+        put(self.draft / "draft_info.json", self.draft_json)
+        with mock.patch.object(catalog_intake, "_media_probe", side_effect=self.real_media_probe):
+            self.assertEqual(catalog_intake.windows_check(self.task, self.draft)["status"], "PASS")
+            metadata = self.draft / "draft_meta_info.json"
+            metadata_bytes = metadata.read_bytes()
+            metadata.unlink()
+            with self.assertRaisesRegex(ValueError, "WINDOWS_CHECK_FAILED"):
+                catalog_intake.windows_check(self.task, self.draft)
+            metadata.write_bytes(metadata_bytes)
+            copied.write_bytes(b"changed draft media")
+            with self.assertRaisesRegex(ValueError, "DRAFT_MEDIA_MISMATCH"):
+                catalog_intake.windows_check(self.task, self.draft)
+            shutil.copyfile(self.video, copied)
+            self.timeline["shots"][0]["source_end_us"] = 2000000
+            self.draft_json["tracks"][0]["segments"][0]["source_timerange"]["duration"] = 2000000
+            self.draft_json["tracks"][0]["segments"][0]["speed"] = 2.0
+            put(self.edl, self.timeline)
+            put(self.draft / "draft_info.json", self.draft_json)
+            with self.assertRaisesRegex(ValueError, "SOURCE_WINDOW_OUT_OF_RANGE"):
+                catalog_intake.windows_check(self.task, self.draft)
+            self.timeline["shots"][0]["source_end_us"] = 1000000
+            self.draft_json["tracks"][0]["segments"][0]["source_timerange"]["duration"] = 1000000
+            self.draft_json["tracks"][0]["segments"][0]["speed"] = 1.0
+            put(self.edl, self.timeline)
+            put(self.draft / "draft_info.json", self.draft_json)
+            self.video.write_bytes(b"same corrupt media")
+            copied.write_bytes(self.video.read_bytes())
+            with self.assertRaises(subprocess.CalledProcessError):
+                catalog_intake.windows_check(self.task, self.draft)
+            self.video.unlink()
+            with self.assertRaisesRegex(ValueError, "SHOT_SOURCE_NOT_READABLE"):
+                catalog_intake.windows_check(self.task, self.draft)
+
+    def test_concurrent_checks_share_a_bounded_media_limit_without_reusing_results(self):
+        lock = threading.Lock()
+        active, peak, calls = 0, 0, []
+        def probe(path, kind, ffprobe):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                calls.append((path, kind))
+            try:
+                time.sleep(0.05)
+                return 1000000
+            finally:
+                with lock:
+                    active -= 1
+        with mock.patch.object(catalog_intake, "_media_probe", side_effect=probe):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                checks = [pool.submit(catalog_intake.windows_check, self.task, self.draft) for _ in range(2)]
+                self.assertEqual([check.result()["status"] for check in checks], ["PASS", "PASS"])
+        self.assertEqual(len(calls), 6)
+        self.assertGreaterEqual(peak, 2)
+        self.assertLessEqual(peak, catalog_intake._MEDIA_WORKERS)
+
+    def test_repeated_source_is_probed_once_but_every_window_is_checked(self):
+        shot = self.timeline["shots"][0]
+        first = {**shot, "duration_us": 500000, "source_end_us": 500000}
+        second = {**shot, "start_us": 500000, "duration_us": 500000,
+                  "source_start_us": 500000, "source_end_us": 1000000}
+        self.timeline["shots"] = [first, second]
+        segment = self.draft_json["tracks"][0]["segments"][0]
+        first_segment = {**segment, "target_timerange": {"start": 0, "duration": 500000},
+                         "source_timerange": {"start": 0, "duration": 500000}}
+        second_segment = {**segment, "target_timerange": {"start": 500000, "duration": 500000},
+                          "source_timerange": {"start": 500000, "duration": 500000}}
+        self.draft_json["tracks"][0]["segments"] = [first_segment, second_segment]
+        put(self.edl, self.timeline)
+        put(self.draft / "draft_info.json", self.draft_json)
+        with mock.patch.object(catalog_intake, "_media_probe", return_value=1000000) as probe:
+            result = catalog_intake.windows_check(self.task, self.draft)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual(result["media_probed"], 3)
+            self.assertEqual(probe.call_count, 3)
+        second["source_end_us"] = 1600000
+        second_segment["source_timerange"]["duration"] = 1100000
+        second_segment["speed"] = 2.2
+        put(self.edl, self.timeline)
+        put(self.draft / "draft_info.json", self.draft_json)
+        with self.assertRaisesRegex(ValueError, "SOURCE_WINDOW_OUT_OF_RANGE"):
+            catalog_intake.windows_check(self.task, self.draft)
 
     def test_dispatch_does_not_prepare_or_scan_catalog_task(self):
         policy = RuntimePolicy(task_workers=1, prep_workers=1, slot_dir=str(self.root / "slots"))

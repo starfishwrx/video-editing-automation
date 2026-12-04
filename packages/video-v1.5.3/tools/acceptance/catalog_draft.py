@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import json
 from array import array
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import math
 import os
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 import uuid
@@ -20,6 +24,34 @@ import wave
 
 from tools.acceptance import evaluation as pe
 from tools.acceptance.catalog_cut_qc import SCHEMA as QC_VERSION
+
+
+# One process may check several drafts at once. Bound its total media work,
+# and never reuse a result across checks or without reading the current file.
+_MEDIA_WORKERS = 4
+_MEDIA_SLOTS = threading.BoundedSemaphore(_MEDIA_WORKERS)
+
+
+def _ordered_media_results(fn, items):
+    """Run bounded media work concurrently, yielding results in input order."""
+    def run(item):
+        with _MEDIA_SLOTS:
+            return fn(item)
+
+    items = iter(items)
+    with ThreadPoolExecutor(max_workers=_MEDIA_WORKERS) as pool:
+        pending = deque()
+        for item in items:
+            pending.append(pool.submit(run, item))
+            if len(pending) == _MEDIA_WORKERS:
+                break
+        while pending:
+            yield pending.popleft().result()
+            try:
+                item = next(items)
+            except StopIteration:
+                continue
+            pending.append(pool.submit(run, item))
 
 
 def is_catalog(task: dict) -> bool:
@@ -196,34 +228,40 @@ def _verify_narration_binding(task: dict, timing: dict, full_audio: Path, preset
         if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (1, 2, 48000):
             raise ValueError("CATALOG_NARRATION_FORMAT_UNSUPPORTED")
         expected = stream.readframes(stream.getnframes())
-    offset = 0
     ffmpeg = os.environ.get("FFMPEG_BIN") or "ffmpeg"
-    for row in timing["rows"]:
+
+    def decode_row(row):
         raw = _absolute_file(row.get("raw_sami"), "RAW_TTS")
         processed = _absolute_file(row.get("tts_path"), "TTS")
         backend = _absolute_file(row.get("backend_marker"), "TTS_BACKEND")
         count = round(row["end_us"] * 48000 / 1_000_000) - round(row["start_us"] * 48000 / 1_000_000)
         if (raw.name != voice_tts._cache_name(row["text"], preset.sami)
                 or backend != Path(str(raw) + ".backend") or backend.read_text(encoding="utf-8-sig").strip() != "sami"
-                or processed not in {voice_tts._post_name(raw, float(timing["tempo"]), 25, flag) for flag in (True, False)}
+                or not any(processed == voice_tts._post_name(raw, float(timing["tempo"]), 25, flag)
+                           for flag in (True, False))
                 or pe.file_hash(raw) != row.get("raw_sha256") or pe.file_hash(processed) != row.get("tts_sha256")
                 or row.get("pcm_sample_count") != count or row.get("pcm_match") != "EXACT"):
             raise ValueError("CATALOG_NARRATION_TTS_PROVENANCE_INVALID")
         pcm = subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-i", str(processed), "-ac", "1", "-ar", "48000",
                               "-f", "s16le", "-"], capture_output=True, check=True, timeout=45).stdout
-        samples = array("h")
-        samples.frombytes(pcm)
-        try:
-            low = next(i for i, sample in enumerate(samples) if abs(sample) >= 104)
-            high = len(samples) - next(i for i, sample in enumerate(reversed(samples)) if abs(sample) >= 104)
-            trimmed = samples[max(0, low - 480):high + 480].tobytes()
-        except StopIteration:
-            trimmed = b""
-        direct = pcm[:2 * count].ljust(2 * count, b"\x00") if abs(len(samples) - count) <= 1200 else b""
-        expected_chunk = expected[offset:offset + 2 * count]
-        if len(expected_chunk) != 2 * count or expected_chunk not in (trimmed, direct):
-            raise ValueError("CATALOG_NARRATION_TTS_PCM_MISMATCH")
-        offset += 2 * count
+        return count, pcm
+
+    offset = 0
+    with closing(_ordered_media_results(decode_row, timing["rows"])) as results:
+        for count, pcm in results:
+            samples = array("h")
+            samples.frombytes(pcm)
+            try:
+                low = next(i for i, sample in enumerate(samples) if abs(sample) >= 104)
+                high = len(samples) - next(i for i, sample in enumerate(reversed(samples)) if abs(sample) >= 104)
+                trimmed = samples[max(0, low - 480):high + 480].tobytes()
+            except StopIteration:
+                trimmed = b""
+            direct = pcm[:2 * count].ljust(2 * count, b"\x00") if abs(len(samples) - count) <= 1200 else b""
+            expected_chunk = expected[offset:offset + 2 * count]
+            if len(expected_chunk) != 2 * count or expected_chunk not in (trimmed, direct):
+                raise ValueError("CATALOG_NARRATION_TTS_PCM_MISMATCH")
+            offset += 2 * count
     if offset != len(expected):
         raise ValueError("CATALOG_NARRATION_TTS_LENGTH_MISMATCH")
 
@@ -272,6 +310,7 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
              for row in mats.get(kind, []) if isinstance(row, dict)}
     ffprobe = ffprobe or os.environ.get("FFPROBE_BIN") or "ffprobe"
     probes = {}
+    windows = []
     tolerance = math.ceil(1_000_000 / fps)
     def verify_media(segment, row, source_key, kind, begin, length):
         original = _absolute_file(row.get(source_key), kind.upper())
@@ -285,10 +324,11 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
         dur = _integer(row, "duration_us", positive=True)
         if target != {"start": start, "duration": dur} or source != {"start": begin, "duration": length}:
             raise ValueError("CATALOG_DRAFT_TIMELINE_MISMATCH")
-        if (str(original), kind) not in probes:
-            probes[(str(original), kind)] = _media_probe(original, kind, ffprobe)
-        if begin + length > probes[(str(original), kind)] + tolerance:
-            raise ValueError("CATALOG_SOURCE_WINDOW_OUT_OF_RANGE:" + str(original))
+        # Preserve the resolved path's spelling: a Windows directory can be
+        # case-sensitive even though Path equality normally folds case.
+        key = (str(original), kind)
+        probes[key] = None
+        windows.append((key, begin + length))
         if start + dur > total or not math.isclose(float(segment.get("speed", 1)), length / dur, rel_tol=1e-5, abs_tol=1e-5):
             raise ValueError("CATALOG_DRAFT_SPEED_OR_WINDOW_INVALID")
         if kind == "audio" and float(segment.get("volume", 0)) <= 0:
@@ -311,6 +351,14 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
             raise ValueError("CATALOG_AUDIO_MUST_COVER_TIMELINE:" + key)
         if key == "music" and not math.isclose(float(segment.get("volume", 0)), float(row.get("volume", 1)), abs_tol=1e-6):
             raise ValueError("CATALOG_BGM_VOLUME_MISMATCH")
+    def probe(key):
+        return _media_probe(Path(key[0]), key[1], ffprobe)
+    with closing(_ordered_media_results(probe, probes)) as results:
+        for key, duration in zip(probes, results):
+            probes[key] = duration
+    for (original, kind), end in windows:
+        if end > probes[(original, kind)] + tolerance:
+            raise ValueError("CATALOG_SOURCE_WINDOW_OUT_OF_RANGE:" + original)
     captions = edl["subtitles"]
     cursor = 0
     for row in captions:
