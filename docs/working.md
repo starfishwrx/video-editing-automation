@@ -6,7 +6,7 @@
 
 ### 2026-12-07
 
-- 纸品正式交付使用订单商品名和 Rev 版号为剪映交付副本与 NAS 目录命名。同款不同订单各自从 Rev1 开始。[命名规则](../packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
+- 纸品正式交付使用订单商品名和 Rev 版号为剪映交付副本与 NAS 目录命名。同款不同订单各自从 Rev1 开始。同一版号已有不同内容时报告冲突，保留现有交付。[命名规则](../packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
 
 ### 2026-12-04
 

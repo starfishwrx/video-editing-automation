@@ -166,7 +166,7 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
         try:
             for target in (nas_root, nas_dist):
                 if os.path.exists(target) and tree_identity(Path(target))['sha256'] != staged_identity['sha256']:
-                    raise RuntimeError('DELIVERY_TARGET_IDENTITY_CONFLICT: ' + target)
+                    raise RuntimeError(f'DELIVERY_TARGET_IDENTITY_CONFLICT: {target}')
             root_copied = publish_tree(Path(root), Path(nas_root), staged_identity, copier=robocopy)
             shared_check = verify_shared(Path(nas_root), Path(nas_root))
             dist = publish_tree(Path(root), Path(nas_dist), staged_identity, copier=robocopy,

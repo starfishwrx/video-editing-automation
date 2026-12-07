@@ -347,6 +347,12 @@ class DeliveryTests(unittest.TestCase):
             revised = named.with_name('棉柔巾AI智能剪辑Rev2')
             deliveries = [(path, worker.ship_one(self.source, self.base / 'task', delivery_path=path))
                           for path in (named, other, revised, named)]
+            external = self.base / '0' / 'same-name.wav'
+            external.write_bytes(b'changed narration')
+            conflict = worker.ship_one(self.source, self.base / 'task', delivery_path=named)
+            external.write_bytes(b'first narration')
+        self.assertEqual(conflict['rc'], 10, conflict['out'])
+        self.assertIn('DELIVERY_TARGET_IDENTITY_CONFLICT', conflict['out'])
         self.assertEqual(flat['rc'], 0, flat.get('out'))
         self.assertEqual(Path(flat['receipt']['nas_target']).name, self.source.name)
         for path, result in deliveries:
