@@ -39,7 +39,10 @@ _COMPETING_POINTS = set(LABELS) - _EXPERIMENT_POINTS
 _PHASE_SOURCE = {"pour": 0, "absorb": 0, "press": 1, "lift": 1, "result": 1}
 _WAIST_CLAIM = re.compile(r"^((?:加[高宽]){1,2})的?((?:高)?弹[力性](?:腰围|腰头|裤腰|腰口))$")
 _WAIST_FIT = re.compile(r"(?:\d+\s*斤|大码|肉肉|肚子胖).{0,14}(?:能穿|放心穿|也能穿|不勒)")
-_WAIST_ACTION = "腰腹卖点按组展示。先看高腰结构和拉伸，后句延续撑开或回弹。"
+_GROUP_ACTION = {
+    "waist_elasticity": "先看高腰结构和拉伸，后句延续撑开或回弹。",
+    "soft_surface": "先看产品面层，后句延续手触、抚摸或按压等可见动作。",
+}
 
 
 def copy_points(text):
@@ -61,7 +64,7 @@ def literal_claims(claims):
 def set_visual_focus(lines, max_group_members):
     """Route specific demonstrations by the spoken point and its immediate setup."""
     previous = None
-    waist_group, groups = [], []
+    indices, groups = [], []
     for line in lines:
         text = line["text"]
         points = copy_points(text)
@@ -82,24 +85,36 @@ def set_visual_focus(lines, max_group_members):
             focus = "soft_surface"
         else:
             focus = None
-        if focus == "waist_elasticity":
-            waist_group.append(line["index"])
-        if focus != "waist_elasticity" or len(waist_group) == max_group_members:
-            if len(waist_group) >= 2:
-                groups.append({"indices": waist_group, "action": _WAIST_ACTION})
-            waist_group = []
+        if indices and (focus != previous or len(indices) == max_group_members
+                        or line["index"] != indices[-1] + 1):
+            if len(indices) >= 2:
+                groups.append({"indices": indices, "action": _GROUP_ACTION[previous]})
+            indices = []
+        if focus in _GROUP_ACTION:
+            indices.append(line["index"])
         if focus:
             line["visual_focus"] = focus
         previous = focus
-    if len(waist_group) >= 2:
-        groups.append({"indices": waist_group, "action": _WAIST_ACTION})
+    if len(indices) >= 2:
+        groups.append({"indices": indices, "action": _GROUP_ACTION[previous]})
     return groups
 
 
 def fact_points(fact):
-    points = set(fact.get("selling_point_tags") or ()) | set(fact.get("reviewed_visual_claims") or ())
-    # Older converted windows often describe the instrument without a search tag.
+    reviewed = set(fact.get("reviewed_visual_claims") or ())
+    points = set(fact.get("selling_point_tags") or ()) | reviewed
+    action = fact.get("action") or ""
     observation = " ".join(fact.get(key) or "" for key in ("view", "action", "after"))
+    if (re.search(r"裤型卫生巾|巾体|面层|巾面", observation) and re.search(r"抚摸|揉捏|按压|轻触", action)
+            and not re.search(r"外包装|包装袋|外袋", action)):
+        points.add("soft_surface")
+    if ("soft_surface" not in reviewed and fact.get("time_basis") == "historical_model_estimate_not_decoded_pts"
+            and not (fact.get("view") or fact.get("after"))
+            and re.fullmatch(r"(?:抚摸|按压|展示|触摸)面层[。.]?", action)):
+        # A terse action estimate can land on the wrapper. Require the observed
+        # surface or the outcome of the touch before routing a surface close-up.
+        points.discard("soft_surface")
+    # Older converted windows often describe the instrument without a search tag.
     if re.search(r"荧光|紫外|检测仪|检测笔", observation) and re.search(r"照|扫|读数|数值|显示", observation):
         points.add("fluorescence_test")
     if re.search(r"包装|包袋|封袋|单包", observation) and re.search(r"拆|开|取|拿|握|举|展示|可见", observation):

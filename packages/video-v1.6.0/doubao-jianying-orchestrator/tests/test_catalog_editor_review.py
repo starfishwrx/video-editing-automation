@@ -14,6 +14,15 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_unverified_generic_surface_estimate_is_not_a_closeup_target(self):
+        fact = {"action": "抚摸面层", "view": "", "after": "",
+                "time_basis": "historical_model_estimate_not_decoded_pts",
+                "selling_point_tags": ["soft_surface"]}
+        self.assertNotIn("soft_surface", catalog_points.fact_points(fact))
+        self.assertIn("soft_surface", catalog_points.fact_points({**fact, "view": "白色巾体近景"}))
+        self.assertIn("soft_surface", catalog_points.fact_points({
+            "view": "裤型卫生巾", "action": "揉捏", "after": "产品被压缩成团"}))
+
     def test_repair_does_not_offer_a_reversed_adjacent_window_of_the_same_source(self):
         sha = "a" * 64
         evidence = {"s/1": ({"video": "same.mov", "source_sha256": sha}, {})}
