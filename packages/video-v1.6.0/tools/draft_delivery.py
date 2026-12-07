@@ -26,6 +26,16 @@ def same_path(left, right):
     return os.path.normcase(str(Path(left).resolve())) == os.path.normcase(str(Path(right).resolve()))
 
 
+def delivery_paths(share: Path, relative: Path) -> tuple[Path, Path]:
+    if (relative.anchor or not 1 <= len(relative.parts) <= 2
+            or any(part in {".", ".."} or part != part.rstrip(" .")
+                   or any(c in '<>:"/\\|?*' or ord(c) < 32 for c in part)
+                   for part in relative.parts)):
+        raise ValueError("DELIVERY_PATH_INVALID")
+    root = share / "测试产出"
+    return root / relative, root / "分发草稿" / relative
+
+
 def verify_shared(root: Path, reference_root: Path) -> dict:
     from tools import native_drafts
     if native_drafts.is_native(root):

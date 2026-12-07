@@ -1136,6 +1136,10 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
             claims = catalog_points.literal_claims(entry["claims"]) if visual_rules else entry["claims"]
             line.update(kind=entry["kind"], claims=claims)
         point_groups = catalog_points.set_visual_focus(lines, continuity.MAX_MEMBERS) if visual_rules else []
+        experiment_sources = catalog_points.absorption_source_paths(table)
+        frozen = {i: segment for i, segment in frozen.items()
+                  if (segment.get("continuity_group") or {}).get("input", {}).get("catalog_experiment_id")
+                  or not any(part["video"] in experiment_sources for part in segment.get("span_parts") or [segment])}
         identity = {"model": ai_editor._editor_model(), "catalog_id": table["catalog_id"],
                     "analysis_sha256": table["catalog_id"], "manifest_sha256": contract.digest(manifest),
                     "timing_sha256": contract.digest(timing), "editorial_rules": contract.rules_identity(manifest)}
@@ -1155,9 +1159,7 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         openings = []
         history = edit_history.candidate_history(manifest, table["shots"], openings=openings)
         display_sources = catalog_planning.display_sources(table["shots"])
-        occupied_sources = {str(p["video"]) for s in [*experiments.values(), *preserved_experiments.values()]
-                            for p in s.get("span_parts") or [s]}
-        ordinary_shots = [shot for shot in table["shots"] if shot["video"] not in occupied_sources]
+        ordinary_shots = [shot for shot in table["shots"] if shot["video"] not in experiment_sources]
         planning_table = {**table, "shots": catalog_planning.display_window_order(
             ordinary_shots, display_sources, manifest, history)}
         inventory, evidence = _inventory(planning_table, history, display_sources)
@@ -1289,10 +1291,10 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
             repetitions = [{"type": "CATALOG_VISUAL_REVIEW_UNAVAILABLE", "message": str(exc)}]
         result["review_rows"] = review
         result["review_ready"] = True
-        if not any(row["segment"] is None for row in review):
-            issues = contract.sequence_errors_all(segments, manifest=manifest)
-            if issues:
-                repetitions = [*repetitions, *({"type": "CATALOG_SEQUENCE_INVALID", "message": issue} for issue in issues)]
+        complete = len(segments) == len(review) and all(row["segment"] is not None for row in review)
+        issues = contract.sequence_errors_all(segments, manifest=manifest) if complete else []
+        if issues:
+            repetitions = [*repetitions, *({"type": "CATALOG_SEQUENCE_INVALID", "message": issue} for issue in issues)]
         result["visual_repetition_review"] = repetitions
         unresolved = [{"type": "CATALOG_REVIEW_" + row["status"].upper(),
                        "index": row["index"], "text": row["text"], "message": row["reason"],
@@ -1301,7 +1303,15 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         if unresolved or repetitions:
             result.update(pending_items=unresolved + repetitions, material_gaps=unresolved,
                           material_gap_count=len(unresolved))
-            return result
+            if not (manifest.get("delivery_mode") == "preview" and manifest.get("allow_partial_selling_points") is True
+                    and complete and not issues):
+                return result
+            for segment in segments:
+                validator = (contract.validate_preview_illustration_receipt if segment.get("preview_only")
+                             else contract.validate_segment_receipt)
+                if not validator(segment, index=segment["index"], manifest=manifest)["ok"]:
+                    return result
+            result["preview_uncertified"] = True
         atomic_write_text(directory / "state.json", _json({**marker, "ok": True}))
         group_metadata = {"editorial_groups": ordinary_groups} if consider_groups else {}
         result.update(ok=True, segments=segments, manifest={**manifest, **group_metadata, "segments": segments,

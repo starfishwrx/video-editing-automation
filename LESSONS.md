@@ -19,6 +19,12 @@
 - hits: 1
 - 逐镜事实和实验组是两种选择粒度。检查首轮选镜收到的组、同次拍摄标识、可见相位和返修的实际替换范围。单句失败会影响同次实验的后续论证。[查表决定](docs/adr/0016-window-catalog.md)
 
+### L-20261207-paper-draft-name 纸品正式草稿命名
+
+- status: OPEN
+- hits: 1
+- 核对纸品交付名称时同时检查剪映登记名与飞书读回的 NAS 草稿目录。相同商品的不同订单使用各自的记录目录保存同名版本。[命名规则](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
+
 ### L-20261204-display-range 同款展示素材的选择范围
 
 - status: OPEN

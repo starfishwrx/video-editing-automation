@@ -156,6 +156,22 @@ def experiment_runs(lines):
             current.append({**line, "experiment_role": role})
 
 
+def absorption_source_paths(table):
+    records = [group for group in table.get("experiment_groups", []) if group.get("kind") == "absorb_rewet"]
+    ids = {record["id"] for record in records}
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    paths = {path for path, note in annotations.items()
+             if note.get("experiment_id") in ids or "吸水实验+验证" in note.get("manual_folders", [])}
+    for record in records:
+        paths.update(p["source_path"] for p in record.get("phases", []) if p.get("source_path"))
+        paths.update(record.get("related_sources") or ())
+        if record.get("candidate_source"):
+            paths.add(record["candidate_source"])
+    shots = table["shots"]
+    hashes = {shot["source_sha256"] for shot in shots if shot["video"] in paths and shot.get("source_sha256")}
+    return paths | {shot["video"] for shot in shots if shot.get("source_sha256") in hashes}
+
+
 def verified_phases(record):
     if record.get("status") != "verified" or record.get("kind") != "absorb_rewet":
         raise ValueError("CATALOG_EXPERIMENT_NOT_VERIFIED")

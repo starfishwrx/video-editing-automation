@@ -325,6 +325,18 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertTrue(result["ok"], result["pending_items"])
         self.assertEqual(result["review_rows"][0]["missing"], ["展示标识"])
 
+    def test_opt_in_preview_can_build_bound_illustration_with_evidence_gap(self):
+        self.manifest["allow_partial_selling_points"] = True
+        preview = self.run_selection("illustration", [])
+        self.assertTrue(preview["ok"], preview["pending_items"])
+        self.assertTrue(preview["preview_uncertified"])
+        self.assertEqual(preview["pending_items"][0]["type"], "CATALOG_REVIEW_ILLUSTRATION")
+        self.assertTrue(preview["manifest"]["segments"][0]["preview_only"])
+        self.manifest["delivery_mode"] = "formal"
+        formal = self.run_selection("illustration", [])
+        self.assertFalse(formal["ok"])
+        self.assertNotIn("preview_uncertified", formal)
+
     def test_full_and_multi_part_feasibility_keeps_complete_fact(self):
         line = {"index": 1, "text": "抬起包装", "audio_us": 60000}
         self.assertEqual(catalog_planning.options([line], self.table, self.manifest)[1], [])

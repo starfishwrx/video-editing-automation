@@ -14,6 +14,45 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogExperimentTest(unittest.TestCase):
+    def test_plain_display_excludes_unselected_experiment_sources_and_their_copies(self):
+        group_source = self.table["shots"][0]
+        alias = self.root / "ordinary-folder-copy.mp4"
+        alias.write_bytes(Path(group_source["video"]).read_bytes())
+        plain = self.root / "plain.mp4"
+        plain.write_bytes(b"independent display")
+        supplement = self.root / "extra.mp4"
+        supplement.write_bytes(b"experiment supplementary shot")
+        self.table["experiment_groups"][0]["related_sources"] = [str(supplement)]
+        for path in (alias, plain, supplement):
+            self.table["sources"].append(str(path))
+            self.table["shots"].append({
+                **group_source, "video": str(path), "source_sha256": contract.file_sha256(path),
+                "source_identity": contract.source_identity(path), "shot_id": path.stem,
+                "facts": [{"start_us": 1_000_000, "last_frame_us": 1_400_000, "end_us": 1_400_001,
+                           "view": "包装", "before": "包装合拢", "action": "手持商品展示",
+                           "after": "仍在画面内", "continuity": "", "label": "", "limits": "", "confidence": .95}],
+            })
+        self.table.pop("catalog_id")
+        self.table["catalog_id"] = contract.digest(self.table)
+        self.manifest.update(segments=[{"text": "这是新包装"}], material_sources=self.table["sources"])
+
+        def editor(prompt, path):
+            if path.name == "script.json":
+                return {"lines": [{"index": 1, "kind": "product_intro", "claims": []}]}
+            self.assertEqual(path.name, "plan-0.json")
+            payload = json.loads(prompt.rsplit("\n", 1)[-1])
+            options = payload["options"]
+            self.assertEqual({option["shot"] for option in options}, {"plain"})
+            return {"rows": [{"index": 1, "kind": "product_intro", "relation": "direct", "reason": "展示包装",
+                              "parts": [{"option_id": options[0]["id"], "claim_indices": []}]}]}
+
+        with patch.object(ai_editor, "_call", side_effect=editor), \
+                patch.object(ai_editor, "_editor_model", return_value="unit-test"):
+            result = catalog_editor.match(self.manifest, self.table, self.root / "report",
+                {"rows": [{"audio_duration_us": 1_300_000}]}, frozen={1: {"video": str(alias)}})
+        self.assertTrue(result["ok"], result["pending_items"])
+        self.assertEqual(result["review_rows"][0]["segment"]["video"], str(plain))
+
     def test_experiment_keeps_a_bridge_when_the_next_line_continues_the_test(self):
         copy = ("吸收力真的很牛", "像平时量大的", "你看洪水量倒入", "吸得多干的也很快",
                 "还特别透气", "结尾")
