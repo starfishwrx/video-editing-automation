@@ -63,6 +63,16 @@ class CatalogExperimentTest(unittest.TestCase):
         interrupted = list(catalog_points.experiment_runs([*rows[:2], rows[4]]))
         self.assertEqual([m["index"] for m in interrupted[0]], [1])
 
+    def test_write_and_qc_gate_keeps_product_reassurance_outside_the_experiment(self):
+        result = self.run_match()
+        self.assertTrue(result["ok"], result["pending_items"])
+        original = result["segments"]
+        extra = [{"text": "全方位防侧漏的设计"}, {"text": "量大的姐妹也不用担心"},
+                 {"text": "一整晚都能安心睡觉"}, {"text": "吸收量大的芯体"}]
+        self.assertEqual(contract.unverified_absorption_indices(result["manifest"], [*original, *extra]), [7])
+        self.assertEqual(contract.unverified_absorption_indices(
+            {"category": "weipin"}, [{"text": "量大的姐妹也不用担心"}]), [1])
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

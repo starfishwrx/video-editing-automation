@@ -105,6 +105,9 @@ def unverified_absorption_indices(manifest, segments, *, allow_reviewed=True):
     if rules.detect_category(manifest)[0] != "weipin":
         return []
     current = rules_identity(manifest)
+    # Catalog experiments only start on concrete absorption or rewet cues.
+    # The legacy scene matcher also uses volume and overnight mentions as retrieval hints.
+    allow_context_only_match = not bool((manifest or {}).get("catalog_id"))
     missing = []
     for i, row in enumerate(segments, 1):
         if not isinstance(row, dict):
@@ -112,7 +115,8 @@ def unverified_absorption_indices(manifest, segments, *, allow_reviewed=True):
         receipt = row.get("ai_selection") or {}
         role = rules.absorption_experiment_role({"text": row.get("text") or row.get("claim") or row.get("claim_text"),
                                                 "approved_visual": row.get("approved_visual"),
-                                                "scene_ids": receipt.get("sentence_scene_ids")})
+                                                "scene_ids": receipt.get("sentence_scene_ids")},
+                                                allow_context_only_match=allow_context_only_match)
         group = row.get("continuity_group")
         if role not in {"absorption", "rewet"} and (row.get("scene_rule") or {}).get("id") != "absorb_test" and not continuity.is_experiment(group):
             continue

@@ -271,7 +271,7 @@ def _absorb_scene():
     return next(s for s in load("weipin")["scenes"] if s["id"] == "absorb_test")
 
 
-def absorption_experiment_role(row):
+def absorption_experiment_role(row, *, allow_context_only_match=True):
     role = row.get("experiment_role")
     approval = row.get("approved_visual") or {}
     if approval.get("mode") == "absorption":
@@ -287,7 +287,10 @@ def absorption_experiment_role(row):
         return "absorption"
     if approval.get("mode") == "display":
         return "other"
-    if role in (None, "other", "uncertain") and claim and text_hits_scene(_absorb_scene(), claim):
+    keywords = _absorb_scene().get("text_keywords") or []
+    if not allow_context_only_match:
+        keywords = [word for word in keywords if word not in {"量大", "量多", "一整晚"}]
+    if role in (None, "other", "uncertain") and claim and _hits(claim, keywords):
         return "absorption"
     return role or "other"
 
