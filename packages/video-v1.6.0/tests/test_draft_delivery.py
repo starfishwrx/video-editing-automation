@@ -341,13 +341,30 @@ class DeliveryTests(unittest.TestCase):
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=lambda a,b: (shutil.copytree(a,b),1)[1]), \
                 patch.object(worker.subprocess, 'run', side_effect=run_ship):
-            result = worker.ship_one(self.source, self.base / 'task')
-        self.assertEqual(result['rc'], 0, result.get('out'))
-        target = Path(result['receipt']['nas_target'])
-        _, references = n.inspect(target)
-        self.assertEqual({path.read_bytes() for path in references.values()},
-                         {b'first narration', b'distinct music'})
-        self.assertTrue(result['receipt']['shared_media_references_verified'])
+            flat = worker.ship_one(self.source, self.base / 'task')
+            named = Path('paper-order-first', '棉柔巾XCD080AI智能剪辑Rev1')
+            other = Path('paper-order-second', named.name)
+            revised = named.with_name('棉柔巾XCD080AI智能剪辑Rev2')
+            deliveries = [(path, worker.ship_one(self.source, self.base / 'task', delivery_path=path))
+                          for path in (named, other, revised, named)]
+        self.assertEqual(flat['rc'], 0, flat.get('out'))
+        self.assertEqual(Path(flat['receipt']['nas_target']).name, self.source.name)
+        for path, result in deliveries:
+            self.assertEqual(result['rc'], 0, result.get('out'))
+            receipt = result['receipt']
+            target = share / '测试产出' / '分发草稿' / path
+            reference = share / '测试产出' / path
+            self.assertEqual(Path(receipt['nas_target']), target)
+            self.assertTrue(delivery.same_path(receipt['shared_reference_root'], reference))
+            self.assertEqual(receipt['draft_name'], self.source.name)
+            self.assertEqual(receipt['delivery_path'], path.as_posix())
+            docs, references = n.inspect(target)
+            self.assertEqual(docs['draft_meta_info.json']['draft_name'], path.name)
+            self.assertEqual({item.read_bytes() for item in references.values()},
+                             {b'first narration', b'distinct music'})
+            self.assertTrue(receipt['shared_media_references_verified'])
+        self.assertEqual(deliveries[0][1]['receipt']['transformed_tree_sha256'],
+                         deliveries[-1][1]['receipt']['transformed_tree_sha256'])
         self.assertEqual(tree_identity(self.source), before)
 
     def test_missing_ship_dependency_blocks_before_any_mutation(self):

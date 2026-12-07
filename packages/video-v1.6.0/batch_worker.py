@@ -864,19 +864,23 @@ def resume_task_qc(task: dict, *, delivery_only: bool = False) -> dict:
 
 
 def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
-             frozen: dict | None = None, *, context: DeliveryContext | None = None) -> dict:
+             frozen: dict | None = None, *, context: DeliveryContext | None = None,
+             delivery_path: pathlib.Path | None = None) -> dict:
     skill = context.skill_root if context else SKILL
     work = context.work_root if context else WORK
     python = context.python if context else PY
     require_ship_dependencies(skill.parent)
     source_identity = production_eval.output_identity([draft_dir])
     task_dir = task_dir or (work / '.manual-ship-stage')
-    staging = task_dir / 'shipping-stage' / (uuid.uuid4().hex) / draft_dir.name
+    stage_name = delivery_path.name if delivery_path is not None else draft_dir.name
+    staging = task_dir / 'shipping-stage' / (uuid.uuid4().hex) / stage_name
+    delivery_facts = {'delivery_path': delivery_path.as_posix()} if delivery_path is not None else {}
     from tools.native_drafts import is_native
     if is_native(draft_dir):
         from tools.native_delivery import ship as ship_native
         try:
-            payload = ship_native(draft_dir, staging)
+            options = {'delivery_path': delivery_path} if delivery_path is not None else {}
+            payload = ship_native(draft_dir, staging, **options)
             if production_eval.output_identity([draft_dir]) != source_identity:
                 raise RuntimeError('SOURCE_CHANGED_DURING_DELIVERY')
             receipt = {'schema_version': 1, 'status': 'VERIFIED', 'draft_name': draft_dir.name,
@@ -886,13 +890,16 @@ def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
                 'nas_target': payload['dist_target'], 'transformed_tree_sha256': payload['staged_tree_sha256'],
                 'transformed_file_count': payload['staged_file_count'], 'nas_root_verified': True,
                 'distribution_verified': True, 'shared_media_references_verified': True,
-                'shared_reference_root': payload['shared_reference_root'], 'draft_backend': 'headless'}
+                'shared_reference_root': payload['shared_reference_root'], 'draft_backend': 'headless',
+                **delivery_facts}
             return {'rc': 0, 'out': 'HEADLESS_SHARED_COPY_VERIFIED', 'receipt': receipt, 'distribution': payload}
         except (OSError, ValueError, RuntimeError) as exc:
             return {'rc': 2, 'out': str(exc), 'staging_path': str(staging),
                     'source_output_sha256': source_identity['sha256']}
     cmd = [python, str(skill / "orchestrator" / "ship_distribute.py"),
            "--draft", str(draft_dir), "--style", "unc", "--work", str(staging.parent)]
+    if delivery_path is not None:
+        cmd.extend(["--delivery-path", delivery_path.as_posix()])
     env = dict(os.environ, PYTHONUTF8="1")
     p = subprocess.run(cmd, cwd=str(skill), env=env, capture_output=True,
                        text=True, encoding="utf-8", errors="replace",
@@ -932,6 +939,7 @@ def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
         'distribution_verified': payload['distribution_verified'],
         'shared_media_references_verified': payload['shared_media_references_verified'],
         'shared_reference_root': payload['shared_reference_root'],
+        **delivery_facts,
     }
     return {"rc": 0, "out": (p.stdout or "")[-600:], "receipt": receipt,
             "distribution": payload}

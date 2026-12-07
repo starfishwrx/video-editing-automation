@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from tools.draft_delivery import archive_shared_copy, same_path, verify_existing_shared_tree, verify_shared_tree
 from tools.acceptance import delivery_gate
+from tools.acceptance.delivery_naming import receipt_reference_root
 from tools.acceptance.task_review import validate_draft_package
 from tools.lark_command import actor as lark_actor
 
@@ -172,7 +173,9 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
             contract = production_eval.read(frozen_path)
             wrapper = done.get('eval_receipt') or {}
             receipt = production_eval.read(pathlib.Path(wrapper['receipt_path']))
-            outputs = [DRAFTS / str(name) for name in done.get('drafts', [])]
+            names = [str(name) for name in done.get('drafts', [])]
+            draft_indexes = {name: index for index, name in enumerate(names, 1)}
+            outputs = [DRAFTS / name for name in names]
             runtime_root = pathlib.Path(os.environ.get('JY_EVAL_RUNTIME_ROOT', str(PIPE)))
             current = production_eval.runtime_identity(runtime_root)
             if receipt.get('status') != 'PASS' or not production_eval.verify_receipt(receipt, contract, task, current, outputs):
@@ -182,7 +185,7 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
             distribution = done.get('distribution_receipts') or []
             by_name = {str(row.get('draft_name') or ''): row
                        for row in distribution if isinstance(row, dict)}
-            if (set(by_name) != set(str(name) for name in done.get('drafts', []))
+            if (by_name.keys() != draft_indexes.keys()
                     or (isinstance(task.get('catalog_draft'), dict) and len(distribution) != len(by_name))):
                 reasons.append('DISTRIBUTION_RECEIPTS_MISSING')
             else:
@@ -196,7 +199,7 @@ def audit(task_path: pathlib.Path, done_path: pathlib.Path, policy_path: pathlib
                     try:
                         output_hash = production_eval.output_identity([DRAFTS / name])['sha256']
                         target = pathlib.Path(row['nas_target'])
-                        reference_root = target.parent.parent / name
+                        reference_root = receipt_reference_root(task, draft_indexes[name], row)
                         target_identity, _ = verify_shared_tree(target, reference_root)
                         receipt_body = dict(row)
                         receipt_body.pop('receipt_sha256', None)
@@ -279,11 +282,13 @@ def archive_parent(task_path: pathlib.Path, done_path: pathlib.Path, policy_path
     parent.mkdir(parents=True, exist_ok=False)
     versions = []
     version_identities = []
+    explicit_names = {row["nas_target"]: pathlib.Path(row["delivery_path"]).name
+                      for row in done.get("distribution_receipts") or [] if row.get("delivery_path")}
     for index, raw in enumerate(links, 1):
         source = pathlib.Path(raw)
         if not source.is_dir():
             raise RuntimeError("NAS_DRAFT_MISSING:" + raw)
-        target = parent / ("版本%d" % index)
+        target = parent / explicit_names.get(raw, "版本%d" % index)
         archived = archive_shared_copy(source, target)
         copied_identity = archived['tree_identity']
         check = package_check(target)

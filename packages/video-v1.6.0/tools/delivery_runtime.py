@@ -25,6 +25,7 @@ PIPELINE_FILES = (
     "tools/acceptance/evaluation.py",
     "tools/acceptance/task_review.py",
     "tools/acceptance/delivery_gate.py",
+    "tools/acceptance/delivery_naming.py",
     "tools/acceptance/finalization.py",
     "tools/workflow/scheduled.py",
     "scripts/run_pipeline.ps1",
