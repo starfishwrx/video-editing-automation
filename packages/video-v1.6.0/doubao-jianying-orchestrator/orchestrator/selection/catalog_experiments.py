@@ -52,6 +52,7 @@ def _point_support(claim, tags):
 def _fit(record, lines, fps, tail_pad_us):
     phases = catalog_points.verified_phases(record)
     frame = math.ceil(1_000_000 / fps)
+    minimum_pour_us = 330_000
     durations = [line["audio_us"] + tail_pad_us for line in lines]
     rewet = next((i for i, line in enumerate(lines) if line["experiment_role"] == "rewet"), None)
     followup = next((i for i, line in enumerate(lines)
@@ -63,7 +64,7 @@ def _fit(record, lines, fps, tail_pad_us):
         return {"phase_intervals": [
             {"kind": p["phase"], "start": p["start_us"], "end": p["end_us"],
              "minimum_us": max(math.ceil(continuity.experiment_minimum_frames(p["phase"], fps) * 1_000_000 / fps),
-                               330_000 if p["phase"] == "pour" else 0)}
+                               minimum_pour_us if p["phase"] == "pour" else 0)}
             for p in group]}
 
     if split_result is not None:
@@ -76,6 +77,24 @@ def _fit(record, lines, fps, tail_pad_us):
         groups, budgets = (phases[:2], phases[2:]), (sum(durations[:first]), sum(durations[first:]))
     else:
         groups, budgets = (phases,), (sum(durations),)
+    aligned_pour_us = 0
+    later_pour = next((i for i, line in enumerate(lines)
+                       if i and re.search(r"(?:你看.{0,10}倒|洪水量.{0,4}倒入)", line["text"])), None)
+    if later_pour is not None and first is not None and later_pour < first:
+        # Play the opening of the pour across the lead-in and preserve its middle
+        # for the callout. Uniform speed can leave only the end of the pour there.
+        before_cue = sum(durations[:later_pour])
+        pour, absorb = phases[:2]
+        midpoint = (pour["start_us"] + pour["end_us"]) // 2
+        source_anchor = max(midpoint, pour["start_us"] + before_cue)
+        minimum_absorb_us = math.ceil(continuity.experiment_minimum_frames("absorb", fps) * 1_000_000 / fps)
+        on_cue = min(durations[later_pour] * 2 // 3, pour["end_us"] - source_anchor,
+                     budgets[0] - before_cue - minimum_absorb_us)
+        if min(before_cue, on_cue) >= minimum_pour_us:
+            groups = (({**pour, "end_us": source_anchor},), ({**pour, "start_us": source_anchor},),
+                      (absorb,), *groups[1:])
+            budgets = (before_cue, on_cue, budgets[0] - before_cue - on_cue, *budgets[1:])
+            aligned_pour_us = on_cue
     fitted = []
     for group, budget in zip(groups, budgets):
         # A long final hold has equivalent visible information throughout. Shorten it
@@ -108,7 +127,7 @@ def _fit(record, lines, fps, tail_pad_us):
                 remaining = durations[line_pos] if line_pos < len(lines) else 0
     if line_pos != len(lines) or any(parts[-1][3] <= tail_pad_us for parts in allocated.values()):
         raise ValueError("CATALOG_EXPERIMENT_TIMING_CHANGED")
-    return allocated
+    return allocated, aligned_pour_us
 
 
 def _proposal(record, lines, original, shots_by_path, manifest, table_id, selection_identity):
@@ -116,7 +135,7 @@ def _proposal(record, lines, original, shots_by_path, manifest, table_id, select
         raise ValueError("CATALOG_EXPERIMENT_REAL_NARRATION_REQUIRED")
     fps = float(manifest.get("fps") or 30)
     tail_pad_us = timing_contract.us_of(manifest.get("tail_pad_s"), 0)
-    allocations = _fit(record, lines, fps, tail_pad_us)
+    allocations, aligned_pour_us = _fit(record, lines, fps, tail_pad_us)
     phase_boundaries = {p["phase"]: p for p in record["phases"]}
     kinds = {p["phase"]: p["observation"] for p in record["phases"]}
     sources = {}
@@ -182,7 +201,7 @@ def _proposal(record, lines, original, shots_by_path, manifest, table_id, select
                                                     original[index - 1], verify_source=False)
         chosen.update(index=index, catalog_unverified_claims=missing_by_index.get(index, []))
         result[index] = chosen
-    return result, sum(map(len, missing_by_index.values()))
+    return result, sum(map(len, missing_by_index.values())), aligned_pour_us
 
 
 def select(table, lines, original, manifest, identity, frozen, feedback_group_ids=()):
@@ -203,7 +222,8 @@ def select(table, lines, original, manifest, identity, frozen, feedback_group_id
         offers, errors = [], []
         for record in eligible:
             try:
-                cuts, missing = _proposal(record, run, original, shots, manifest, table["catalog_id"], identity)
+                cuts, missing, aligned_pour_us = _proposal(record, run, original, shots, manifest,
+                                                           table["catalog_id"], identity)
                 combined = [v for _, v in sorted({**frozen, **selected, **cuts}.items())]
                 if contract.sequence_conflict_details(combined, source_reuse_limit=contract.source_reuse_limit(manifest)):
                     raise ValueError("CATALOG_EXPERIMENT_SOURCE_REUSE")
@@ -211,7 +231,8 @@ def select(table, lines, original, manifest, identity, frozen, feedback_group_id
                 errors.append({"group": record["id"], "reason": str(exc)})
                 continue
             speeds = [part["video_speed"] for seg in cuts.values() for part in seg.get("span_parts") or [seg]]
-            offers.append(((missing, record["id"] in feedback_group_ids, max(speeds), record["id"]), cuts))
+            offers.append(((missing, record["id"] in feedback_group_ids, -aligned_pour_us,
+                            max(speeds), record["id"]), cuts))
         if offers:
             score, cuts = min(offers, key=lambda v: v[0])
             selected.update(cuts)

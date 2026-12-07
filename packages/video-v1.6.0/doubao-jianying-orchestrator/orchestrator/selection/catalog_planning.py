@@ -108,8 +108,14 @@ def solve(shot, facts, duration, manifest, *, tail_pad_s):
                 "evidence_intervals": [{"start": v["start"] / 1e6, "end": v["end"] / 1e6,
                                         "evidence_source": "catalog_window"} for v in intervals],
                 "speed_range_override": [1., 1.]}
+    settings = {**manifest, "tail_pad_s": tail_pad_s}
     result = shot_analyzer.candidate_window(observed, audio_duration_us=duration,
-             manifest={**manifest, "tail_pad_s": tail_pad_s}, time_sensitive=True)
+                                           manifest=settings, time_sensitive=True)
+    # Archived observations are already cut to the visible action. The generic
+    # head/tail trim is for whole footage and can hide the recorded boundary.
+    if not result.ok and shot["source_start"] > 0 and "_archive_" in shot["shot_id"]:
+        result = shot_analyzer.candidate_window(observed, audio_duration_us=duration, time_sensitive=True,
+            manifest={**settings, "head_trim_s": 0, "tail_trim_s": 0})
     if not result.ok or any(v["start"] < result.source_start_us or v["end"] > result.source_end_us
                             for v in intervals):
         return None

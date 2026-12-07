@@ -328,11 +328,8 @@ def _part(choice, evidence, sentence, manifest, identity, pad, reason):
     intervals = [{"start": f["start_us"], "end": max(f["end_us"], f["last_frame_us"] + frame)} for f in facts]
     spans = [{"start": v["start"]/1e6, "end": v["end"]/1e6, "claim": text, "evidence_source": "catalog_window"}
              for v in intervals]
-    observed = {**shot, "selection_mode": "ai_editor", "evidence_intervals": spans,
-                "speed_range_override": [1., 1.]}
-    solution = shot_analyzer.candidate_window(observed, audio_duration_us=choice["audio_us"],
-        manifest={**manifest, "tail_pad_s": pad}, time_sensitive=True)
-    if not solution.ok or any(v["start"] < solution.source_start_us or v["end"] > solution.source_end_us for v in intervals):
+    solution = catalog_planning.solve(shot, facts, choice["audio_us"], manifest, tail_pad_s=pad)
+    if solution is None:
         raise ValueError(f"CATALOG_EVIDENCE_DOES_NOT_FIT:{index}:{ids}")
     placement = solution.to_dict()
     part = {**placement, "video": shot["video"], "shot_id": shot["shot_id"], "temporary_shot_id": shot["shot_id"],
@@ -759,10 +756,12 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
         prior_segment = selected.get(index)
         prior_row, prior_gap = normalized.get(index), gaps.get(index)
         fit_failure = False
+        invalid_option = False
         wanted = set().union(*(catalog_points.copy_points(claim) for claim in line["claims"]))
         for attempt in range(budget):
             available, occupied = _repair_options(index, options.get(index, []), selected, evidence, manifest)
             fit_failure |= "CATALOG_EVIDENCE_DOES_NOT_FIT" in error
+            invalid_option |= "CATALOG_UNKNOWN_OPTION" in error
             complete = [option for option in available if option["full_window_us"] is not None]
             if fit_failure and wanted:
                 reviewed = [o for o in complete if wanted.intersection(
@@ -772,12 +771,17 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             if (fit_failure and complete or any(code in error for code in (
                     "CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED", "CATALOG_POINTS_MISSING"))):
                 available = complete
-            if fit_failure and complete and isinstance(previous, dict):
+            if invalid_option:
+                previous = None
+            elif fit_failure and complete and isinstance(previous, dict):
                 previous = {k: v for k, v in previous.items() if k != "parts"}
             if wanted:
                 available.sort(key=lambda o: (o["full_window_us"] is None, -len(wanted.intersection(
                     tag for fact_id in o["facts"] for tag in evidence[fact_id][1].get("selling_point_tags", [])))))
-            prompt = _repair_prompt(line, available, evidence, selected, error, previous, occupied, manifest)
+            hint = error
+            if error.startswith("CATALOG_UNKNOWN_OPTION"):
+                hint = f"CATALOG_UNKNOWN_OPTION:{index}。号码已失效。请只在本次 options 中重新选择。"
+            prompt = _repair_prompt(line, available, evidence, selected, hint, previous, occupied, manifest)
             try:
                 serial = repair_counts.get(index, 0)
                 repair_counts[index] = serial + 1

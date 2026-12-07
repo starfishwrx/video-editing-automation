@@ -12,9 +12,9 @@ LABELS = {
     "count_four": "4片规格", "fluorescence_test": "荧光测试", "individual_seal": "独立小袋与拆封",
 }
 MATCH = {
-    "absorption": r"吸[收干]|[瞬秒快]吸|吸得快|吸水|吸液|倒[入上]?[蓝色]*[水液]",
+    "absorption": r"吸[收干]|[瞬秒快]吸|吸得[快多]|吸水|吸液|倒[入上]?[蓝色]*[水液]|洪水量.{0,4}倒入",
     "rewet": r"[反返回]渗|纸巾.{0,6}(?:按压|测试|验证)",
-    "dry_surface": r"干爽|干燥",
+    "dry_surface": r"干爽|干燥|干得.{0,2}快|干的.{0,2}快",
     "non_sticky": r"不.{0,2}[粘黏](?:手|腻|身体|皮肤)|不[粘黏](?:$|[，。])",
     "thinness": r"超薄|轻薄|薄如|厚度",
     "breathability": r"透气|闷热|不闷",
@@ -49,6 +49,7 @@ def copy_points(text):
 def experiment_runs(lines):
     """A dry/texture follow-up belongs to an adjacent absorption or rewet claim."""
     current = []
+    pending = None
     for line in [*lines, {"text": "", "claims": []}]:
         approval = (line.get("approved_visual") or {}).get("mode")
         claim_tags = set().union(*(copy_points(v) for v in line["claims"]))
@@ -63,10 +64,18 @@ def experiment_runs(lines):
             role = "absorption"
         else:
             role = "followup" if tags & {"dry_surface", "non_sticky"} else None
+        if not role and current and pending is None and re.search(
+                r"^(?:像|比如|尤其|特别是)?(?:平时|平常)?(?:经|流)?量(?:特别|比较|偏|很)?大(?:的|时|的时候)?[，。 ]*$",
+                line["text"]):
+            pending = {**line, "experiment_role": "bridge"}
+            continue
         if not role or (role == "absorption" and any(v["experiment_role"] == "rewet" for v in current)):
             if any(v["experiment_role"] in {"absorption", "rewet"} for v in current):
                 yield current
             current = []
+        elif pending is not None:
+            current.append(pending)
+        pending = None
         if role:
             current.append({**line, "experiment_role": role})
 

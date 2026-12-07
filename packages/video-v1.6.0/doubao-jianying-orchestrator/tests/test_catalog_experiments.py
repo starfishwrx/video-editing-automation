@@ -14,6 +14,16 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogExperimentTest(unittest.TestCase):
+    def test_experiment_keeps_a_bridge_when_the_next_line_continues_the_test(self):
+        copy = ("吸收力真的很牛", "像平时量大的", "你看洪水量倒入", "吸得多干的也很快",
+                "还特别透气", "结尾")
+        rows = [{"index": i, "text": text, "claims": [text]} for i,text in enumerate(copy,1)]
+        runs = list(catalog_points.experiment_runs(rows))
+        self.assertEqual([m["index"] for m in runs[0]], [1,2,3,4])
+        self.assertEqual([m["experiment_role"] for m in runs[0]], ["absorption","bridge","absorption","followup"])
+        interrupted = list(catalog_points.experiment_runs([*rows[:2], rows[4]]))
+        self.assertEqual([m["index"] for m in interrupted[0]], [1])
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -85,6 +95,22 @@ class CatalogExperimentTest(unittest.TestCase):
         self.assertTrue(next_result["ok"])
         self.assertEqual({row["continuity_group"]["input"]["catalog_experiment_id"]
                           for row in next_result["segments"]}, {"set-B"})
+
+    def test_later_explicit_pour_cue_keeps_the_middle_of_the_pour_visible(self):
+        texts = ("吸收力超强", "吸收量真的大", "你看洪水量倒入", "吸得多干的也很快")
+        durations = (1_100_000, 1_300_000, 1_300_000, 1_400_000)
+        self.copy[:] = texts
+        self.manifest["segments"] = [{"text": text} for text in texts]
+        result = self.run_match(timings=durations)
+        self.assertTrue(result["ok"], result["pending_items"])
+        rows = result["segments"]
+        parts = rows[2]["span_parts"]
+        self.assertEqual([part["playback_observation"]["phase"] for part in parts], ["pour", "absorb"])
+        group = rows[2]["continuity_group"]["input"]
+        cue_parts = group["members"][2]["parts"]
+        self.assertEqual(cue_parts[0]["start_us"], 4_400_000)
+        self.assertGreaterEqual(cue_parts[0]["target_us"], 800_000)
+        self.assertEqual(contract.sequence_errors_all(rows, manifest=result["manifest"]), [])
 
     def test_missing_tactile_claim_and_too_short_copy_keep_review_blocked(self):
         self.copy.append("也不会黏腻")

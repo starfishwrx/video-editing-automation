@@ -13,6 +13,15 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_archive_action_window_keeps_evidence_on_reviewed_boundaries(self):
+        shot = {"shot_id": "s_archive_x", "source_start": 2.2, "source_end": 4.25}
+        fact = {"start_us": 2_200_000, "last_frame_us": 3_350_000, "end_us": 3_383_333}
+        solved = catalog_planning.solve(shot, [fact], 1_350_000, {}, tail_pad_s=0)
+        self.assertIsNotNone(solved)
+        self.assertEqual(solved.source_start_us, fact["start_us"])
+        self.assertGreaterEqual(solved.source_end_us, fact["end_us"])
+        self.assertIsNone(catalog_planning.solve({**shot,"shot_id":"ordinary"}, [fact], 1_350_000, {}, tail_pad_s=0))
+
     def test_chafe_uses_annotated_wrap_leg_openings(self):
         table = {"shots": [
             {"shot_id": "leg", "video": "leg.mov", "facts": [{"selling_point_tags": ["leg_edge"]}]},
@@ -47,7 +56,7 @@ class CatalogReviewTest(unittest.TestCase):
         def editor(prompt, path):
             data = json.loads(prompt.rsplit("\n", 1)[1])
             self.assertEqual([o["id"] for o in data["options"]], ["full"])
-            self.assertNotIn("parts", data["previous"])
+            self.assertNotIn("parts", data["previous"] or {})
             seen.append(path)
             return {"rows": [{"index": 1, "parts": [{"option_id": "full"}]}]}
 
@@ -208,7 +217,8 @@ class CatalogReviewTest(unittest.TestCase):
                     {"index": 2, "kind": "hook", "relation": "direct", "reason": "展示",
                      "parts": [{"option_id": "not-available", "claim_indices": []}]}]}
             self.assertTrue(path.name.startswith("repair-2-"), path.name)
-            self.assertIn("CATALOG_UNKNOWN_OPTION:2:not-available", prompt)
+            self.assertIn("CATALOG_UNKNOWN_OPTION:2", prompt)
+            self.assertNotIn("not-available", prompt)
             self.assertIn("selected_neighbors", prompt)
             return {"rows": [{"index": 2, "kind": "hook", "relation": "gap",
                               "reason": "当前候选不适合", "parts": []}]}
