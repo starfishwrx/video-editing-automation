@@ -83,6 +83,26 @@ class FirstPassTests(unittest.TestCase):
         (path / "distribution_receipt.json").write_text(json.dumps(archive), encoding="utf-8")
         self.assertEqual(self.report()["by_category"]["paper"]["formal_delivery"], 0)
 
+    def test_flat_paper_delivery_binds_task_number(self):
+        path = self.root / "record"
+        path.mkdir()
+        name = "棉柔巾AI智能剪辑Rev1任务344"
+        target = "nas/分发草稿/" + name
+        task = {**self.task, "category": "纸品", "product": "棉柔巾", "row": 344}
+        done = {"record_id": "record", "task_id": "order", "run_id": "run", "terminal_state": "DELIVERED",
+                "delivery_mode": "formal", "distribution_status": "VERIFIED", "drafts": ["take1"],
+                "qc_reports": [{"draft": "take1", "status": "PASS"}], "nas_parent_folder": target,
+                "distribution_receipts": [{"task_id": "order", "run_id": "run", "draft_name": "take1",
+                    "nas_target": target, "delivery_path": name, "distribution_verified": True}]}
+        table = {"ok": True, "write_acknowledged": True, "readback_verified": True, "status": "TABLE_UPDATE_VERIFIED",
+                 "record_id": "record", "task_id": "order", "patch": {"草稿文件": target}}
+        for filename, value in (("task", task), ("done", done), ("table_update_receipt", table)):
+            (path / (filename + ".json")).write_text(json.dumps(value), encoding="utf-8")
+        self.assertEqual(first_pass.delivered(path, "record", "order", {"run"}), "run")
+        task["row"] = 345
+        (path / "task.json").write_text(json.dumps(task), encoding="utf-8")
+        self.assertIsNone(first_pass.delivered(path, "record", "order", {"run"}))
+
     def test_later_draft_cannot_replace_first_or_count_missing_audit_as_pass(self):
         missing = {**self.event, "draft": "earliest", "draft_metadata_sha256": None}
         counts = self.report([missing, self.event, {**self.event, "event": "draft_qc", "status": "PASS"}])["by_category"]["paper"]

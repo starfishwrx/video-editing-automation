@@ -86,10 +86,21 @@ def delivered(directory, rid, task_id, run_ids):
         if relative is None:
             if target.name != name:
                 return None
-        elif (not isinstance(relative, str) or PureWindowsPath(relative).parts != (rid, target.name)
-              or target.parent.name != rid):
-            return None
         else:
+            if not isinstance(relative, str):
+                return None
+            parts = PureWindowsPath(relative).parts
+            legacy = parts == (rid, target.name) and target.parent.name == rid
+            if not legacy:
+                from tools.acceptance.delivery_naming import paper_delivery_path
+                task = read(directory / "task.json", {})
+                try:
+                    expected = paper_delivery_path(task, (done.get("drafts") or []).index(name) + 1)
+                except (ValueError, TypeError):
+                    return None
+                if (expected is None or parts != (expected.name,) or target.name != expected.name
+                        or target.parent.name != "分发草稿"):
+                    return None
             explicit_names[target] = target.name
     parent = done.get("nas_parent_folder")
     if not parent or (table.get("patch") or {}).get("草稿文件") != parent:

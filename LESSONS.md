@@ -22,8 +22,8 @@
 ### L-20261207-paper-draft-name 纸品正式草稿命名
 
 - status: OPEN
-- hits: 1
-- 核对纸品交付名称时同时检查剪映登记名与飞书读回的 NAS 草稿目录。相同商品的不同订单使用各自的记录目录保存同名版本。[命名规则](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
+- hits: 2
+- 核对纸品交付名称时同时检查剪映登记名与飞书读回的 NAS 草稿目录。相同商品的不同订单使用任务编号区分，外层不暴露内部记录 ID；重命名前先核对草稿实际素材引用及原有链接。[命名规则](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
 
 ### L-20261204-display-range 同款展示素材的选择范围
 
