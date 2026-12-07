@@ -67,6 +67,14 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertEqual(task_runtime_overrides({'manifest': {'max_source_reuse': 1}})
                          ['max_source_reuse'], 1)
 
+    def test_task_forwards_the_explicit_partial_preview_flag(self):
+        from tools.queueing.contracts import task_runtime_overrides
+        self.assertEqual(task_runtime_overrides({"manifest": {"allow_partial_selling_points": True}}),
+                         {"allow_partial_selling_points": True})
+        self.assertEqual(task_runtime_overrides({"allow_partial_selling_points": False,
+                                                "manifest": {"allow_partial_selling_points": True}}),
+                         {"allow_partial_selling_points": False})
+
     def test_new_note_input_has_versioned_numbering_and_old_retry_is_unchanged(self):
         from tools.queueing.contracts import task_shot_note_overrides
         task = {'画面备注': '第2句：展示包装'}
