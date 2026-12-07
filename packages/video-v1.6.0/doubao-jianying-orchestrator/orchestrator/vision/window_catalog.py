@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 from .. import ai_editor_contract as contract
@@ -22,6 +23,37 @@ first/last 是这条事实成立所需的首尾格序号（从1开始，含首�
 
 def is_table(data):
     return isinstance(data, dict) and data.get("schema") == SCHEMA
+
+
+def reviewed_product(manifest, base):
+    """Reuse the published table only when it covers this exact authorized pool."""
+    product = manifest.get("product")
+    allowed = manifest.get("material_sources")
+    directory = source_library.root()
+    if (directory is None or not isinstance(product, str) or not product or product in {".", ".."}
+            or any(c in product for c in "/\\:") or not isinstance(allowed, list) or not allowed):
+        return None
+    folder = directory / "products" / product
+    try:
+        current = json.loads((folder / "current.json").read_text(encoding="utf-8-sig"))
+        name = current["file"]
+        if not isinstance(name, str) or Path(name).name != name or name != current["catalog_id"] + ".json":
+            return None
+        table = json.loads((folder / name).read_text(encoding="utf-8-sig"))
+        if (not is_table(table) or table.get("catalog_id") != current["catalog_id"]
+                or not table.get("selling_point_annotations")):
+            return None
+        if any(manifest.get(k) and manifest[k] != table.get("product", {}).get(k)
+               for k in ("product", "sku", "product_id", "product_key")):
+            return None
+        def normalized(paths):
+            return {os.path.normcase(os.path.abspath(base / str(p))) for p in paths}
+        if normalized(allowed) != normalized(shot["video"] for shot in table["shots"]):
+            return None
+        validate(table)
+    except (KeyError, ValueError, TypeError, OSError):
+        return None
+    return table
 
 
 def _facts(answer, times, end_us, labels):
@@ -197,3 +229,18 @@ def validate(table):
         for fact in row["facts"]:
             if not lo <= fact["start_us"] <= fact["last_frame_us"] < fact["end_us"] <= hi:
                 raise ValueError("CATALOG_FACT_WINDOW_INVALID")
+    records = [g for g in table.get("experiment_groups", []) if g.get("status") == "verified"]
+    if records:
+        from ..policy.catalog_points import verified_phases
+        if len({g["id"] for g in records}) != len(records):
+            raise ValueError("CATALOG_EXPERIMENT_IDS_INVALID")
+        by_source = {}
+        for shot in shots:
+            key = (shot["video"], shot["source_sha256"])
+            by_source[key] = max(by_source.get(key, 0), round(shot["source_end"] * 1_000_000))
+        for group in records:
+            if group["product"] != table.get("product", {}).get("product"):
+                raise ValueError("CATALOG_EXPERIMENT_PRODUCT_INVALID")
+            for p in verified_phases(group):
+                if p["end_us"] > by_source.get((p["source_path"], p["source_sha256"]), 0):
+                    raise ValueError("CATALOG_EXPERIMENT_PHASE_OUTSIDE_SOURCE")

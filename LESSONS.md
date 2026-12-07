@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261207-catalog-experiments 实验组需要贯通入库、选镜和返修
+
+- status: OPEN
+- hits: 1
+- 逐镜事实和实验组是两种选择粒度。检查首轮选镜收到的组、同次拍摄标识、可见相位和返修的实际替换范围。单句失败会影响同次实验的后续论证。[查表决定](docs/adr/0016-window-catalog.md)
+
 ### L-20261204-display-range 同款展示素材的选择范围
 
 - status: OPEN

@@ -258,13 +258,13 @@ def compact_menu(menu):
     return {"shots": shots, "facts": facts}
 
 
-def preserve_labels(menu, eligible_inventory):
+def preserve_labels(menu, eligible_inventory, wanted_points=()):
     kept = ids_in_menu(menu)
     result = list(menu)
     for row in eligible_inventory:
-        additions = [fact for fact in row["facts"]
-                     if isinstance(fact.get("label"), str) and fact["label"].strip()
-                     and fact["id"] not in kept]
+        additions = [fact for fact in row["facts"] if fact["id"] not in kept and (
+            isinstance(fact.get("label"), str) and fact["label"].strip()
+            or set(wanted_points).intersection(fact.get("selling_point_tags", [])))]
         if additions:
             result.append({**row, "facts": additions})
             kept.update(fact["id"] for fact in additions)
