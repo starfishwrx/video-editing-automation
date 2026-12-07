@@ -764,6 +764,11 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             available, occupied = _repair_options(index, options.get(index, []), selected, evidence, manifest)
             fit_failure |= "CATALOG_EVIDENCE_DOES_NOT_FIT" in error
             complete = [option for option in available if option["full_window_us"] is not None]
+            if fit_failure and wanted:
+                reviewed = [o for o in complete if wanted.intersection(
+                    tag for fact_id in o["facts"] for tag in evidence[fact_id][1].get("reviewed_visual_claims", []))]
+                if reviewed:
+                    complete = reviewed
             if (fit_failure and complete or any(code in error for code in (
                     "CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED", "CATALOG_POINTS_MISSING"))):
                 available = complete

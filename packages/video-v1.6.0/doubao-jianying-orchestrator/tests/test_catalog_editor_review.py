@@ -33,6 +33,7 @@ class CatalogReviewTest(unittest.TestCase):
         short = {"id": "short", "facts": ["s/1"], "shot": "s", "min_audio_us": 500000, "full_window_us": None}
         full = {"id": "full", "facts": ["f/1"], "shot": "f", "min_audio_us": 600000,
                 "full_window_us": {"start": 200000, "end": 2200000}}
+        other = {**full, "id": "ordinary", "facts": ["o/1"], "shot": "o"}
         previous = {"index": 1, "parts": [{"option_id": "short"}]}
         seen = []
 
@@ -51,11 +52,12 @@ class CatalogReviewTest(unittest.TestCase):
             return {"rows": [{"index": 1, "parts": [{"option_id": "full"}]}]}
 
         with mock.patch.object(catalog_editor, "_one_row", side_effect=build), \
-                mock.patch.object(catalog_editor, "_repair_options", return_value=([short, full], [])), \
+                mock.patch.object(catalog_editor, "_repair_options", return_value=([short, other, full], [])), \
                 mock.patch.object(contract, "sequence_errors_all", return_value=[]), \
                 mock.patch.object(ai_editor, "_call", side_effect=editor):
             _, gaps, _ = catalog_editor._assemble_resilient({"rows": [previous]}, [line], [{}],
-                {1: [short, full]}, {"f/1": ({}, {"selling_point_tags": ["soft_surface"]})},
+                {1: [short, other, full]}, {"o/1": ({}, {"selling_point_tags": ["soft_surface"]}),
+                    "f/1": ({}, {"selling_point_tags": ["soft_surface"], "reviewed_visual_claims": ["soft_surface"]})},
                 {}, {}, {}, self.root, {})
         self.assertEqual(len(seen), 2)
         self.assertEqual(gaps, [])
