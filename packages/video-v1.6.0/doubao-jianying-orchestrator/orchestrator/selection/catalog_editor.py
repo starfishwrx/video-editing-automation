@@ -461,6 +461,12 @@ def _review_rows(lines, segments, gaps, decisions):
 
 def _one_row(raw, line, source, options, evidence, manifest, identity):
     normalized = _normalize_response({"rows": [raw]}, [line], options)["rows"][0]
+    if line.get("visual_direction") and normalized["parts"] and line["kind"] == "selling_point":
+        allowed = {tuple(o["facts"]) for o in options.get(line["index"], [])}
+        if any(tuple(p.get("facts", [])) not in allowed for p in normalized["parts"]):
+            raise ValueError(f"CATALOG_VISUAL_DIRECTION_OPTION_REQUIRED:{line['index']}")
+        normalized.update(relation="illustration", context_evidence=[], missing=list(line["claims"]))
+        normalized["parts"] = [{**part, "supports": []} for part in normalized["parts"]]
     segments, gaps = _assemble({"rows": [normalized]}, [line], [source], evidence, manifest, identity, {})
     return normalized, segments[0] if segments else None, gaps[0] if gaps else None
 
@@ -528,13 +534,14 @@ def _repair_prompt(line, options, evidence, selected, failure, previous, occupie
     ids = {fid for option in options for fid in option["facts"]}
     facts = {fid: {key: fact.get(key) for key in
                    ("view", "before", "action", "after", "continuity", "label", "limits",
-                    "confidence", "start_us", "end_us", "last_frame_us")}
+                    "confidence", "start_us", "end_us", "last_frame_us", "selling_point_tags")}
              for fid in sorted(ids) for _, fact in [evidence[fid]]}
     compact_options = [{"id": option["id"], "facts": option["facts"], "shot": option["shot"],
                         "min_audio_us": option["min_audio_us"], "full_window_us": option["full_window_us"]}
                        for option in options]
     directions = "\n".join([DIRECTIONS, *rulepack.weipin_match_rules(manifest or {})])
     return (directions + "\n只修复本句，保留其他句已选的事实和真实源窗；相邻信息仅供校对上下文。"
+            "优先从full_window_us有值的候选中挑单镜。full_window_us为空的候选只能用于分配更短时长的多镜组合。"
             "有本句完整可用候选时必须尽力选择贴切展示：卖点无证据则用illustration且claim_indices为空，保留全部未支持卖点；仅无完整候选时才留gap。不得使用已占用的重复原片窗口。"
             "只返回 JSON {\"rows\":[单个本句决定]}。\n" +
             _json({"line": {**line, "numbered_claims": [{"index": n, "text": claim} for n, claim in enumerate(line["claims"], 1)]}, "failure": failure, "previous": previous,
@@ -751,11 +758,20 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
             return False
         prior_segment = selected.get(index)
         prior_row, prior_gap = normalized.get(index), gaps.get(index)
+        fit_failure = False
+        wanted = set().union(*(catalog_points.copy_points(claim) for claim in line["claims"]))
         for attempt in range(budget):
             available, occupied = _repair_options(index, options.get(index, []), selected, evidence, manifest)
-            if any(code in error for code in ("CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED",
-                                               "CATALOG_POINTS_MISSING")):
-                available = [option for option in available if option["full_window_us"] is not None]
+            fit_failure |= "CATALOG_EVIDENCE_DOES_NOT_FIT" in error
+            complete = [option for option in available if option["full_window_us"] is not None]
+            if (fit_failure and complete or any(code in error for code in (
+                    "CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED", "CATALOG_POINTS_MISSING"))):
+                available = complete
+            if fit_failure and complete and isinstance(previous, dict):
+                previous = {k: v for k, v in previous.items() if k != "parts"}
+            if wanted:
+                available.sort(key=lambda o: (o["full_window_us"] is None, -len(wanted.intersection(
+                    tag for fact_id in o["facts"] for tag in evidence[fact_id][1].get("selling_point_tags", [])))))
             prompt = _repair_prompt(line, available, evidence, selected, error, previous, occupied, manifest)
             try:
                 serial = repair_counts.get(index, 0)
@@ -1115,6 +1131,11 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         marker["phase"] = "selection_edit"
         atomic_write_text(directory / "state.json", _json(marker))
         feasible = catalog_planning.options(lines, planning_table, manifest)
+        if visual_rules:
+            feasible = catalog_planning.chafe_display_options(lines, feasible, planning_table)
+            for line, cue in zip(lines, context["script"]):
+                if "visual_direction" in line:
+                    cue["visual_direction"] = line["visual_direction"]
         feasible = catalog_planning.spread_display_options(feasible, display_sources, manifest, history)
         eligible_inventory = catalog_planning.filter_menu(inventory, feasible)
         wanted_points = set().union(*(catalog_points.copy_points(claim)

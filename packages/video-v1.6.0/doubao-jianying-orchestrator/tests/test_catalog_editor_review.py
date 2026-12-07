@@ -13,6 +13,53 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_chafe_uses_annotated_wrap_leg_openings(self):
+        table = {"shots": [
+            {"shot_id": "leg", "video": "leg.mov", "facts": [{"selling_point_tags": ["leg_edge"]}]},
+            {"shot_id": "wrap", "video": "wrap.mov", "facts": [{}]},
+            {"shot_id": "other", "video": "other.mov", "facts": [{}]}],
+            "selling_point_annotations": {"by_source": {video: {"manual_folders": ["360°全包裹"]}
+                for video in ("leg.mov", "wrap.mov")}}}
+        lines = [{"index": 1, "text": "一点也不会磨腿"}, {"index": 2, "text": "面层软"}]
+        choices = [{"shot": name, "facts": [f"{name}/1"], "full_window_us": {"start": 0, "end": 1200000}}
+                   for name in ("leg", "wrap", "other")]
+        result = catalog_planning.chafe_display_options(lines, {1: choices, 2: choices}, table)
+        self.assertEqual(result[1], choices[:1])
+        self.assertEqual(result[2], choices)
+        self.assertIn("360°全包裹", lines[0]["visual_direction"])
+
+    def test_timing_repair_drops_part_only_candidates_on_every_retry(self):
+        line = {"index": 1, "kind": "selling_point", "text": "面层柔软", "claims": ["面层柔软"], "audio_us": 2000000}
+        short = {"id": "short", "facts": ["s/1"], "shot": "s", "min_audio_us": 500000, "full_window_us": None}
+        full = {"id": "full", "facts": ["f/1"], "shot": "f", "min_audio_us": 600000,
+                "full_window_us": {"start": 200000, "end": 2200000}}
+        previous = {"index": 1, "parts": [{"option_id": "short"}]}
+        seen = []
+
+        def build(raw, line, source, options, evidence, manifest, identity):
+            if not seen:
+                raise ValueError("CATALOG_EVIDENCE_DOES_NOT_FIT:1:s/1")
+            if len(seen) == 1:
+                raise ValueError("CATALOG_UNKNOWN_OPTION:1:short")
+            return raw, {}, None
+
+        def editor(prompt, path):
+            data = json.loads(prompt.rsplit("\n", 1)[1])
+            self.assertEqual([o["id"] for o in data["options"]], ["full"])
+            self.assertNotIn("parts", data["previous"])
+            seen.append(path)
+            return {"rows": [{"index": 1, "parts": [{"option_id": "full"}]}]}
+
+        with mock.patch.object(catalog_editor, "_one_row", side_effect=build), \
+                mock.patch.object(catalog_editor, "_repair_options", return_value=([short, full], [])), \
+                mock.patch.object(contract, "sequence_errors_all", return_value=[]), \
+                mock.patch.object(ai_editor, "_call", side_effect=editor):
+            _, gaps, _ = catalog_editor._assemble_resilient({"rows": [previous]}, [line], [{}],
+                {1: [short, full]}, {"f/1": ({}, {"selling_point_tags": ["soft_surface"]})},
+                {}, {}, {}, self.root, {})
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(gaps, [])
+
     def test_display_menu_spreads_sources_and_observed_times_without_dropping_proof(self):
         shots = [{"shot_id": f"{source}{i}", "video": f"root/产品展示/{source}.mov"}
                  for source in "abcde" for i in (1, 2)]

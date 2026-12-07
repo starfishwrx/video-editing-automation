@@ -3,9 +3,27 @@ from collections import defaultdict, deque
 from functools import lru_cache
 from itertools import combinations
 from operator import itemgetter
+import re
 
 from .. import ai_editor_contract as contract
 from . import shot_analyzer, timing_contract, usage_ledger
+
+
+def chafe_display_options(lines, options, table):
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    wrap_sources = {s["shot_id"] for s in table["shots"]
+                    if "360°全包裹" in annotations.get(s["video"], {}).get("manual_folders", [])}
+    if not wrap_sources:
+        return options
+    leg_facts = {f"{s['shot_id']}/{i}" for s in table["shots"] if s["shot_id"] in wrap_sources
+                 for i, fact in enumerate(s["facts"], 1) if "leg_edge" in fact.get("selling_point_tags", [])}
+    for line in lines:
+        if re.search(r"不.{0,2}磨(?:大)?腿|防磨腿", line["text"]):
+            index = line["index"]
+            candidates = [o for o in options[index] if o["shot"] in wrap_sources and o["full_window_us"]]
+            options[index] = [o for o in candidates if leg_facts.intersection(o["facts"])] or candidates
+            line["visual_direction"] = "用360°全包裹组展示裤体侧围或腿口贴合。用illustration，保留未证实的穿着感受。"
+    return options
 
 
 def display_sources(shots):
