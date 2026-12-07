@@ -3,9 +3,167 @@ from collections import defaultdict, deque
 from functools import lru_cache
 from itertools import combinations
 from operator import itemgetter
+import re
 
 from .. import ai_editor_contract as contract
+from ..policy import catalog_points
 from . import shot_analyzer, timing_contract, usage_ledger
+
+
+def waist_sources(table):
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    return {path for path, note in annotations.items() if "腰腹卖点" in note.get("manual_folders", [])}
+
+
+def chafe_display_options(lines, options, table):
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    wrap_sources = {s["shot_id"] for s in table["shots"]
+                    if "360°全包裹" in annotations.get(s["video"], {}).get("manual_folders", [])}
+    if not wrap_sources:
+        return options
+    leg_facts = {f"{s['shot_id']}/{i}" for s in table["shots"] if s["shot_id"] in wrap_sources
+                 for i, fact in enumerate(s["facts"], 1) if "leg_edge" in fact.get("selling_point_tags", [])}
+    for line in lines:
+        if re.search(r"不.{0,2}磨(?:大)?腿|防磨腿", line["text"]):
+            index = line["index"]
+            candidates = [o for o in options[index] if o["shot"] in wrap_sources and o["full_window_us"]]
+            options[index] = [o for o in candidates if leg_facts.intersection(o["facts"])] or candidates
+            line["visual_direction"] = "用360°全包裹组展示裤体侧围或腿口贴合。用illustration，保留未证实的穿着感受。"
+    return options
+
+
+def focused_options(lines, options, evidence, table):
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    manual_waist = waist_sources(table)
+    fact_points = {fid: catalog_points.fact_points(fact) for fid, (_, fact) in evidence.items()}
+    for line in lines:
+        focus = line.get("visual_focus")
+        if not focus:
+            continue
+        choices = options[line["index"]]
+        if focus == "waist_elasticity" and manual_waist:
+            line["manual_waist_only"] = True
+            choices = [o for o in choices if evidence[o["facts"][0]][0]["video"] in manual_waist]
+            options[line["index"]] = choices
+        if focus == "individual_seal":
+            line["fallback_visual_focus"] = "packaging_display"
+        wanted = {focus, line.get("fallback_visual_focus")}
+        matching = [o for o in choices if any(wanted & fact_points[fid] for fid in o["facts"])]
+        if not matching:
+            continue
+
+        def rank(option):
+            shot, _ = evidence[option["facts"][0]]
+            manual = annotations.get(shot["video"], {}).get("manual_folders", [])
+            facts = [evidence[fid][1] for fid in option["facts"] if wanted & fact_points[fid]]
+            return (option["full_window_us"] is None,
+                    not any(focus in fact_points[fid] for fid in option["facts"]),
+                    not any(focus in f.get("reviewed_visual_claims", []) for f in facts),
+                    not any(focus in catalog_points.MANUAL.get(folder, ()) for folder in manual),
+                    -max(f["confidence"] for f in facts), -len(facts))
+
+        options[line["index"]] = sorted(matching, key=rank)
+    return options
+
+
+def _waist_group_candidate(members, shot, manifest):
+    facts = [(i, fact) for i, fact in enumerate(shot["facts"], 1)
+             if fact.get("verified_decoded_pts") is True
+             and "waist_elasticity" in fact.get("reviewed_visual_claims", [])
+             and fact.get("waist_phase") in {"stretch", "expanded", "release"}]
+    facts.sort(key=lambda item: item[1]["start_us"])
+    if (len(facts) != len(members) or facts[0][1]["waist_phase"] != "stretch"
+            or any(fact["waist_phase"] == "stretch" for _, fact in facts[1:])):
+        return None
+    frame = timing_contract.frame_us(manifest.get("fps") or 30)
+    lengths = [line["audio_us"] for line in members]
+    lengths[-1] += timing_contract.us_of(manifest.get("tail_pad_s"), timing_contract.DEFAULT_TAIL_PAD_US)
+    total = sum(lengths)
+    lo = round(shot["source_start"] * 1e6)
+    hi = round(shot["source_end"] * 1e6) - total
+    offset = 0
+    for (_, fact), length in zip(facts, lengths):
+        lo = max(lo, max(fact["end_us"], fact["last_frame_us"] + frame) - offset - length)
+        hi = min(hi, fact["start_us"] - offset)
+        offset += length
+    if lo > hi:
+        return None
+    start = max(lo, min(hi, facts[0][1]["start_us"] - 300_000))
+    windows = {}
+    for line, (fact_id, _), length in zip(members, facts, lengths):
+        index = line["index"]
+        windows[index] = {"id": f"{index}:waist", "shot": shot["shot_id"],
+                          "facts": [f'{shot["shot_id"]}/{fact_id}'],
+                          "min_audio_us": line["audio_us"],
+                          "full_window_us": {"start": start, "end": start + length}}
+        start += length
+    return windows
+
+
+def bind_waist_groups(groups, lines, options, evidence, table, manifest, *, frozen=(), rejected=None, history=None):
+    """Bind adjacent waist claims to one reviewed take from the manual category."""
+    manual = waist_sources(table)
+    if not manual:
+        return []
+    rejected, history = rejected or {}, history or {}
+    by_index = {line["index"]: line for line in lines}
+    source_ids = {shot["video"]: shot.get("source_sha256") or shot["video"] for shot in table["shots"]}
+    reserved = {source_ids.get(part["video"], part["video"])
+                for segment in (frozen or {}).values() for part in segment.get("span_parts") or [segment]}
+    shots = [shot for shot in table["shots"] if shot["video"] in manual]
+    windows_by_index, results = {}, []
+    for group in groups:
+        indices = group["indices"]
+        members = [by_index.get(index, {}) for index in indices]
+        if not all(line.get("manual_waist_only") for line in members):
+            continue
+        if frozen and all(index in frozen for index in indices):
+            continue
+        if frozen and any(index in frozen for index in indices):
+            raise ValueError("CATALOG_WAIST_REFILL_REQUIRES_WHOLE_GROUP")
+        offers = []
+        for shot in shots:
+            if source_ids[shot["video"]] in reserved or any(shot["shot_id"] in rejected.get(i, ()) for i in indices):
+                continue
+            windows = _waist_group_candidate(members, shot, manifest)
+            if windows:
+                offers.append((shot, windows))
+        chosen, windows = min(
+            offers, key=lambda item: (bool(history.get(item[0]["shot_id"])),
+                                       -min(f["confidence"] for f in item[0]["facts"])),
+            default=({}, {}))
+        if chosen:
+            reserved.add(source_ids[chosen["video"]])
+        results.append({"indices": indices, "shot_id": chosen.get("shot_id"), "source": chosen.get("video"),
+                        "windows": {i: option["full_window_us"] for i, option in windows.items()}})
+        for line in members:
+            index = line["index"]
+            line["waist_group_member"] = True
+            option = windows.get(index)
+            windows_by_index[index] = option
+            if option:
+                line["waist_source_window"] = option["full_window_us"]
+    if windows_by_index:
+        used_sources = {source_ids[result["source"]] for result in results if result["source"]}
+        for index, choices in options.items():
+            if index in windows_by_index:
+                option = windows_by_index[index]
+                options[index] = [option] if option else []
+            elif index not in frozen:
+                options[index] = [option for option in choices
+                                  if source_ids[evidence[option["facts"][0]][0]["video"]] not in used_sources]
+    return results
+
+
+def focus_repair_options(choices, evidence, focus):
+    """Bound paid repairs by offering verified full windows from distinct sources first."""
+    by_source = defaultdict(list)
+    for option in choices:
+        if option["full_window_us"] and any(
+                focus in catalog_points.fact_points(evidence[fid][1]) for fid in option["facts"]):
+            shot = evidence[option["facts"][0]][0]
+            by_source[shot.get("source_sha256") or shot["video"]].append(option)
+    return list(_round_robin(by_source.values()))
 
 
 def display_sources(shots):
@@ -81,7 +239,7 @@ def spread_display_options(options, sources, manifest, history):
     return result
 
 
-def solve(shot, facts, duration, manifest, *, tail_pad_s):
+def solve(shot, facts, duration, manifest, *, tail_pad_s, source_window=None):
     frame = timing_contract.frame_us(manifest.get("fps") or 30)
     intervals = [{"start": fact["start_us"],
                   "end": max(fact["end_us"], fact["last_frame_us"] + frame)}
@@ -90,8 +248,26 @@ def solve(shot, facts, duration, manifest, *, tail_pad_s):
                 "evidence_intervals": [{"start": v["start"] / 1e6, "end": v["end"] / 1e6,
                                         "evidence_source": "catalog_window"} for v in intervals],
                 "speed_range_override": [1., 1.]}
+    settings = {**manifest, "tail_pad_s": tail_pad_s}
+    if source_window is not None:
+        start, end = source_window["start"], source_window["end"]
+        if not round(shot["source_start"] * 1e6) <= start < end <= round(shot["source_end"] * 1e6):
+            return None
+        result = timing_contract.solve_window(timing_contract.WindowRequest(
+            source_in_us=start, source_out_us=end, audio_duration_us=duration,
+            tail_pad_us=timing_contract.us_of(tail_pad_s, 0), speed_min=1, speed_max=1,
+            head_guard_us=0, tail_guard_us=0,
+            preferred_start_us=start, fps=manifest.get("fps") or 30, exact_source_timing=True,
+            evidence_start_us=min(v["start"] for v in intervals),
+            evidence_end_us=max(v["end"] for v in intervals)))
+        return result if result.ok and result.source_end_us == end else None
     result = shot_analyzer.candidate_window(observed, audio_duration_us=duration,
-             manifest={**manifest, "tail_pad_s": tail_pad_s}, time_sensitive=True)
+                                           manifest=settings, time_sensitive=True)
+    # Archived observations are already cut to the visible action. The generic
+    # head/tail trim is for whole footage and can hide the recorded boundary.
+    if not result.ok and shot["source_start"] > 0 and "_archive_" in shot["shot_id"]:
+        result = shot_analyzer.candidate_window(observed, audio_duration_us=duration, time_sensitive=True,
+            manifest={**settings, "head_trim_s": 0, "tail_trim_s": 0})
     if not result.ok or any(v["start"] < result.source_start_us or v["end"] > result.source_end_us
                             for v in intervals):
         return None
@@ -258,13 +434,13 @@ def compact_menu(menu):
     return {"shots": shots, "facts": facts}
 
 
-def preserve_labels(menu, eligible_inventory):
+def preserve_labels(menu, eligible_inventory, wanted_points=()):
     kept = ids_in_menu(menu)
     result = list(menu)
     for row in eligible_inventory:
-        additions = [fact for fact in row["facts"]
-                     if isinstance(fact.get("label"), str) and fact["label"].strip()
-                     and fact["id"] not in kept]
+        additions = [fact for fact in row["facts"] if fact["id"] not in kept and (
+            isinstance(fact.get("label"), str) and fact["label"].strip()
+            or set(wanted_points).intersection(catalog_points.fact_points(fact)))]
         if additions:
             result.append({**row, "facts": additions})
             kept.update(fact["id"] for fact in additions)

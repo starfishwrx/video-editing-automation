@@ -375,6 +375,14 @@ def make_receipt(segment: dict, *, index: int, sentence: dict, observation: dict
 def catalog_cut_matches(part, candidate, catalog_id):
     receipt = part.get("ai_selection") or {}
     ref = receipt.get("catalog_reference") or {}
+    phase = candidate.get("experiment_phase")
+    if phase:
+        catalog = (part.get("continuity_group") or {}).get("evidence", {}).get("catalog")
+        return (catalog == {"catalog_id": catalog_id, "record": candidate["experiment"]}
+                and receipt.get("shot_id") == candidate["shot_id"]
+                and receipt.get("source_identity") == candidate["source_identity"]
+                and ref.get("experiment_id") == candidate["experiment"]["id"]
+                and ref.get("phase") == phase["phase"] and ref.get("source_sha256") == phase["source_sha256"])
     facts = {f"{candidate['shot_id']}/{i}": fact for i, fact in enumerate(candidate["facts"], 1)}
     return (receipt.get("basis") == "catalog_window" and ref.get("catalog_id") == catalog_id
             and receipt.get("source_identity") == candidate["source_identity"]
@@ -592,6 +600,19 @@ def validate_segment_receipt(item: dict, *, text: str | None = None,
                            or not v["start"] == f["start_us"] <= f["last_frame_us"] < f["end_us"] <= v["end"]
                            for f,v in zip(facts, observed))):
                 reasons.append("CATALOG_REFERENCE_INVALID")
+        elif (item.get("continuity_group") or {}).get("evidence", {}).get("catalog"):
+            catalog = item["continuity_group"]["evidence"]["catalog"]
+            ref = receipt.get("catalog_reference") or {}
+            record = catalog["record"]
+            part_phase = (receipt.get("playback_observation") or {}).get("phase")
+            phase = next((p for p in record["phases"] if p["phase"] == part_phase), {})
+            if (ref.get("catalog_id") != catalog["catalog_id"]
+                    or ref.get("catalog_id") != (receipt.get("identity") or {}).get("catalog_id")
+                    or (manifest is not None and manifest.get("catalog_id", ref.get("catalog_id")) != ref.get("catalog_id"))
+                    or ref.get("experiment_id") != record["id"] or ref.get("phase") != part_phase
+                    or not phase or phase["source_sha256"] != ref.get("source_sha256")
+                    or phase["source_path"] != receipt.get("video")):
+                reasons.append("CATALOG_EXPERIMENT_REFERENCE_INVALID")
         elif receipt.get("basis") not in BASES:
             reasons.append("AI_SELECTION_BASIS_INVALID")
         if receipt.get("text") != str(text if text is not None else item.get("text") or ""):
@@ -719,7 +740,8 @@ def validate_segment_receipt(item: dict, *, text: str | None = None,
                     break
         if window["start"] < 0 or window["end"] <= window["start"]:
             reasons.append("AI_SELECTION_WINDOW_INVALID")
-        if verify_source and receipt.get("basis") == "catalog_window":
+        if verify_source and (receipt.get("basis") == "catalog_window"
+                              or (item.get("continuity_group") or {}).get("evidence", {}).get("catalog")):
             if __package__:
                 from .vision.evidence_store import identity as hash_source
             else:

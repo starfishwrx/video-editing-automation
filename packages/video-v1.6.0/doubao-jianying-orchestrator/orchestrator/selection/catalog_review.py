@@ -24,7 +24,8 @@ def _placed(row):
         part_receipt = part.get("ai_selection") or {}
         ref = part_receipt.get("catalog_reference") or part.get("catalog_reference") or {}
         cuts.append({"source": part.get("shot_id"), "source_in": part.get("source_start"),
-                     "source_out": part.get("source_end"), "facts": ref.get("facts", [])})
+                     "source_out": part.get("source_end"), "facts": ref.get("facts", []),
+                     **({"experiment": ref["experiment_id"], "phase": ref["phase"]} if ref.get("experiment_id") else {})})
     return {"index": row["index"], "copy": row["text"], "duration_us": row["audio_duration_us"],
             "cuts": cuts, "context_evidence": receipt.get("context_evidence") or []}
 
@@ -34,6 +35,14 @@ def repeated_displays(review_rows, directory):
     for row in review_rows:
         placed = _placed(row)
         for part, cut in enumerate(placed["cuts"], 1):
+            if cut.get("experiment") and strip:
+                previous = strip[-1]
+                if (previous.get("experiment") == cut["experiment"] and previous.get("phase") == cut["phase"]
+                        and previous["source"] == cut["source"] and previous["source_out"] == cut["source_in"]):
+                    previous["source_out"] = cut["source_out"]
+                    previous["copy"] += " / " + placed["copy"]
+                    previous["facts"] = [*previous["facts"], *cut["facts"]]
+                    continue
             strip.append({"id": f"{placed['index']}.{part}", "copy": placed["copy"], **cut})
     if len(strip) < 2:
         return []

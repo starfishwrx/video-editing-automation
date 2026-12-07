@@ -270,14 +270,26 @@ def _validate_experiment(group):
     sources = context["sources"]
     allowed_speedup = context.get("allow_experiment_phase_speedup") is True
     _require("allow_experiment_phase_speedup" not in context or allowed_speedup, "EXPERIMENT_SPEED_AUTHORIZATION_INVALID")
-    pair = group["evidence"]["pair"]
-    _require(pair.get("observation", {}).get("verdict") == "matched", "EXPERIMENT_PAIR_UNCERTAIN")
-    checks = pair["observation"].get("comparisons", {})
-    _require(set(checks) == {"product", "setup", "material_state", "verification_correspondence"}
-             and all(c.get("status") == "consistent" and c.get("observed") for c in checks.values()),
-             "EXPERIMENT_PAIR_UNCERTAIN")
-    paired = tuple(m["samples"]["original"]["path"] for m in pair["members"])
-    _require(len(paired) == 2, "EXPERIMENT_PAIR_UNCERTAIN")
+    catalog = group["evidence"].get("catalog")
+    if catalog:
+        from .catalog_points import verified_phases
+        phases = verified_phases(catalog["record"])
+        _require(allowed_speedup and catalog["catalog_id"] == context.get("catalog_id")
+                 and catalog["record"]["id"] == context.get("catalog_experiment_id"), "EXPERIMENT_CATALOG_CHANGED")
+        paired = (phases[0]["source_path"], phases[-1]["source_path"])
+        # The catalog stores reviewed event boundaries. Natural gaps between those
+        # events can be removed even when both are in the same source recording.
+        transitions = ((paired[0], paired[0]), paired, (paired[1], paired[1]))
+    else:
+        pair = group["evidence"]["pair"]
+        _require(pair.get("observation", {}).get("verdict") == "matched", "EXPERIMENT_PAIR_UNCERTAIN")
+        checks = pair["observation"].get("comparisons", {})
+        _require(set(checks) == {"product", "setup", "material_state", "verification_correspondence"}
+                 and all(c.get("status") == "consistent" and c.get("observed") for c in checks.values()),
+                 "EXPERIMENT_PAIR_UNCERTAIN")
+        paired = tuple(m["samples"]["original"]["path"] for m in pair["members"])
+        _require(len(paired) == 2, "EXPERIMENT_PAIR_UNCERTAIN")
+        transitions = (paired,)
     chain = []
     phase_cuts = []
     for member, row in zip(members, observed):
@@ -318,9 +330,9 @@ def _validate_experiment(group):
                      "MEMBER_OBSERVATION_MISSING")
             _intervals(fact.get("evidence_intervals_us"), start, end)
             chain.append((source["identity"]["path"], start, end))
-    source_chain(chain, (paired,))
+    source_chain(chain, transitions)
     if allowed_speedup:
-        _validate_visible_phases(group, phase_cuts)
+        _validate_visible_phases(group, phase_cuts, phases if catalog else None)
     if (allowed_speedup or context.get("category") == "weipin") and tissue_press_missing(
             [member.get("text") for member in members],
             [review.get(key) for key in ("demonstration_observation", "observation")]
@@ -342,7 +354,7 @@ def experiment_minimum_frames(phase, fps, result_frames=15):
     return 1 if phase == "context" else 2
 
 
-def _validate_visible_phases(group, cuts):
+def _validate_visible_phases(group, cuts, catalog_phases=None):
     from itertools import groupby
     context = group["input"]
     _require(context["rules"]["category"] == "weipin", "EXPERIMENT_SPEED_AUTHORIZATION_INVALID")
@@ -352,6 +364,17 @@ def _validate_visible_phases(group, cuts):
     stage_cuts = [(name, list(parts)) for name, parts in groupby(cuts, key=lambda p: p["experiment_phase"])
                   if name != "context"]
     _require(tuple(name for name, _ in stage_cuts) == required, "EXPERIMENT_COMPLETE_CHAIN_REQUIRED")
+    if catalog_phases is not None:
+        for (name, parts), phase in zip(stage_cuts, catalog_phases):
+            _require(all(p["source_identity"]["path"] == phase["source_path"] for p in parts)
+                     and parts[0]["start_us"] == phase["start_us"]
+                     and parts[-1]["end_us"] <= phase["end_us"]
+                     and (parts[-1]["end_us"] == phase["end_us"] or name == "result")
+                     and all(a["end_us"] == b["start_us"] for a, b in zip(parts, parts[1:])),
+                     "EXPERIMENT_PHASE_WINDOW_CHANGED")
+            minimum = math.ceil(experiment_minimum_frames(name, fps) * 1_000_000 / fps)
+            _require(sum(p["target_us"] for p in parts) >= minimum, "EXPERIMENT_PHASE_VISIBILITY_TOO_SHORT")
+        return
     members = group["evidence"]["pair"]["members"]
     observations = group["evidence"]["motion"]["observations"]
     for name, parts in stage_cuts:

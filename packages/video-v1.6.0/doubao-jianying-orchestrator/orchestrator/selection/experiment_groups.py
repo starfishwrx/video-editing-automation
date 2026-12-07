@@ -463,7 +463,7 @@ def _clear_superseded_scene(segment):
     return row
 
 
-def assemble_member(manifest, plan, group, index, original):
+def assemble_member(manifest, plan, group, index, original, *, verify_source=True):
     member = next(m for m in group["input"]["members"] if m["index"] == index)
     observed = next(m for m in group["review"]["members"] if m["index"] == index)
     missing = [p for p in member["selling_points"] if p["id"] not in observed["supported_point_ids"]]
@@ -497,6 +497,15 @@ def assemble_member(manifest, plan, group, index, original):
         item["ai_selection"] = identity.make_receipt(item, index=index, sentence=member,
             observation=observation, source_identity=cut["source_identity"], identity=plan["identity"],
             task_speed_cap=group["input"].get("task_absorb_speed_cap"))
+        catalog = group["evidence"].get("catalog")
+        if catalog:
+            phase = next(p for p in catalog["record"]["phases"] if p["phase"] == cut["experiment_phase"])
+            item["ai_selection"]["catalog_reference"] = {
+                "catalog_id": catalog["catalog_id"], "experiment_id": catalog["record"]["id"],
+                "phase": phase["phase"], "source_sha256": phase["source_sha256"],
+                "facts": [{"phase": phase["phase"], "action": fact["observation"],
+                           "start_us": start, "end_us": end}],
+            }
         parts.append(item)
     segment = {**original, **parts[0], "selection_mode": "ai_editor", "sentence_kind": member["kind"],
         "claim_text": member["text"], "audio_duration_us": member["audio_duration_us"], "timing_certainty": "audio",
@@ -510,7 +519,9 @@ def assemble_member(manifest, plan, group, index, original):
         segment["ai_selection"] = identity.make_receipt(segment, index=index, sentence=member,
             observation=observation, source_identity=member["parts"][0]["source_identity"], identity=plan["identity"],
             task_speed_cap=group["input"].get("task_absorb_speed_cap"))
-    check = identity.validate_segment_receipt(segment, index=index, manifest=manifest, verify_source=True)
+        if parts[0]["ai_selection"].get("catalog_reference"):
+            segment["ai_selection"]["catalog_reference"] = parts[0]["ai_selection"]["catalog_reference"]
+    check = identity.validate_segment_receipt(segment, index=index, manifest=manifest, verify_source=verify_source)
     if not check["ok"]:
         raise ValueError("CONTINUITY_" + ";".join(check["reasons"]))
     return _clear_superseded_scene(segment)

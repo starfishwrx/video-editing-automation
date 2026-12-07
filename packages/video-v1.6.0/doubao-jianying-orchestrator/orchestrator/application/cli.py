@@ -350,6 +350,10 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
         return analysis
     if manifest.get("material_catalog_file"):
         return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "需要已完成的素材时间表"}]}
+    if analysis is None:
+        published = window_catalog.reviewed_product(manifest, input_path.parent)
+        if published is not None:
+            return published
     from .. import ai_editor_contract
     if (manifest.get("recovery_stage") == "semantic_match" and ai_editor_contract.selection_mode(manifest) == "ai_editor"):
         return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED",
@@ -578,6 +582,9 @@ def _validate_preserved_match(manifest: dict, analysis: dict, prior: dict,
     if table and (prior.get("manifest") or {}).get("catalog_id") != analysis.get("catalog_id"):
         return "CATALOG_REFILL_INPUT_CHANGED"
     candidates = {str(s.get("shot_id")): s for s in analysis.get("shots", []) if isinstance(s, dict) and s.get("shot_id")}
+    if table:
+        from ..selection import catalog_experiments
+        candidates.update((shot["shot_id"], shot) for shot in catalog_experiments.phase_shots(analysis))
     for index, (row, sentence) in enumerate(zip(rows, sentences), 1):
         if (not isinstance(row, dict) or int(row.get("index") or index) != index
                 or "".join(str(row.get("text") or "").split()) != "".join(timing_contract.sentence_text(sentence).split())):
@@ -703,11 +710,20 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
     if table and mode != "ai_editor":
         return manifest, {"status": "SHOT_MATCH_BLOCKED", "message": "素材时间表需要 ai_editor 剪辑模式。"}
     if table:
-        from ..selection import catalog_editor
+        from ..selection import catalog_editor, catalog_experiments
         frozen = {}
+        replaced_groups = set()
         if refill_indices:
             try:
                 prior = _read(report_dir / "shot_match_report.json")
+                if prior.get("ok") and analysis.get("selling_point_annotations"):
+                    refill_indices = catalog_experiments.expand_refill_indices(prior["segments"], refill_indices)
+                    refill_indices = catalog_editor.expand_waist_refill_indices(prior["segments"], refill_indices, analysis)
+                    for index in refill_indices:
+                        if index <= len(prior["segments"]):
+                            group = prior["segments"][index - 1].get("continuity_group") or {}
+                            if key := group.get("input", {}).get("catalog_experiment_id"):
+                                replaced_groups.add(key)
                 reason = _validate_preserved_match(manifest, analysis, prior, refill_indices, narration_timing)
                 if reason or not prior.get("ok") or (prior.get("manifest") or {}).get("catalog_id") != analysis.get("catalog_id"):
                     raise ValueError(reason or "CATALOG_REFILL_INPUT_CHANGED")
@@ -721,7 +737,8 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                                               if k in sentence}}
             except (ValueError, OSError, TypeError, KeyError) as exc:
                 return manifest, {"status": "SHOT_MATCH_BLOCKED", "message": str(exc)}
-        matched = catalog_editor.match(manifest, analysis, report_dir, narration_timing, frozen=frozen, base_dir=input_path.parent)
+        matched = catalog_editor.match(manifest, analysis, report_dir, narration_timing, frozen=frozen,
+                                       base_dir=input_path.parent, replaced_groups=replaced_groups)
     elif mode == "ai_editor":
         if refill_indices:
             prior_path = report_dir / "shot_match_report.json"

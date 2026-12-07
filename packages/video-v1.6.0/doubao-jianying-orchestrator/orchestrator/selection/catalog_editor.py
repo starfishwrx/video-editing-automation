@@ -3,9 +3,9 @@ from pathlib import Path
 
 from .. import ai_editor_contract as contract, rulepack
 from ..runtime.file_safety import atomic_write_text
-from ..policy import continuity, sentence_visuals
+from ..policy import catalog_points, continuity, sentence_visuals
 from ..vision import window_catalog
-from . import ai_editor, catalog_planning, edit_history, shot_analyzer, shot_notes, timing_contract
+from . import ai_editor, catalog_experiments, catalog_planning, edit_history, shot_analyzer, shot_notes, timing_contract
 
 NARRATION_ALIGNMENT = (
     "先按口播顺序判断每句此刻要让观众看到什么。在真实句长内，优先让主体、动作或结果随这句话出现。"
@@ -42,6 +42,19 @@ BRIEF_RULES = (
     "分开可独立展示的卖点，同一实验证明所需条件及结果保留在一起。不要按单一词语机械分类。"
     '返回 JSON {"lines":[{"index":1,"kind":"selling_point|hook|product_intro","claims":["原文中的连续词句"]}]}。'
 )
+
+
+def expand_waist_refill_indices(segments, wanted, table):
+    if not catalog_planning.waist_sources(table):
+        return wanted
+    affected = set(wanted)
+    lines = [{"index": i, "text": segment["text"], "approved_visual": segment.get("approved_visual")}
+             for i, segment in enumerate(segments, 1)]
+    for group in catalog_points.set_visual_focus(lines, continuity.MAX_MEMBERS):
+        indices = group["indices"]
+        if lines[indices[0] - 1].get("visual_focus") == "waist_elasticity" and affected.intersection(indices):
+            affected.update(indices)
+    return sorted(affected)
 
 
 def _brief_row_issue(entry, line):
@@ -183,6 +196,7 @@ def _brief_lines(brief, lines, calls):
 def _inventory(table, history, display_sources):
     rows, evidence = [], {}
     unread_source_notes = dict(table.get("source_readable_text") or {})
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
     for shot in table["shots"]:
         sid = shot["shot_id"]
         facts = []
@@ -191,6 +205,9 @@ def _inventory(table, history, display_sources):
             evidence[fid] = (shot, fact)
             facts.append({"id": fid, **fact})
         overview = shot["overview"]
+        folder_labels = annotations.get(shot["video"], {}).get("manual_folders", [])
+        if folder_labels:
+            overview += " 人工检索分类：" + "、".join(folder_labels) + "。画面能否支持口播仍以本窗事实为准。"
         note = unread_source_notes.pop(shot.get("source_sha256"), None)
         if note and note.get("text"):
             overview += " 原片级检索提示（已读到，但具体时刻未知）：" + "、".join(note["text"]) + "。本窗可读文字须有带时点的独立事实。"
@@ -305,7 +322,7 @@ def _normalize_response(data, lines, options):
         result.append(row)
     return {**data, "rows": result}
 
-def _part(choice, evidence, sentence, manifest, identity, pad, reason):
+def _part(choice, evidence, sentence, manifest, identity, pad, reason, *, source_window=None):
     ids = choice["facts"]
     if not isinstance(ids, list) or not ids or not all(i in evidence for i in ids):
         raise ValueError("CATALOG_UNKNOWN_FACT")
@@ -324,11 +341,9 @@ def _part(choice, evidence, sentence, manifest, identity, pad, reason):
     intervals = [{"start": f["start_us"], "end": max(f["end_us"], f["last_frame_us"] + frame)} for f in facts]
     spans = [{"start": v["start"]/1e6, "end": v["end"]/1e6, "claim": text, "evidence_source": "catalog_window"}
              for v in intervals]
-    observed = {**shot, "selection_mode": "ai_editor", "evidence_intervals": spans,
-                "speed_range_override": [1., 1.]}
-    solution = shot_analyzer.candidate_window(observed, audio_duration_us=choice["audio_us"],
-        manifest={**manifest, "tail_pad_s": pad}, time_sensitive=True)
-    if not solution.ok or any(v["start"] < solution.source_start_us or v["end"] > solution.source_end_us for v in intervals):
+    solution = catalog_planning.solve(shot, facts, choice["audio_us"], manifest, tail_pad_s=pad,
+                                      source_window=source_window)
+    if solution is None:
         raise ValueError(f"CATALOG_EVIDENCE_DOES_NOT_FIT:{index}:{ids}")
     placement = solution.to_dict()
     part = {**placement, "video": shot["video"], "shot_id": shot["shot_id"], "temporary_shot_id": shot["shot_id"],
@@ -399,7 +414,8 @@ def _assemble(response, lines, original, evidence, manifest, identity, frozen):
         sentence = {"index": index, "text": text, "kind": "product_intro" if illustration else kind,
                     "selling_points": [] if illustration else points}
         parts = [_part(c, evidence, sentence, manifest, identity,
-                       manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD) if n == len(choices)-1 else 0, reason)
+                       manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD) if n == len(choices)-1 else 0, reason,
+                       source_window=line.get("waist_source_window"))
                  for n, c in enumerate(choices)]
         if illustration:
             for part in parts:
@@ -446,8 +462,10 @@ def _review_rows(lines, segments, gaps, decisions):
         else:
             missing = [point["text"] for point in segment.get("uncovered_selling_points", [])]
             receipt = segment.get("ai_selection") or {}
+            unverified = segment.get("catalog_unverified_claims") or []
+            missing.extend(word for word in unverified if word not in missing)
             status = ("illustration" if receipt.get("judgment") == "illustration" or segment.get("preview_only")
-                      else "partial" if missing else "selected")
+                      or unverified else "partial" if missing else "selected")
             reason = decision.get("reason") or receipt.get("reason") or ""
         output.append({"index": index, "text": line["text"], "audio_duration_us": line["audio_us"],
                        "status": status, "segment": segment, "reason": reason, "missing": missing})
@@ -455,6 +473,19 @@ def _review_rows(lines, segments, gaps, decisions):
 
 def _one_row(raw, line, source, options, evidence, manifest, identity):
     normalized = _normalize_response({"rows": [raw]}, [line], options)["rows"][0]
+    if line.get("manual_waist_only") and normalized["parts"]:
+        allowed = {tuple(o["facts"]) for o in options.get(line["index"], [])}
+        if any(tuple(p.get("facts", ())) not in allowed for p in normalized["parts"]):
+            raise ValueError(f"CATALOG_MANUAL_WAIST_OPTION_REQUIRED:{line['index']}")
+    if normalized["parts"] and normalized.get("relation") == "context" and not line["claims"]:
+        normalized.update(relation="direct", context_evidence=[],
+                          reason="承接相邻卖点，只展示本窗记录的商品动作。")
+    if line.get("visual_direction") and normalized["parts"] and line["kind"] == "selling_point":
+        allowed = {tuple(o["facts"]) for o in options.get(line["index"], [])}
+        if any(tuple(p.get("facts", [])) not in allowed for p in normalized["parts"]):
+            raise ValueError(f"CATALOG_VISUAL_DIRECTION_OPTION_REQUIRED:{line['index']}")
+        normalized.update(relation="illustration", context_evidence=[], missing=list(line["claims"]))
+        normalized["parts"] = [{**part, "supports": []} for part in normalized["parts"]]
     segments, gaps = _assemble({"rows": [normalized]}, [line], [source], evidence, manifest, identity, {})
     return normalized, segments[0] if segments else None, gaps[0] if gaps else None
 
@@ -497,11 +528,16 @@ def _repair_options(index, options, selected, evidence, manifest):
             identity = "sha256:" + sha if sha else source
             counts[identity] = counts.get(identity, 0) + 1
             occupied.append({"index": other_index, "source": source,
-                             "source_sha256": sha, "start": window["start"], "end": window["end"]})
+                             "source_sha256": sha, "start": window["start"], "end": window["end"],
+                             "time_sensitive": receipt.get("time_sensitive") is True})
     limit = contract.source_reuse_limit(manifest)
+    rejected = ai_editor.qc_rejected_shots(manifest).get(index, set())
+    feedback = (manifest.get("ai_refill_feedback") or {}).get(str(index), {})
     accepted = []
     for option in options:
         shot = evidence[option["facts"][0]][0]
+        if shot.get("shot_id", option.get("shot")) in rejected:
+            continue
         source = str(shot.get("video") or "").replace("/", "\\").casefold()
         sha = str(shot.get("source_sha256") or "").lower()
         if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
@@ -510,10 +546,22 @@ def _repair_options(index, options, selected, evidence, manifest):
         if limit is not None and counts.get(identity, 0) >= limit:
             continue
         window = option["full_window_us"]
-        if window and any((item["source"] == source or (sha and sha == item["source_sha256"])) and
-                          min(item["end"], window["end"]) - max(item["start"], window["start"]) > contract.SOURCE_WINDOW_TOLERANCE_US
-                          for item in occupied):
+        if window and feedback and ai_editor._repeats_failed_cut({
+                "video": shot["video"], "source_start": window["start"] / 1e6,
+                "source_end": window["end"] / 1e6,
+                "ai_selection": {"source_identity": shot.get("source_identity")}}, feedback):
             continue
+        if window:
+            tolerance = contract.SOURCE_WINDOW_TOLERANCE_US
+            same_source = [item for item in occupied if item["source"] == source or sha and sha == item["source_sha256"]]
+            overlaps = any(min(item["end"], window["end"]) - max(item["start"], window["start"]) > tolerance
+                           for item in same_source)
+            reversed_adjacent = any(
+                item["time_sensitive"] and abs(index - item["index"]) == 1
+                and (index - item["index"]) * (window["start"] - item["start"]) < -tolerance
+                for item in same_source)
+            if overlaps or reversed_adjacent:
+                continue
         accepted.append(option)
     accepted.sort(key=lambda option: option["full_window_us"] is None)
     return accepted, occupied
@@ -522,13 +570,14 @@ def _repair_prompt(line, options, evidence, selected, failure, previous, occupie
     ids = {fid for option in options for fid in option["facts"]}
     facts = {fid: {key: fact.get(key) for key in
                    ("view", "before", "action", "after", "continuity", "label", "limits",
-                    "confidence", "start_us", "end_us", "last_frame_us")}
+                    "confidence", "start_us", "end_us", "last_frame_us", "selling_point_tags")}
              for fid in sorted(ids) for _, fact in [evidence[fid]]}
     compact_options = [{"id": option["id"], "facts": option["facts"], "shot": option["shot"],
                         "min_audio_us": option["min_audio_us"], "full_window_us": option["full_window_us"]}
                        for option in options]
     directions = "\n".join([DIRECTIONS, *rulepack.weipin_match_rules(manifest or {})])
     return (directions + "\n只修复本句，保留其他句已选的事实和真实源窗；相邻信息仅供校对上下文。"
+            "优先从full_window_us有值的候选中挑单镜。full_window_us为空的候选只能用于分配更短时长的多镜组合。"
             "有本句完整可用候选时必须尽力选择贴切展示：卖点无证据则用illustration且claim_indices为空，保留全部未支持卖点；仅无完整候选时才留gap。不得使用已占用的重复原片窗口。"
             "只返回 JSON {\"rows\":[单个本句决定]}。\n" +
             _json({"line": {**line, "numbered_claims": [{"index": n, "text": claim} for n, claim in enumerate(line["claims"], 1)]}, "failure": failure, "previous": previous,
@@ -743,14 +792,50 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
         line, _ = by_index[index]
         if index in frozen:
             return False
+        if line.get("waist_group_member") and not options.get(index):
+            build(index, _gap_row(line, "人工腰腹卖点目录里没有可覆盖整组口播的已复核连续腰口镜头"))
+            return False
         prior_segment = selected.get(index)
         prior_row, prior_gap = normalized.get(index), gaps.get(index)
+        fit_failure = False
+        invalid_option = False
+        wanted = set().union(*(catalog_points.copy_points(claim) for claim in line["claims"]))
+        focus = line.get("visual_focus")
+        if not focus and len(wanted) == 1 and table.get("selling_point_annotations"):
+            focus = next(iter(wanted))
+        timing_conflict = any(code in error for code in (
+            "AI_EDITOR_EXPERIMENT_TIME_REVERSED", "AI_EDITOR_REPEATED_SOURCE_WINDOW"))
+        focused = []
         for attempt in range(budget):
             available, occupied = _repair_options(index, options.get(index, []), selected, evidence, manifest)
-            if any(code in error for code in ("CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED",
-                                               "CATALOG_POINTS_MISSING")):
-                available = [option for option in available if option["full_window_us"] is not None]
-            prompt = _repair_prompt(line, available, evidence, selected, error, previous, occupied, manifest)
+            fit_failure |= "CATALOG_EVIDENCE_DOES_NOT_FIT" in error
+            invalid_option |= "CATALOG_UNKNOWN_OPTION" in error
+            complete = [option for option in available if option["full_window_us"] is not None]
+            if fit_failure and wanted:
+                reviewed = [o for o in complete if wanted.intersection(
+                    tag for fact_id in o["facts"] for tag in evidence[fact_id][1].get("reviewed_visual_claims", []))]
+                if reviewed:
+                    complete = reviewed
+            if (fit_failure and complete or any(code in error for code in (
+                    "CATALOG_NO_PICTURE", "CATALOG_DISPLAY_OPTION_REQUIRED", "CATALOG_POINTS_MISSING"))):
+                available = complete
+            if invalid_option:
+                previous = None
+            elif fit_failure and complete and isinstance(previous, dict):
+                previous = {k: v for k, v in previous.items() if k != "parts"}
+            if wanted:
+                available.sort(key=lambda o: (o["full_window_us"] is None, -len(wanted.intersection(
+                    tag for fact_id in o["facts"] for tag in evidence[fact_id][1].get("selling_point_tags", [])))))
+            if focus:
+                focused = catalog_planning.focus_repair_options(available, evidence, focus)
+                if not focused and line.get("fallback_visual_focus"):
+                    focused = catalog_planning.focus_repair_options(available, evidence, line["fallback_visual_focus"])
+                if focused:
+                    available = focused[:18]
+            hint = error
+            if error.startswith("CATALOG_UNKNOWN_OPTION"):
+                hint = f"CATALOG_UNKNOWN_OPTION:{index}。号码已失效。请只在本次 options 中重新选择。"
+            prompt = _repair_prompt(line, available, evidence, selected, hint, previous, occupied, manifest)
             try:
                 serial = repair_counts.get(index, 0)
                 repair_counts[index] = serial + 1
@@ -764,10 +849,20 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
                 if segment is None and any(option["full_window_us"] for option in available):
                     raise ValueError(f"CATALOG_DISPLAY_OPTION_REQUIRED:{index}")
                 return True
-            except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError) as exc:
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError, OSError) as exc:
                 error = str(exc)
                 failures[index] = error
                 previous = raw if "raw" in locals() else previous
+                if focused and error.startswith("AI_EDITOR_CALL_FAILED:") and "[BALANCE]" in error:
+                    break
+        if focused and (prior_segment is None or timing_conflict):
+            fallback = {"index": index, "kind": line["kind"],
+                        "relation": "illustration" if line["claims"] else "direct",
+                        "reason": "返修未取得可用答复，按组内卖点使用素材表中有对应画面且能覆盖整句的源窗。"
+                                  "画面未独立支持的原词保留在审片记录里。",
+                        "parts": [{"option_id": focused[0]["id"], "claim_indices": []}]}
+            if build(index, fallback, focused):
+                return True
         if prior_segment is not None:
             selected[index] = prior_segment
             if prior_row is not None:
@@ -953,12 +1048,16 @@ def _apply_placed_review(feedback, rows, decisions, lines, original, options, ev
 def _replace_repeated_displays(review, repeats, lines, original, options, evidence, manifest, identity, frozen, calls, table):
     from . import catalog_review
     selected = {row["index"]: row["segment"] for row in review if row["segment"]}
+    by_index = {line["index"]: (line, source) for line, source in zip(lines, original)}
     changed = {}
     failures = {}
     for issue in repeats:
         failures.setdefault(issue["index"], []).append(issue)
     for index, issues in failures.items():
-        line, segment = lines[index-1], selected[index]
+        if index not in by_index:
+            continue
+        line, source = by_index[index]
+        segment = selected[index]
         if (index in frozen or segment.get("multi_shot") or segment.get("span_parts")
                 or (segment.get("ai_selection") or {}).get("supported_point_ids")):
             continue
@@ -976,7 +1075,7 @@ def _replace_repeated_displays(review, repeats, lines, original, options, eviden
             rows = answer["rows"]
             if not isinstance(rows, list) or len(rows) != 1 or rows[0]["index"] != index:
                 continue
-            decision, candidate, _ = _one_row(rows[0], line, original[index-1], {index: available},
+            decision, candidate, _ = _one_row(rows[0], line, source, {index: available},
                                               evidence, manifest, identity)
             if not candidate or candidate["ai_selection"].get("supported_point_ids"):
                 continue
@@ -985,7 +1084,8 @@ def _replace_repeated_displays(review, repeats, lines, original, options, eviden
                 continue
             proposed = {**selected, index: candidate}
             ordered = [proposed[i] for i in sorted(proposed)]
-            if (contract.sequence_errors_all(ordered, manifest=manifest)
+            full = [proposed.get(row["index"], {}) for row in review]
+            if (contract.sequence_errors_all(full, manifest=manifest, ai_only=True)
                     or not contract.validate_context_evidence(ordered, table, manifest=manifest)["ok"]):
                 continue
             changed[index] = decision
@@ -995,7 +1095,7 @@ def _replace_repeated_displays(review, repeats, lines, original, options, eviden
     return selected, changed
 
 
-def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=None):
+def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=None, replaced_groups=()):
     frozen = frozen or {}
     result = {"ok": False, "selection_mode": "ai_editor", "selection_policy": "catalog_text_only",
               "segments": [], "manifest": dict(manifest), "pending_items": [], "recommendations": [], "material_gaps": [], "review_rows": []}
@@ -1033,12 +1133,35 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                                 calls / "script.json")
         outline = _brief_lines(brief, lines, calls)
         for line, entry in zip(lines, outline):
-            line.update(kind=entry["kind"], claims=entry["claims"])
+            claims = catalog_points.literal_claims(entry["claims"]) if visual_rules else entry["claims"]
+            line.update(kind=entry["kind"], claims=claims)
+        point_groups = catalog_points.set_visual_focus(lines, continuity.MAX_MEMBERS) if visual_rules else []
+        experiment_sources = catalog_points.absorption_source_paths(table)
+        frozen = {i: segment for i, segment in frozen.items()
+                  if (segment.get("continuity_group") or {}).get("input", {}).get("catalog_experiment_id")
+                  or not any(part["video"] in experiment_sources for part in segment.get("span_parts") or [segment])}
+        identity = {"model": ai_editor._editor_model(), "catalog_id": table["catalog_id"],
+                    "analysis_sha256": table["catalog_id"], "manifest_sha256": contract.digest(manifest),
+                    "timing_sha256": contract.digest(timing), "editorial_rules": contract.rules_identity(manifest)}
+        experiments, experiment_gaps, experiment_report = ({}, {}, [])
+        if visual_rules:
+            experiments, experiment_gaps, experiment_report = catalog_experiments.select(
+                table, lines, original, manifest, identity, frozen, replaced_groups)
+        if experiment_report:
+            result["catalog_experiments"] = experiment_report
+        all_lines = lines
+        preserved_experiments = {i: v for i, v in frozen.items()
+                                 if (v.get("continuity_group") or {}).get("input", {}).get("catalog_experiment_id")}
+        reserved = set(experiments) | set(experiment_gaps) | set(preserved_experiments)
+        lines = [line for line in lines if line["index"] not in reserved]
+        original = [row for i, row in enumerate(original, 1) if i not in reserved]
+        frozen = {i: row for i, row in frozen.items() if i not in reserved}
         openings = []
         history = edit_history.candidate_history(manifest, table["shots"], openings=openings)
         display_sources = catalog_planning.display_sources(table["shots"])
+        ordinary_shots = [shot for shot in table["shots"] if shot["video"] not in experiment_sources]
         planning_table = {**table, "shots": catalog_planning.display_window_order(
-            table["shots"], display_sources, manifest, history)}
+            ordinary_shots, display_sources, manifest, history)}
         inventory, evidence = _inventory(planning_table, history, display_sources)
         frozen_context = []
         for index, segment in frozen.items():
@@ -1058,45 +1181,83 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
                    "rejected_shots": {k: sorted(v) for k,v in ai_editor.qc_rejected_shots(manifest).items()},
                    "tail_pad_s": manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD)}
         context["general_notes"] = manifest.get("shot_notes_general")
-        if consider_groups:
+        ordinary_groups = []
+        if consider_groups and lines:
             try:
-                ordinary_groups = continuity.editorial_groups(brief, len(lines))
+                ordinary_groups = continuity.editorial_groups(brief, len(all_lines))
             except ValueError:
-                retry = ai_editor._call(continuity.EDITORIAL_GROUPS + "\n" + _json(lines), calls / "script-groups.json")
-                ordinary_groups = continuity.editorial_groups(retry, len(lines))
+                # A malformed single group must not discard the other valid groups.
+                candidates = brief.get("groups") if isinstance(brief, dict) else None
+                for raw in candidates if isinstance(candidates, list) else []:
+                    try:
+                        ordinary_groups = continuity.editorial_groups(
+                            {"groups": [*ordinary_groups, raw]}, len(all_lines))
+                    except ValueError:
+                        continue
+                if not ordinary_groups and not reserved and not point_groups:
+                    retry = ai_editor._call(continuity.EDITORIAL_GROUPS + "\n" + _json(lines), calls / "script-groups.json")
+                    ordinary_groups = continuity.editorial_groups(retry, len(all_lines))
+            point_groups = [group for group in point_groups if not reserved.intersection(group["indices"])]
+            focused_indices = {index for group in point_groups for index in group["indices"]}
+            ordinary_groups = sorted(point_groups + [group for group in ordinary_groups
+                if not (reserved | focused_indices).intersection(group["indices"])],
+                key=lambda group: group["indices"][0])
             context["continuity_groups"] = ordinary_groups
             for group in ordinary_groups:
                 for index in group["indices"]:
-                    lines[index - 1]["continuity_group"] = group
+                    all_lines[index - 1]["continuity_group"] = group
         if visual_rules:
             context["visual_rules"] = visual_rules
         context["revision_feedback"] = manifest.get("ai_refill_feedback") or manifest.get("revision_feedback")
         marker["phase"] = "selection_edit"
         atomic_write_text(directory / "state.json", _json(marker))
         feasible = catalog_planning.options(lines, planning_table, manifest)
+        if visual_rules:
+            feasible = catalog_planning.focused_options(lines, feasible, evidence, planning_table)
+            waist_groups = catalog_planning.bind_waist_groups(
+                ordinary_groups, lines, feasible, evidence, planning_table, manifest, frozen=frozen,
+                rejected=ai_editor.qc_rejected_shots(manifest), history=history)
+            if waist_groups:
+                result["catalog_waist_groups"] = waist_groups
+                context["catalog_waist_groups"] = [{"indices": g["indices"], "placed": bool(g["source"])}
+                                                  for g in waist_groups]
+            feasible = catalog_planning.chafe_display_options(lines, feasible, planning_table)
+            for line, cue in zip(lines, context["script"]):
+                if "visual_direction" in line:
+                    cue["visual_direction"] = line["visual_direction"]
         feasible = catalog_planning.spread_display_options(feasible, display_sources, manifest, history)
         eligible_inventory = catalog_planning.filter_menu(inventory, feasible)
-        menu = catalog_planning.preserve_labels(_menu(eligible_inventory, context, calls), eligible_inventory)
+        wanted_points = set().union(*(catalog_points.copy_points(claim)
+                                      for line in lines for claim in line["claims"]))
+        wanted_points.update(line["visual_focus"] for line in lines
+                             if line.get("visual_focus") and line["visual_focus"] != "packaging_display")
+        menu = catalog_planning.preserve_labels(
+            _menu(eligible_inventory, context, calls), eligible_inventory, wanted_points)
         shared_options, sentence_options = catalog_planning.share(catalog_planning.available(feasible, menu))
         if consider_groups:
             frame = timing_contract.frame_us(manifest.get("fps") or 30)
+            source_ids = {shot["shot_id"]: shot.get("source_sha256") or shot["video"]
+                          for shot in planning_table["shots"]}
             context["continuity_options"] = [
                 {"indices": group["indices"], "ordered_option_ids": catalog_planning.continuing_options(
-                        group["indices"], sentence_options, frame, display_sources)} for group in ordinary_groups]
+                        group["indices"], sentence_options, frame, source_ids)} for group in ordinary_groups]
         compact = catalog_planning.compact_menu(menu)
         prompt = (DIRECTIONS + "\n先读continuity_groups。对同一动作优先查看continuity_options里的原片前后相接组合，"
                   "检查各句可见事实与阶段再采用。没有合适组合时可自然换角，各段需推进组意。同源重复回放不算衔接。"
-                  "\n普通展示按组比较候选中的使用情境、景别和动作阶段。开场在对应口播内交代商品或使用场景，"
+                  "\n先比较各项卖点能看到的动作、结果和标称。selling_point_tags 是随事实标注的检索线索，仍要核对事实原文。"
+                  "visual_focus 表示当前句和前后组句要展示的具体部位或动作。catalog_waist_groups 的可用窗口已由程序按人工腰腹分组绑定；"
+                  "同组沿用原片先拉伸再看撑开的腰口或回弹。"
+                  "分别核对弹力和尺寸，腰围拉伸不支持某个体重的适用性。无独立主张的衔接句沿用组内动作，relation填direct，"
+                  "claim_indices及context_evidence留空。"
+                  "普通展示按组比较候选中的使用情境、景别和动作阶段。开场在对应口播内交代商品或使用场景，"
                   "收尾留一个看得清的动作或结果。display_source 相同表示同一展示原片。"
                   "同样贴合的候选，结合 prior_uses、prior_openings 优先考虑其他场景。"
                   "原片中后段也按可见事实选用，按口播需要保留标称、数量和实验。"
                   "\n冻结句子无需输出。事实字典的键为事实ID；每个候选只出现一次，"
                   "full_windows每项是[句号,原片入点微秒,原片出点微秒]；part_only列出仅可作多镜一部分的句号。"
                   "\n" + _json({"context": context, "catalog": compact, "options": shared_options}))
-        identity = {"model": ai_editor._editor_model(), "catalog_id": table["catalog_id"],
-                    "analysis_sha256": table["catalog_id"], "manifest_sha256": contract.digest(manifest),
-                    "timing_sha256": contract.digest(timing), "editorial_rules": contract.rules_identity(manifest)}
-        data = ai_editor._call(prompt, calls / "plan-0.json")
+        data = (ai_editor._call(prompt, calls / "plan-0.json")
+                if any(line["index"] not in frozen for line in lines) else {"rows": []})
         segments, gaps, decisions = _assemble_resilient(
             data, lines, original, sentence_options, evidence, manifest, identity, frozen, calls, table)
         review = _review_rows(lines, segments, gaps, decisions)
@@ -1109,18 +1270,20 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         segments, gaps, decisions = _apply_placed_review(
             feedback, review, decisions, lines, original, sentence_options,
             evidence, manifest, identity, frozen, table)
-        review = _review_rows(lines, segments, gaps, decisions)
+        segments = sorted([*segments, *experiments.values(), *preserved_experiments.values()], key=lambda r: r["index"])
+        gaps.extend({"index": index, "message": reason} for index, reason in experiment_gaps.items())
+        review = _review_rows(all_lines, segments, gaps, decisions)
         from . import catalog_review
         try:
             repetitions = catalog_review.repeated_displays(review, calls)
             if repetitions:
                 revised, changed = _replace_repeated_displays(
                     review, repetitions, lines, original, sentence_options, evidence, manifest, identity,
-                    frozen, calls, table)
+                    {**frozen, **experiments, **preserved_experiments}, calls, table)
                 if changed:
                     candidates = [revised[i] for i in sorted(revised)]
                     proposal = [changed.get(row["index"], row) for row in decisions]
-                    updated = _review_rows(lines, candidates, gaps, proposal)
+                    updated = _review_rows(all_lines, candidates, gaps, proposal)
                     after = catalog_review.repeated_displays(updated, calls / "after-replacement")
                     if len(after) < len(repetitions):
                         segments, review, repetitions = candidates, updated, after
@@ -1128,6 +1291,10 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
             repetitions = [{"type": "CATALOG_VISUAL_REVIEW_UNAVAILABLE", "message": str(exc)}]
         result["review_rows"] = review
         result["review_ready"] = True
+        complete = len(segments) == len(review) and all(row["segment"] is not None for row in review)
+        issues = contract.sequence_errors_all(segments, manifest=manifest) if complete else []
+        if issues:
+            repetitions = [*repetitions, *({"type": "CATALOG_SEQUENCE_INVALID", "message": issue} for issue in issues)]
         result["visual_repetition_review"] = repetitions
         unresolved = [{"type": "CATALOG_REVIEW_" + row["status"].upper(),
                        "index": row["index"], "text": row["text"], "message": row["reason"],
@@ -1136,7 +1303,15 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         if unresolved or repetitions:
             result.update(pending_items=unresolved + repetitions, material_gaps=unresolved,
                           material_gap_count=len(unresolved))
-            return result
+            if not (manifest.get("delivery_mode") == "preview" and manifest.get("allow_partial_selling_points") is True
+                    and complete and not issues):
+                return result
+            for segment in segments:
+                validator = (contract.validate_preview_illustration_receipt if segment.get("preview_only")
+                             else contract.validate_segment_receipt)
+                if not validator(segment, index=segment["index"], manifest=manifest)["ok"]:
+                    return result
+            result["preview_uncertified"] = True
         atomic_write_text(directory / "state.json", _json({**marker, "ok": True}))
         group_metadata = {"editorial_groups": ordinary_groups} if consider_groups else {}
         result.update(ok=True, segments=segments, manifest={**manifest, **group_metadata, "segments": segments,
