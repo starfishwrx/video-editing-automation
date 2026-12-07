@@ -75,6 +75,9 @@ def _waist_group_candidate(members, shot, manifest):
     if (len(facts) != len(members) or facts[0][1]["waist_phase"] != "stretch"
             or any(fact["waist_phase"] == "stretch" for _, fact in facts[1:])):
         return None
+    if any(catalog_points.requires_waist_release(line.get("approved_visual")) and fact["waist_phase"] != "release"
+           for line, (_, fact) in zip(members, facts)):
+        return None
     frame = timing_contract.frame_us(manifest.get("fps") or 30)
     pad = timing_contract.us_of(manifest.get("tail_pad_s"), timing_contract.DEFAULT_TAIL_PAD_US)
     lengths = [line["audio_us"] + pad for line in members]
@@ -244,6 +247,8 @@ def solve(shot, facts, duration, manifest, *, tail_pad_s, source_window=None):
     intervals = [{"start": fact["start_us"],
                   "end": max(fact["end_us"], fact["last_frame_us"] + frame)}
                  for fact in facts]
+    if any(catalog_points.incomplete_action(fact) for fact in facts):
+        return None
     observed = {**shot, "selection_mode": "ai_editor",
                 "evidence_intervals": [{"start": v["start"] / 1e6, "end": v["end"] / 1e6,
                                         "evidence_source": "catalog_window"} for v in intervals],
@@ -275,7 +280,9 @@ def solve(shot, facts, duration, manifest, *, tail_pad_s, source_window=None):
 
 
 def _shot_groups(shot, frame, longest):
-    facts = sorted(enumerate(shot["facts"], 1), key=lambda item: (item[1]["start_us"], item[1]["end_us"]))
+    facts = sorted(((n, fact) for n, fact in enumerate(shot["facts"], 1)
+                    if not catalog_points.incomplete_action(fact)),
+                   key=lambda item: (item[1]["start_us"], item[1]["end_us"]))
     groups = []
     for count, limit in ((1, None), (2, 96), (3, 48)):
         eligible = []

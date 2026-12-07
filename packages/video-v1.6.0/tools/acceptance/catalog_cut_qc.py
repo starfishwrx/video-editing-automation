@@ -27,7 +27,7 @@ if str(_ORCHESTRATOR) not in sys.path:
 
 from orchestrator.runtime import draft_documents
 from orchestrator import rulepack
-from orchestrator.policy import sentence_visuals
+from orchestrator.policy import catalog_points, sentence_visuals
 from orchestrator.vision import vision_client
 from . import catalog_continuity
 
@@ -341,7 +341,17 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
         scope["visual_targets"] = role["visual_targets"]
         scope["visual_target_protocol"] = "weipin-cut-targets-v2"
         explicit = _lexical_role(spoken)
-        if not scope["visual_targets"] and explicit in {"absorption", "rewet"}:
+        points = catalog_points.copy_points(spoken)
+        package_action = re.search(r"拆开|撕开|打开|拆包|开袋|取出|抽出", spoken)
+        waist = catalog_points.waist_visual_target(spoken, points)
+        if waist and not points - {"waist_elasticity", "breathability", "thinness", "soft_surface"}:
+            scope["visual_targets"] = [{"claim": spoken, "show": waist}]
+            scope["visual_target_protocol"] = "weipin-waist-targets-v1"
+        elif points == {"individual_seal"} and not package_action:
+            scope["visual_targets"] = [{"claim": spoken, "show": "清楚展示单片产品分别装在独立包装内，各小包或封边可辨。"
+                                        "包装完好时直接展示即可。"}]
+            scope["visual_target_protocol"] = "weipin-sealed-pack-targets-v1"
+        elif not scope["visual_targets"] and explicit in {"absorption", "rewet"}:
             show = ("同次实验中液体倒入并发生吸收的对应阶段" if explicit == "absorption"
                     else "同次实验中纸巾接触、提起或显示接触面结果的对应阶段")
             scope["visual_targets"] = [{"claim": spoken, "show": show}]
@@ -358,7 +368,7 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
             scope["visual_targets"] = [{"claim": approved["text"], "show": approved["show"]}]
             scope["visual_target_protocol"] = "weipin-approved-visual-v1"
             if _rapid_release(scope):
-                scope["visual_target_protocol"] = "weipin-approved-release-frames-v2"
+                scope["visual_target_protocol"] = "weipin-approved-release-frames-v3"
         elif (re.search(r"黏腻|粘腻|干爽", spoken)
               and any("纸" in target["show"] and re.search(r"延续|紧接|保持|结果", target["show"])
                       for target in scope["visual_targets"])):
@@ -370,6 +380,8 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
                                                 "start_s": (scope["start"] - start) / 1e6,
                                                 "end_s": (scope["end"] - start) / 1e6}
                 scope.update(start=start, windows=_windows(current["cuts"], start, end))
+        if package_action and not approved:
+            scope["packaging_action_protocol"] = "weipin-packaging-action-v1"
     return scope
 
 
@@ -1145,12 +1157,16 @@ def _frame_valid(value: Any) -> bool:
 
 
 def _rapid_release(scope: dict) -> bool:
-    approval = scope.get("approved_visual") or {}
-    return approval.get("mode") == "display" and bool(re.search(r"松手|松开|回弹|回缩", approval.get("show", "")))
+    if scope.get("kind") == "continuity":
+        return any(catalog_points.requires_waist_release({"mode": "display", "show": member.get("approved_visual")})
+                   for member in scope["members"])
+    return catalog_points.requires_waist_release(scope.get("approved_visual"))
 
 
 def _sheet_count(scope: dict) -> int:
-    if _rapid_release(scope) or scope.get("result_continuation"):
+    if _rapid_release(scope):
+        return 32 if scope["kind"] == "continuity" else 24
+    if scope.get("result_continuation"):
         return 24
     return 12 if scope["kind"] == "sentence" else 20
 
@@ -1222,18 +1238,23 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
                   "matched_visual_targets 填在目标句内实际呈现的目标序号（从1开始），支持项只列真实出现的纸面或巾体状态。")
     if scope.get("approved_visual"):
         approval = scope["approved_visual"]
+        release_note = ("画面符合已确认的动作时，未实测的体重或倍数写入未覆盖项，不影响动作的通过结论。"
+                        if _rapid_release(scope) else "")
         return ("你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面。"
                 "这句有已确认的画面要求，判定对象是该要求中的部位和动作。逐一核对完整动作和部位，"
                 "例如区分撑开与松手后回弹。看清给 pass 和 matched_visual_targets=[1]，"
                 "有缺失给 fail，无法辨认给 uncertain，后两者填 []。不要从产品或文案猜测。"
                 "支持项只写实际可见的动作或标示，原句中缺少实测的数值写入未覆盖项。"
-                "目测弹性只能支持展示弹性。\n商品：" + scope["product"] + "\n原句：" + approval["text"]
+                "目测弹性只能支持展示弹性。" + release_note + "\n商品：" + scope["product"] + "\n原句：" + approval["text"]
                 + "\n要验的画面：" + approval["show"]
                 + '\n输出JSON：{"verdict":"pass|fail|uncertain","kind":"claim","observed":"实拍动作次序和部位",'
                   '"reason":"与要求逐项对照","evidence":"visible_action|readable_label|display|none",'
                   '"supported_selling_points":[],"matched_visual_targets":[],"uncovered_selling_points":[]}')
     prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(
         text=" / ".join(scope["texts"]), product=scope["product"])
+    if scope.get("packaging_action_protocol"):
+        prompt += ("\n如口播指定拆包或取出，核对剪口内能否看到袋口打开或物品离开包装。"
+                   "只出现捏住封边、空等或准备拆的画面不能支持该动作。包装卖点可用完整包装或清晰封边的静态展示。")
     if scope.get("visual_targets"):
         prompt = prompt.replace('"uncovered_selling_points":[', '"matched_visual_targets":[],"uncovered_selling_points":[')
         prompt += ("\n本句有看画面前从口播确定的目标。先描述本句实际出现的部位、动作与结果，"
@@ -1264,7 +1285,9 @@ def _short_prompt(scope: dict, frames: list[dict], *, legacy: bool = False) -> s
         prompt = prompt.replace("视频是以下相邻句在当前剪映时间线实际播放的合成画面", "图片按时间顺序展示以下相邻句在当前剪映时间线实际播放画面的抽样帧")
         prompt = prompt.replace("仅依据视频", "仅依据这些有秒数标注的实际帧")
     if _rapid_release(scope):
-        prompt += "连续对照双手与同一腰口边缘的位置。写出先撑开和随后手指放开、织物回缩分别在哪些帧可见。全程仅拉住不能算已展示松手。"
+        prompt += ("连续对照双手与同一腰口边缘。指出先撑开和松力后织物回缩的实际帧。"
+                   "一侧松力后同一腰边清楚回缩即可，另一只手可以托住实物。"
+                   "只有翻转、换握或始终拉住且没有可见回缩时，按回弹未展示处理。")
     if focus := scope.get("result_continuation"):
         choices = [frame["time_s"] for frame in frames if focus["start_s"] <= frame["time_s"] <= focus["end_s"]]
         prompt += ("这是按时间顺序排列的实际输出帧。PRIOR 格只供辨认前面动作；在 TARGET 格判断结果。"

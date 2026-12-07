@@ -43,7 +43,7 @@ def scopes(task, current, groups, roles=()):
     result = []
     for group in groups:
         item = qc._scope(task, current, group["indices"], "continuity")
-        item["continuity_protocol"] = "ordinary-narration-v3"
+        item["continuity_protocol"] = "ordinary-narration-v4"
         item["action"] = group["action"]
         item["members"] = []
         for index in group["indices"]:
@@ -57,6 +57,8 @@ def scopes(task, current, groups, roles=()):
             elif roles and roles[index - 1].get("visual_targets"):
                 member["suggested_visuals"] = [target["show"] for target in roles[index - 1]["visual_targets"]]
             item["members"].append(member)
+        if qc._rapid_release(item):
+            item["continuity_protocol"] = "ordinary-narration-release-v1"
         result.append(item)
     return result
 
@@ -79,6 +81,7 @@ def prompt(scope):
             "如仪器读数不能验证肤质适用、材料透光不能验证过夜穿着，须在观察中写清局限；"
             "若后句只是主观感受，不因缺少该项人体实测而降低衔接评价。"
             "后句如提出新的具体部位、动作或实验，必须在它自己的时间范围看得见。"
+            "整组中若选择了拆包、掀盖或从包装中取出，应看到打开或取出后的结果。只捏封边、等待或还未打开就切走，判该动作不完整。"
             "只有看见同款外包装、镜头重播或只用口播补出动作不能通过。按实际观察判断，计划仅供识别叙事目的。"
             + approval_rule + "\n组意：" + scope["action"] + "\n口播与时间：" + json.dumps(scope["members"], ensure_ascii=False)
             + '\n每句分两栏回答。fit 仅回答该句时段内“上述有关的镜头、实物状态或等价表达出现在画面中吗？”'

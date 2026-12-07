@@ -13,6 +13,7 @@ PROMPT = """你在做原片入库。每格是同一镜头按源时间排列的�
 给出多条独立可检索的事实，可分别记录静态展示、动作的多个阶段，以及在同一物体上连贯可见的一组变化。
 记录主体、机位、景别、手与产品的相对位置，初始条件、动作、结果、是否遮挡、对象是否始终能跟踪。
 相似包装、拆包和取出镜头要写出区分细节。空景和半截动作也记录。包装文字只放在 label 字段，且只说明标称。数字、材质、性能和帧间因果看不清就写明。
+动作事实加 action_complete 布尔字段。看到有效动作及其结果才填 true，并让首尾定位到开始动作与结果可辨的画面。仅有起手、等待、动作未做完或末尾结果不可见时填 false。静态展示和已经完成后的结果特写省略这个字段。拆包要看见封边分开与袋口打开，取出要看见物品确实离开包装。
 只输出 JSON {"facts":[{"first":1,"last":2,"view":"主体、角度、构图","before":"可见初态",
 "action":"可见动作或静止状态","after":"可见结果","continuity":"是否能看到同一对象和过程","limits":"遮挡、模糊或无法确认的细节",
 "confidence":0.8,"label":"该段末格逐字可读的原文或空字符串"}],"unknown":"整组仍不清楚的内容","inspect":[{"first":1,"last":2}]}。
@@ -73,6 +74,10 @@ def _facts(answer, times, end_us, labels):
             raise ValueError("CATALOG_CONFIDENCE_INVALID")
         if len(detail) != 7 or not (detail["view"] or detail["action"]):
             raise ValueError("CATALOG_FACT_INCOMPLETE")
+        if "action_complete" in fact:
+            if type(fact["action_complete"]) is not bool:
+                raise ValueError("CATALOG_ACTION_COMPLETION_INVALID")
+            detail["action_complete"] = fact["action_complete"]
         if detail["label"] and detail["label"] not in labels:
             detail["limits"] = (detail["limits"] + " 包装文字未获得高清复核。").strip()
             detail["label"] = ""
@@ -229,6 +234,8 @@ def validate(table):
         for fact in row["facts"]:
             if not lo <= fact["start_us"] <= fact["last_frame_us"] < fact["end_us"] <= hi:
                 raise ValueError("CATALOG_FACT_WINDOW_INVALID")
+            if "action_complete" in fact and type(fact["action_complete"]) is not bool:
+                raise ValueError("CATALOG_ACTION_COMPLETION_INVALID")
     records = [g for g in table.get("experiment_groups", []) if g.get("status") == "verified"]
     if records:
         from ..policy.catalog_points import verified_phases
