@@ -12,7 +12,7 @@ _RULES = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_RULES)
 
 
-def paper_delivery_path(task: dict, index: int) -> Path | None:
+def _paper_delivery_name(task: dict, index: int) -> tuple[str, str] | None:
     fields = task_product_fields(task)
     manifest = task.get("manifest") or {}
     category_inputs = {**manifest, **fields}
@@ -32,16 +32,33 @@ def paper_delivery_path(task: dict, index: int) -> Path | None:
     if not product:
         raise ValueError("PAPER_DELIVERY_PRODUCT_INVALID")
     name = f"{product}AI智能剪辑Rev{revision + index - 1}"
-    return Path(record_id, "_" + name if PureWindowsPath(name).is_reserved() else name)
+    return record_id, "_" + name if PureWindowsPath(name).is_reserved() else name
+
+
+def paper_delivery_path(task: dict, index: int) -> Path | None:
+    identity = _paper_delivery_name(task, index)
+    if identity is None:
+        return None
+    row = task.get("row")
+    if type(row) is not int or row < 1:
+        raise ValueError("PAPER_DELIVERY_TASK_NUMBER_REQUIRED")
+    return Path(f"{identity[1]}任务{row}")
 
 
 def receipt_reference_root(task: dict, index: int, receipt: dict) -> Path:
     target = Path(receipt["nas_target"])
     if "delivery_path" not in receipt:
         return target.parent.parent / receipt["draft_name"]
-    expected = paper_delivery_path(task, index)
-    if (expected is None or receipt["delivery_path"] != expected.as_posix()
-            or Path(target.parent.name, target.name) != expected
-            or target.parent.parent.name != "分发草稿"):
+    identity = _paper_delivery_name(task, index)
+    if identity is None:
         raise ValueError("PAPER_DELIVERY_PATH_MISMATCH")
-    return target.parents[2] / expected
+    legacy = Path(*identity)
+    if receipt["delivery_path"] == legacy.as_posix():
+        if Path(target.parent.name, target.name) != legacy or target.parent.parent.name != "分发草稿":
+            raise ValueError("PAPER_DELIVERY_PATH_MISMATCH")
+        return target.parents[2] / legacy
+    expected = paper_delivery_path(task, index)
+    if (receipt["delivery_path"] != expected.as_posix() or target.name != expected.name
+            or target.parent.name != "分发草稿"):
+        raise ValueError("PAPER_DELIVERY_PATH_MISMATCH")
+    return target.parent.parent / expected

@@ -380,9 +380,33 @@ class DeliveryTests(unittest.TestCase):
             paper_delivery_path({"record_id": "rec1", "category": "纸品", "title": "订单一"}, 1)
         with self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PRODUCT_REQUIRED"):
             paper_delivery_path({"record_id": "rec1", "script": "纯水湿厕纸，清洁更方便。"}, 1)
-        paper = {"record_id": "rec1", "manifest": {"category": "纸品", "product_name": "纯水湿厕纸"}}
-        self.assertEqual(paper_delivery_path(paper, 1), Path("rec1", "纯水湿厕纸AI智能剪辑Rev1"))
+        paper = {"record_id": "rec1", "row": 344, "manifest": {"category": "纸品", "product_name": "纯水湿厕纸"}}
+        self.assertEqual(paper_delivery_path(paper, 1), Path("纯水湿厕纸AI智能剪辑Rev1任务344"))
+        self.assertEqual(paper_delivery_path(paper, 2), Path("纯水湿厕纸AI智能剪辑Rev2任务344"))
+        self.assertEqual(paper_delivery_path({**paper, "row": 345}, 1), Path("纯水湿厕纸AI智能剪辑Rev1任务345"))
+        for number in (None, 0, True, "344"):
+            with self.subTest(number=number), self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_TASK_NUMBER_REQUIRED"):
+                paper_delivery_path({**paper, "row": number}, 1)
         self.assertIsNone(paper_delivery_path({"record_id": "rec2", "category": "卫品"}, 1))
+
+    def test_paper_reference_root_accepts_flat_and_historical_paths_but_rejects_mismatch(self):
+        from tools.acceptance.delivery_naming import receipt_reference_root
+
+        task = {"record_id": "rec1", "row": 344, "category": "纸品", "product": "棉柔巾"}
+        root = self.base / "测试产出"
+        name = "棉柔巾AI智能剪辑Rev1任务344"
+        flat = {"nas_target": str(root / "分发草稿" / name), "delivery_path": name}
+        self.assertEqual(receipt_reference_root(task, 1, flat), root / name)
+        old_name = "棉柔巾AI智能剪辑Rev1"
+        old = {"nas_target": str(root / "分发草稿" / "rec1" / old_name),
+               "delivery_path": "rec1/" + old_name}
+        self.assertEqual(receipt_reference_root({k: v for k, v in task.items() if k != "row"}, 1, old),
+                         root / "rec1" / old_name)
+        for forged in ({**flat, "delivery_path": "棉柔巾AI智能剪辑Rev1任务345"},
+                       {**flat, "nas_target": str(root / "分发草稿" / "rec1" / name)},
+                       {**old, "delivery_path": "rec2/" + old_name}):
+            with self.subTest(forged=forged), self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PATH_MISMATCH"):
+                receipt_reference_root(task, 1, forged)
 
     def test_missing_ship_dependency_blocks_before_any_mutation(self):
         ship = delivery.ship_module()
