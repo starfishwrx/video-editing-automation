@@ -342,9 +342,9 @@ class DeliveryTests(unittest.TestCase):
                 patch.object(ship, 'robocopy', side_effect=lambda a,b: (shutil.copytree(a,b),1)[1]), \
                 patch.object(worker.subprocess, 'run', side_effect=run_ship):
             flat = worker.ship_one(self.source, self.base / 'task')
-            named = Path('paper-order-first', '棉柔巾XCD080AI智能剪辑Rev1')
+            named = Path('paper-order-first', '棉柔巾AI智能剪辑Rev1')
             other = Path('paper-order-second', named.name)
-            revised = named.with_name('棉柔巾XCD080AI智能剪辑Rev2')
+            revised = named.with_name('棉柔巾AI智能剪辑Rev2')
             deliveries = [(path, worker.ship_one(self.source, self.base / 'task', delivery_path=path))
                           for path in (named, other, revised, named)]
         self.assertEqual(flat['rc'], 0, flat.get('out'))
@@ -366,6 +366,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(deliveries[0][1]['receipt']['transformed_tree_sha256'],
                          deliveries[-1][1]['receipt']['transformed_tree_sha256'])
         self.assertEqual(tree_identity(self.source), before)
+
+    def test_paper_delivery_requires_the_product_name_even_if_category_is_inferred(self):
+        from tools.acceptance.delivery_naming import paper_delivery_path
+
+        with self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PRODUCT_REQUIRED"):
+            paper_delivery_path({"record_id": "rec1", "category": "纸品", "title": "订单一"}, 1)
+        with self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PRODUCT_REQUIRED"):
+            paper_delivery_path({"record_id": "rec1", "script": "纯水湿厕纸，清洁更方便。"}, 1)
+        paper = {"record_id": "rec1", "manifest": {"category": "纸品", "product_name": "纯水湿厕纸"}}
+        self.assertEqual(paper_delivery_path(paper, 1), Path("rec1", "纯水湿厕纸AI智能剪辑Rev1"))
+        self.assertIsNone(paper_delivery_path({"record_id": "rec2", "category": "卫品"}, 1))
 
     def test_missing_ship_dependency_blocks_before_any_mutation(self):
         ship = delivery.ship_module()

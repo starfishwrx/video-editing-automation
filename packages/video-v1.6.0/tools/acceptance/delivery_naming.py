@@ -14,9 +14,14 @@ _SPEC.loader.exec_module(_RULES)
 
 def paper_delivery_path(task: dict, index: int) -> Path | None:
     fields = task_product_fields(task)
-    product = fields.get("product") or fields.get("product_name")
-    if not product or _RULES.detect_category(fields)[0] != _RULES.CATEGORY_ZHIPIN:
+    manifest = task.get("manifest") or {}
+    category_inputs = {**manifest, **fields}
+    category_inputs["full_script"] = task.get("script") or task.get("full_script") or manifest.get("full_script")
+    if _RULES.detect_category(category_inputs)[0] != _RULES.CATEGORY_ZHIPIN:
         return None
+    product = fields.get("product") or fields.get("product_name")
+    if not product:
+        raise ValueError("PAPER_DELIVERY_PRODUCT_REQUIRED")
     record_id = str(task.get("record_id") or "")
     revision = task.get("paper_delivery_revision", 1)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", record_id):

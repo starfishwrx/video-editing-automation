@@ -596,7 +596,7 @@ class CatalogIntakeTests(unittest.TestCase):
                         "-i", "color=c=white:s=64x64:r=30:d=1", "-an", "-c:v", "mpeg4",
                         "-y", str(self.video)], check=True, capture_output=True)
         self.assertFalse((self.draft / "media").exists())
-        task = dict(self.task, title="测试订单", category="纸品", product="棉柔巾XCD080",
+        task = dict(self.task, title="测试订单", category="纸品", product="棉柔巾",
                     lark_table_id="fixture-table")
         task_dir = self.root / "work" / "rec1"
         task_dir.mkdir(parents=True)
@@ -609,7 +609,7 @@ class CatalogIntakeTests(unittest.TestCase):
         put(report, {"status": "PASS", "draft": str(self.draft)})
         refs = [{"draft": "d1", "status": "PASS", "report": str(report)}]
         share = self.root / "simulated-share"
-        named = Path("rec1", "棉柔巾XCD080AI智能剪辑Rev1")
+        named = Path("rec1", "棉柔巾AI智能剪辑Rev1")
         reference, target = draft_delivery.delivery_paths(share, named)
         state = {"脚本文案": task["script"], "视频标题": task["title"], "配音名称": task["voice"],
                  "分镜素材": task["material_dir"], "草稿文件": None, "任务状态": ["待完成"]}
