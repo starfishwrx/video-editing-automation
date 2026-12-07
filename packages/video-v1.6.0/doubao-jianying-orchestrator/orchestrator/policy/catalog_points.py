@@ -21,8 +21,8 @@ MATCH = {
     "side_barrier": r"防侧漏|防漏|护围",
     "side_leak_test": r"(?:侧漏|防漏).{0,8}(?:试验|实验|测试)",
     "soft_surface": r"云朵|柔[软嫩]|亲肤|面层|棉感",
-    "leg_edge": r"磨腿|勒腿|腿口",
-    "waist_elasticity": r"腰腹|裤腰|蛮腰|腰[围口头部]|弹[性力]|回弹|不勒(?!腿)",
+    "leg_edge": r"磨腿|勒腿|腿[口围边部]|脚口",
+    "waist_elasticity": r"腰腹|裤腰|蛮腰|呼吸腰|腰[围口头部]|弹[性力]|回弹|不勒(?!腿)",
     "wrap": r"360|全包裹|全包围|环绕",
     "count_four": r"(?:4|四)片",
     "fluorescence_test": r"荧光",
@@ -38,7 +38,14 @@ _EXPERIMENT_POINTS = {"absorption", "rewet", "dry_surface", "non_sticky"}
 _COMPETING_POINTS = set(LABELS) - _EXPERIMENT_POINTS
 _PHASE_SOURCE = {"pour": 0, "absorb": 0, "press": 1, "lift": 1, "result": 1}
 _WAIST_CLAIM = re.compile(r"^((?:加[高宽]){1,2})的?((?:高)?弹[力性](?:腰围|腰头|裤腰|腰口))$")
-_WAIST_FIT = re.compile(r"(?:\d+\s*斤|大码|肉肉|肚子胖).{0,14}(?:能穿|放心穿|也能穿|不勒)")
+_WEARER_SIZE = r"(?:\d+\s*斤|大码|肉肉|肚子胖|胖胖)"
+_WAIST_FIT = re.compile(
+    rf"{_WEARER_SIZE}[^，。；！？,.!?;]{{0,14}}(?:(?:能|可以)(?:放心|轻松)?穿|放心穿|轻松穿|穿得下|不勒)"
+    rf"|穿(?:到|至|下|得下)\s*{_WEARER_SIZE}")
+_OPENING_PREP = re.compile(
+    r"(?:准备|试图|正要|欲|尚未|没有|还没|未见|正在找)[^。；]{0,9}(?:撕开|拆开|打开|开口|开袋|拆包|取出|抽出)"
+    r"|(?:捏住|捏着|抓住|抓着|扯着|拉扯|拉住)[^。；]{0,7}(?:袋口|封边|封口|包装袋边|箱盖)")
+_OPENING_RESULT = re.compile(r"撕开|拆开|打开|开口|敞开|撕掉|分离|脱离|露出|显露|取出|抽出|拿出|离开|已在手中")
 _GROUP_ACTION = {
     "waist_elasticity": "先看高腰结构和拉伸，后句延续撑开或回弹。",
     "soft_surface": "先看产品面层，后句延续手触、抚摸或按压等可见动作。",
@@ -47,9 +54,35 @@ _GROUP_ACTION = {
 
 def copy_points(text):
     points = {tag for tag, pattern in MATCH.items() if re.search(pattern, text)}
+    if "leg_edge" not in points and _WAIST_FIT.search(text):
+        points.add("waist_elasticity")
     if "dry_surface" in points and not re.search(r"吸水|吸液|瞬吸|秒吸|快吸|超强|很强", text):
         points.discard("absorption")
     return points
+
+
+def requires_waist_release(approval):
+    approval = approval or {}
+    show = approval.get("show") or ""
+    return bool(approval.get("mode") == "display" and re.search(r"回弹|回缩|腰[^。]*(?:松手|松开|放手)", show))
+
+
+def waist_visual_target(text, points):
+    if "waist_elasticity" not in points or "leg_edge" in points:
+        return ""
+    if "breathability" in points and "腰" in text:
+        return "看清实物腰口和薄的腰边面料，展示部位应是腰口。透气性能需要独立试验。"
+    if _WAIST_FIT.search(text) or re.search(r"弹[力性]|回弹", text):
+        return "看清实物腰口两侧，看到松紧腰边被拉开或保持撑开的状态。穿着体重和具体倍数另列未实测。"
+    return "看清实物腰口和与肚子接触的腰边，动作应发生在口播所说的腰腹部位。"
+
+
+def incomplete_action(fact):
+    if "action_complete" in fact:
+        return fact["action_complete"] is False
+    action, after = (fact.get(key) or "" for key in ("action", "after"))
+    return bool((_OPENING_PREP.search(action) or _OPENING_PREP.search(after))
+                and not (_OPENING_RESULT.search(after) and not _OPENING_PREP.search(after)))
 
 
 def literal_claims(claims):
@@ -68,11 +101,11 @@ def set_visual_focus(lines, max_group_members):
     for line in lines:
         text = line["text"]
         points = copy_points(text)
-        if (line.get("approved_visual") or {}).get("mode"):
-            focus = None
-        elif ("waist_elasticity" in points and "leg_edge" not in points
-              or previous == "waist_elasticity" and _WAIST_FIT.search(text)):
+        mode = (line.get("approved_visual") or {}).get("mode")
+        if mode in {None, "display"} and "waist_elasticity" in points and "leg_edge" not in points:
             focus = "waist_elasticity"
+        elif mode:
+            focus = None
         elif "fluorescence_test" in points:
             focus = "fluorescence_test"
         elif "individual_seal" in points:
@@ -119,6 +152,10 @@ def fact_points(fact):
         points.add("fluorescence_test")
     if re.search(r"包装|包袋|封袋|单包", observation) and re.search(r"拆|开|取|拿|握|举|展示|可见", observation):
         points.add("packaging_display")
+    state = " ".join(fact.get(key) or "" for key in ("view", "after"))
+    if (re.search(r"独立(?:密封|(?:小|内)?包装|小袋|内袋)|封边完整|完整封边", state)
+            and not re.search(r"(?:拆开|撕开)(?:单片|独立)|封边已撕|裸露的巾体", state)):
+        points.add("individual_seal")
     return points
 
 

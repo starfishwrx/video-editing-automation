@@ -15,6 +15,22 @@ from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_catalog_candidates_require_the_end_of_physical_actions(self):
+        def fact(start, end, **observation):
+            return {"start_us": start, "end_us": end, "last_frame_us": end - 1, **observation}
+
+        facts = [
+            fact(0, 400_000, action="捏住袋口，准备撕开", after="手还捏着封边，没有打开"),
+            fact(450_000, 950_000, action="捏住封口后将外袋撕开", after="封边分开，白色内包装露出"),
+            fact(1_100_000, 1_600_000, view="几片独立小包装的完整封边", action="静态展示"),
+            fact(1_650_000, 1_900_000, action="开始把本体展开", action_complete=False),
+        ]
+        shot = {"shot_id": "package", "source_start": 0, "source_end": 2, "facts": facts}
+        options = catalog_planning._shot_groups(shot, 33_333, 1_000_000)
+        self.assertEqual([rows[0][0] for _, _, rows in options[0][1]], [2, 3])
+        self.assertIsNone(catalog_planning.solve(shot, facts[:1], 700_000, {}, tail_pad_s=0))
+        self.assertIn("individual_seal", catalog_points.fact_points(facts[2]))
+
     def test_unverified_generic_surface_estimate_is_not_a_closeup_target(self):
         fact = {"action": "抚摸面层", "view": "", "after": "",
                 "time_basis": "historical_model_estimate_not_decoded_pts",
@@ -48,6 +64,18 @@ class CatalogReviewTest(unittest.TestCase):
             "individual_seal", "packaging_display"])
         self.assertEqual(catalog_points.literal_claims([copy[0], copy[1]]),
                          ["加高加宽", "高弹力腰围", copy[1]])
+
+    def test_confirmed_display_retains_waist_focus_for_wearer_size_word_order(self):
+        approval = {"mode": "display", "show": "拉开腰口并松手回弹"}
+        copy = ("快看这5倍高弹力", "穿到170斤不成问题", "能吸很多", "肉肉也能穿",
+                "新升级透气呼吸腰", "腿围也有弹力", "160斤", "量大的女生也可以用")
+        lines = [{"index": i, "text": text} for i, text in enumerate(copy, 1)]
+        lines[1]["approved_visual"] = approval
+        groups = catalog_points.set_visual_focus(lines, 5)
+        self.assertEqual([g["indices"] for g in groups], [[1, 2], [4, 5]])
+        self.assertEqual([line.get("visual_focus") for line in lines], [
+            "waist_elasticity", "waist_elasticity", None, "waist_elasticity", "waist_elasticity", None, None, None])
+        self.assertIs(lines[1]["approved_visual"], approval)
 
     def test_catalog_focus_limits_waist_to_the_manual_category(self):
         choice = lambda name: {"id": name, "facts": [name], "full_window_us": {"start": 0, "end": 1_000_000}}
@@ -91,6 +119,11 @@ class CatalogReviewTest(unittest.TestCase):
                                             source_window=windows[index])
             self.assertEqual(placed.source_start_us, windows[index]["start"])
             self.assertEqual(placed.source_end_us, windows[index]["end"])
+        self.assertEqual(catalog_editor.expand_waist_refill_indices(lines, [2], table), [1, 2])
+        lines[1]["approved_visual"] = {"mode": "display", "show": "能看到松手后的回弹"}
+        self.assertIsNone(catalog_planning._waist_group_candidate(lines, shot, manifest))
+        shot["facts"][1]["waist_phase"] = "release"
+        self.assertIsNotNone(catalog_planning._waist_group_candidate(lines, shot, manifest))
         self.assertEqual(catalog_editor.expand_waist_refill_indices(lines, [2], table), [1, 2])
         missing, = catalog_planning.bind_waist_groups(groups, lines, options, evidence, table,
                                                         manifest, rejected={2: {"manual"}})

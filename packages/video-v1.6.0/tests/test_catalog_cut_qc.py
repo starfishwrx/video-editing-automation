@@ -367,6 +367,27 @@ class CatalogCutQcTests(unittest.TestCase):
                   "supported_selling_points": ["穿到170斤不成问题"], "uncovered_selling_points": []}
         self.assertEqual(qc._rule_adjustment(review, scope)["uncovered_selling_points"], ["170斤未获实测证实"])
 
+    def test_waist_copy_overrides_a_generic_suggested_view(self):
+        task = {"category": "卫品", "product": "萌睡裤"}
+        text = "穿到170斤不成问题"
+        cut = {"start": 0, "end": 1_000_000, "source_start": 0, "source_end": 1_000_000,
+               "path": "source", "sha256": "source"}
+        current = {"script_sha256": "script", "cuts": [cut],
+                   "sentences": [{"index": 1, "text": text, "start": 0, "end": 1_000_000}]}
+        roles = [{"role": "other", "visual_targets": [{"claim": text, "show": "看清包装"}]}]
+        scope = qc._scope(task, current, [1], "sentence", roles)
+        self.assertIn("腰口两侧", scope["visual_targets"][0]["show"])
+        text = "每片都是独立密封包装"
+        current["sentences"][0]["text"] = text
+        roles[0]["visual_targets"] = [{"claim": text, "show": "打开每片的包装"}]
+        scope = qc._scope(task, current, [1], "sentence", roles)
+        self.assertIn("包装完好时直接展示", scope["visual_targets"][0]["show"])
+        self.assertNotIn("packaging_action_protocol", scope)
+        current["sentences"][0]["text"] = "撕开外袋取出产品"
+        action_scope = qc._scope(task, current, [1], "sentence", roles)
+        self.assertIn("packaging_action_protocol", action_scope)
+        self.assertIn("物品离开包装", qc._sentence_prompt(action_scope))
+
     def test_continuity_is_bound_to_the_ordered_cuts_and_each_spoken_cue(self):
         from orchestrator.policy import continuity
         from tools.acceptance import catalog_continuity as joint
@@ -412,6 +433,8 @@ class CatalogCutQcTests(unittest.TestCase):
         self.assertEqual(qc._sheet_count(scope), 24)
         scope["approved_visual"]["show"] = "捏住腰口"
         self.assertEqual(qc._sheet_count(scope), 12)
+        group = {"kind": "continuity", "members": [{}, {"approved_visual": "松手后腰头回弹"}]}
+        self.assertEqual(qc._sheet_count(group), 32)
 
     def test_result_continuation_requires_the_same_tissue_still_visible_inside_the_target(self):
         task = {"category": "卫品", "product": "萌睡裤"}
