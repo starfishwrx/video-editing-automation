@@ -48,7 +48,7 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(catalog_points.literal_claims([copy[0], copy[1]]),
                          ["加高加宽", "高弹力腰围", copy[1]])
 
-    def test_catalog_focus_prefers_feasible_manual_waist_window_over_generic_display(self):
+    def test_catalog_focus_limits_waist_to_the_manual_category(self):
         choice = lambda name: {"id": name, "facts": [name], "full_window_us": {"start": 0, "end": 1_000_000}}
         evidence = {name: ({"video": name}, {"selling_point_tags": points, "confidence": confidence})
                     for name, points, confidence in (
@@ -58,7 +58,43 @@ class CatalogReviewTest(unittest.TestCase):
         lines = [{"index": 1, "visual_focus": "waist_elasticity"}]
         options = {1: [choice(name) for name in ("elsewhere", "manual", "display")]}
         result = catalog_planning.focused_options(lines, options, evidence, table)
-        self.assertEqual([o["id"] for o in result[1]], ["manual", "elsewhere"])
+        self.assertEqual([o["id"] for o in result[1]], ["manual"])
+
+    def test_waist_pair_binds_one_manual_take_and_refills_both_cues(self):
+        def fact(phase, start, last):
+            return {"waist_phase": phase, "start_us": start, "last_frame_us": last, "end_us": last + 1,
+                    "verified_decoded_pts": True, "reviewed_visual_claims": ["waist_elasticity"],
+                    "confidence": .95}
+
+        shot = {"shot_id": "manual", "video": "manual.mov", "source_start": .4, "source_end": 5.8,
+                "facts": [fact("stretch", 1_220_000, 1_850_000), fact("expanded", 3_050_000, 3_710_000)]}
+        outside = {**shot, "shot_id": "outside", "video": "outside.mov"}
+        table = {"shots": [outside, shot], "selling_point_annotations": {"by_source": {
+            shot["video"]: {"manual_folders": ["腰腹卖点"]}}}}
+        lines = [{"index": 1, "text": "加高加宽的高弹力腰围", "audio_us": 1_683_167},
+                 {"index": 2, "text": "160斤的肉肉公主也能放心穿", "audio_us": 2_473_812}]
+        groups = catalog_points.set_visual_focus(lines, 5)
+        evidence = {f"{s['shot_id']}/{n}": (s, f) for s in table["shots"] for n, f in enumerate(s["facts"], 1)}
+        options = {1: [], 2: [], 3: [{"facts": ["manual/1"]}, {"facts": ["outside/1"]}]}
+        catalog_planning.focused_options(lines, options, evidence, table)
+        manifest = {"tail_pad_s": .12}
+        bound, = catalog_planning.bind_waist_groups(groups, lines, options, evidence, table, manifest)
+        self.assertEqual(bound["source"], "manual.mov")
+        windows = bound["windows"]
+        self.assertEqual(windows[1]["end"], windows[2]["start"])
+        self.assertEqual(windows[2]["end"] - windows[1]["start"], 4_276_979)
+        self.assertEqual(options[3], [{"facts": ["outside/1"]}])
+        for line, phase, pad in zip(lines, shot["facts"], (0, .12)):
+            index = line["index"]
+            placed = catalog_planning.solve(shot, [phase], line["audio_us"], manifest, tail_pad_s=pad,
+                                            source_window=windows[index])
+            self.assertEqual(placed.source_start_us, windows[index]["start"])
+            self.assertEqual(placed.source_end_us, windows[index]["end"])
+        self.assertEqual(catalog_editor.expand_waist_refill_indices(lines, [2], table), [1, 2])
+        missing, = catalog_planning.bind_waist_groups(groups, lines, options, evidence, table,
+                                                        manifest, rejected={2: {"manual"}})
+        self.assertIsNone(missing["source"])
+        self.assertEqual([options[i] for i in (1, 2)], [[], []])
 
     def test_archive_action_window_keeps_evidence_on_reviewed_boundaries(self):
         shot = {"shot_id": "s_archive_x", "source_start": 2.2, "source_end": 4.25}

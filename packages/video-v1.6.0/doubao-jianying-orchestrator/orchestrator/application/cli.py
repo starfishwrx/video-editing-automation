@@ -718,6 +718,7 @@ def _match_temporary_input(manifest: dict, input_path: Path, report_dir: Path,
                 prior = _read(report_dir / "shot_match_report.json")
                 if prior.get("ok") and analysis.get("selling_point_annotations"):
                     refill_indices = catalog_experiments.expand_refill_indices(prior["segments"], refill_indices)
+                    refill_indices = catalog_editor.expand_waist_refill_indices(prior["segments"], refill_indices, analysis)
                     for index in refill_indices:
                         if index <= len(prior["segments"]):
                             group = prior["segments"][index - 1].get("continuity_group") or {}

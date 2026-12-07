@@ -44,6 +44,19 @@ BRIEF_RULES = (
 )
 
 
+def expand_waist_refill_indices(segments, wanted, table):
+    if not catalog_planning.waist_sources(table):
+        return wanted
+    affected = set(wanted)
+    lines = [{"index": i, "text": segment["text"], "approved_visual": segment.get("approved_visual")}
+             for i, segment in enumerate(segments, 1)]
+    for group in catalog_points.set_visual_focus(lines, continuity.MAX_MEMBERS):
+        indices = group["indices"]
+        if lines[indices[0] - 1].get("visual_focus") == "waist_elasticity" and affected.intersection(indices):
+            affected.update(indices)
+    return sorted(affected)
+
+
 def _brief_row_issue(entry, line):
     if not isinstance(entry, dict) or type(entry.get("index")) is not int or entry["index"] != line["index"]:
         return "INDEX_OR_ROW_INVALID"
@@ -309,7 +322,7 @@ def _normalize_response(data, lines, options):
         result.append(row)
     return {**data, "rows": result}
 
-def _part(choice, evidence, sentence, manifest, identity, pad, reason):
+def _part(choice, evidence, sentence, manifest, identity, pad, reason, *, source_window=None):
     ids = choice["facts"]
     if not isinstance(ids, list) or not ids or not all(i in evidence for i in ids):
         raise ValueError("CATALOG_UNKNOWN_FACT")
@@ -328,7 +341,8 @@ def _part(choice, evidence, sentence, manifest, identity, pad, reason):
     intervals = [{"start": f["start_us"], "end": max(f["end_us"], f["last_frame_us"] + frame)} for f in facts]
     spans = [{"start": v["start"]/1e6, "end": v["end"]/1e6, "claim": text, "evidence_source": "catalog_window"}
              for v in intervals]
-    solution = catalog_planning.solve(shot, facts, choice["audio_us"], manifest, tail_pad_s=pad)
+    solution = catalog_planning.solve(shot, facts, choice["audio_us"], manifest, tail_pad_s=pad,
+                                      source_window=source_window)
     if solution is None:
         raise ValueError(f"CATALOG_EVIDENCE_DOES_NOT_FIT:{index}:{ids}")
     placement = solution.to_dict()
@@ -400,7 +414,8 @@ def _assemble(response, lines, original, evidence, manifest, identity, frozen):
         sentence = {"index": index, "text": text, "kind": "product_intro" if illustration else kind,
                     "selling_points": [] if illustration else points}
         parts = [_part(c, evidence, sentence, manifest, identity,
-                       manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD) if n == len(choices)-1 else 0, reason)
+                       manifest.get("tail_pad_s", shot_analyzer.NARRATION_TAIL_PAD) if n == len(choices)-1 else 0, reason,
+                       source_window=line.get("waist_source_window"))
                  for n, c in enumerate(choices)]
         if illustration:
             for part in parts:
@@ -458,6 +473,10 @@ def _review_rows(lines, segments, gaps, decisions):
 
 def _one_row(raw, line, source, options, evidence, manifest, identity):
     normalized = _normalize_response({"rows": [raw]}, [line], options)["rows"][0]
+    if line.get("manual_waist_only") and normalized["parts"]:
+        allowed = {tuple(o["facts"]) for o in options.get(line["index"], [])}
+        if any(tuple(p.get("facts", ())) not in allowed for p in normalized["parts"]):
+            raise ValueError(f"CATALOG_MANUAL_WAIST_OPTION_REQUIRED:{line['index']}")
     if normalized["parts"] and normalized.get("relation") == "context" and not line["claims"]:
         normalized.update(relation="direct", context_evidence=[],
                           reason="承接相邻卖点，只展示本窗记录的商品动作。")
@@ -772,6 +791,9 @@ def _assemble_resilient(data, lines, original, options, evidence, manifest, iden
     def repair(index, error, previous, *, budget=2):
         line, _ = by_index[index]
         if index in frozen:
+            return False
+        if line.get("waist_group_member") and not options.get(index):
+            build(index, _gap_row(line, "人工腰腹卖点目录里没有可覆盖整组口播的已复核连续腰口镜头"))
             return False
         prior_segment = selected.get(index)
         prior_row, prior_gap = normalized.get(index), gaps.get(index)
@@ -1190,6 +1212,13 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         feasible = catalog_planning.options(lines, planning_table, manifest)
         if visual_rules:
             feasible = catalog_planning.focused_options(lines, feasible, evidence, planning_table)
+            waist_groups = catalog_planning.bind_waist_groups(
+                ordinary_groups, lines, feasible, evidence, planning_table, manifest, frozen=frozen,
+                rejected=ai_editor.qc_rejected_shots(manifest), history=history)
+            if waist_groups:
+                result["catalog_waist_groups"] = waist_groups
+                context["catalog_waist_groups"] = [{"indices": g["indices"], "placed": bool(g["source"])}
+                                                  for g in waist_groups]
             feasible = catalog_planning.chafe_display_options(lines, feasible, planning_table)
             for line, cue in zip(lines, context["script"]):
                 if "visual_direction" in line:
@@ -1214,7 +1243,8 @@ def match(manifest, table, report_dir, timing=None, *, frozen=None, base_dir=Non
         prompt = (DIRECTIONS + "\n先读continuity_groups。对同一动作优先查看continuity_options里的原片前后相接组合，"
                   "检查各句可见事实与阶段再采用。没有合适组合时可自然换角，各段需推进组意。同源重复回放不算衔接。"
                   "\n先比较各项卖点能看到的动作、结果和标称。selling_point_tags 是随事实标注的检索线索，仍要核对事实原文。"
-                  "visual_focus 表示当前句和前后组句要展示的具体部位或动作。腰腹组优先用连贯的撑开、拉伸和回弹。"
+                  "visual_focus 表示当前句和前后组句要展示的具体部位或动作。catalog_waist_groups 的可用窗口已由程序按人工腰腹分组绑定；"
+                  "同组沿用原片先拉伸再看撑开的腰口或回弹。"
                   "分别核对弹力和尺寸，腰围拉伸不支持某个体重的适用性。无独立主张的衔接句沿用组内动作，relation填direct，"
                   "claim_indices及context_evidence留空。"
                   "普通展示按组比较候选中的使用情境、景别和动作阶段。开场在对应口播内交代商品或使用场景，"
