@@ -21,7 +21,7 @@ def task_runtime_overrides(task: dict) -> dict:
         raise ValueError("INVALID_TASK_MANIFEST")
     result = {}
     for key in ("selection_mode", "draft_backend", "subtitle_font_path", "max_absorb_demo_speed", "max_source_reuse",
-                "sentence_visual_approvals", "material_catalog_file"):
+                "sentence_visual_approvals", "material_catalog_file", "allow_partial_selling_points"):
         value = task.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
             value = nested.get(key)

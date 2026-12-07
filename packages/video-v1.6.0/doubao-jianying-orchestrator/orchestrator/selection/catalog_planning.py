@@ -76,8 +76,8 @@ def _waist_group_candidate(members, shot, manifest):
             or any(fact["waist_phase"] == "stretch" for _, fact in facts[1:])):
         return None
     frame = timing_contract.frame_us(manifest.get("fps") or 30)
-    lengths = [line["audio_us"] for line in members]
-    lengths[-1] += timing_contract.us_of(manifest.get("tail_pad_s"), timing_contract.DEFAULT_TAIL_PAD_US)
+    pad = timing_contract.us_of(manifest.get("tail_pad_s"), timing_contract.DEFAULT_TAIL_PAD_US)
+    lengths = [line["audio_us"] + pad for line in members]
     total = sum(lengths)
     lo = round(shot["source_start"] * 1e6)
     hi = round(shot["source_end"] * 1e6) - total

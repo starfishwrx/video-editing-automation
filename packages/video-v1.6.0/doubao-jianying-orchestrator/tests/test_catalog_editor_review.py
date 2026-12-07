@@ -82,11 +82,11 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(bound["source"], "manual.mov")
         windows = bound["windows"]
         self.assertEqual(windows[1]["end"], windows[2]["start"])
-        self.assertEqual(windows[2]["end"] - windows[1]["start"], 4_276_979)
+        self.assertEqual(windows[2]["end"] - windows[1]["start"], 4_396_979)
         self.assertEqual(options[3], [{"facts": ["outside/1"]}])
-        for line, phase, pad in zip(lines, shot["facts"], (0, .12)):
+        for line, phase in zip(lines, shot["facts"]):
             index = line["index"]
-            placed = catalog_planning.solve(shot, [phase], line["audio_us"], manifest, tail_pad_s=pad,
+            placed = catalog_planning.solve(shot, [phase], line["audio_us"], manifest, tail_pad_s=.12,
                                             source_window=windows[index])
             self.assertEqual(placed.source_start_us, windows[index]["start"])
             self.assertEqual(placed.source_end_us, windows[index]["end"])
