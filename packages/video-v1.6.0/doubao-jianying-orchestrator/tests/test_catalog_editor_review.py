@@ -8,11 +8,49 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator import ai_editor_contract as contract
+from orchestrator.policy import catalog_points
 from orchestrator.selection import ai_editor, catalog_editor, catalog_planning, catalog_review
 from orchestrator.vision import window_catalog
 
 
 class CatalogReviewTest(unittest.TestCase):
+    def test_repair_does_not_offer_a_reversed_adjacent_window_of_the_same_source(self):
+        sha = "a" * 64
+        evidence = {"s/1": ({"video": "same.mov", "source_sha256": sha}, {})}
+        selected = {6: {"video": "same.mov", "ai_selection": {"time_sensitive": True,
+                    "catalog_reference": {"source_sha256": sha},
+                    "window_us": {"start": 3_000_000, "end": 4_000_000}}}}
+        options = [
+            {"id": "early", "facts": ["s/1"], "full_window_us": {"start": 1_000_000, "end": 2_000_000}},
+            {"id": "later", "facts": ["s/1"], "full_window_us": {"start": 4_000_000, "end": 5_000_000}},
+        ]
+        available, _ = catalog_editor._repair_options(7, options, selected, evidence, {})
+        self.assertEqual([option["id"] for option in available], ["later"])
+
+    def test_waist_copy_separates_dimensions_and_continues_fit_group(self):
+        copy = ("加高加宽的高弹力腰围", "160斤的肉肉公主也能放心穿", "一点也不勒腿",
+                "不含荧光增白剂", "敏感肌姐妹也能放心用", "独立包装", "干净卫生")
+        lines = [{"index": i, "text": text} for i, text in enumerate(copy, 1)]
+        groups = catalog_points.set_visual_focus(lines, 5)
+        self.assertEqual([group["indices"] for group in groups], [[1, 2]])
+        self.assertEqual([line.get("visual_focus") for line in lines], [
+            "waist_elasticity", "waist_elasticity", None, "fluorescence_test", "soft_surface",
+            "individual_seal", "packaging_display"])
+        self.assertEqual(catalog_points.literal_claims([copy[0], copy[1]]),
+                         ["加高加宽", "高弹力腰围", copy[1]])
+
+    def test_catalog_focus_prefers_feasible_manual_waist_window_over_generic_display(self):
+        choice = lambda name: {"id": name, "facts": [name], "full_window_us": {"start": 0, "end": 1_000_000}}
+        evidence = {name: ({"video": name}, {"selling_point_tags": points, "confidence": confidence})
+                    for name, points, confidence in (
+                        ("elsewhere", ["waist_elasticity"], .97), ("manual", ["waist_elasticity"], .89),
+                        ("display", [], .99))}
+        table = {"selling_point_annotations": {"by_source": {"manual": {"manual_folders": ["腰腹卖点"]}}}}
+        lines = [{"index": 1, "visual_focus": "waist_elasticity"}]
+        options = {1: [choice(name) for name in ("elsewhere", "manual", "display")]}
+        result = catalog_planning.focused_options(lines, options, evidence, table)
+        self.assertEqual([o["id"] for o in result[1]], ["manual", "elsewhere"])
+
     def test_archive_action_window_keeps_evidence_on_reviewed_boundaries(self):
         shot = {"shot_id": "s_archive_x", "source_start": 2.2, "source_end": 4.25}
         fact = {"start_us": 2_200_000, "last_frame_us": 3_350_000, "end_us": 3_383_333}
@@ -168,6 +206,57 @@ class CatalogReviewTest(unittest.TestCase):
         result = self.run_selection("partial", [1], omit_duration=True)
         self.assertTrue(result["ok"], result["pending_items"])
         self.assertEqual(result["review_rows"][0]["segment"]["audio_duration_us"], 1200000)
+
+    def test_context_display_with_no_claim_keeps_the_picture_without_claim_evidence(self):
+        self.manifest["segments"][0]["text"] = "干净卫生"
+
+        def model(prompt, path):
+            if path.name == "script.json":
+                return {"lines": [{"index": 1, "kind": "product_intro", "claims": []}]}
+            self.assertEqual(path.name, "plan-0.json")
+            payload = json.loads(prompt.rsplit("\n", 1)[-1])
+            option = next(o for o in payload["options"] if o["full_windows"])
+            return {"rows": [{"index": 1, "kind": "product_intro", "relation": "context",
+                              "context_evidence": [{"index": 2, "fact_ids": ["unbound"]}],
+                              "reason": "承接口播",
+                              "parts": [{"option_id": option["id"], "claim_indices": []}]}]}
+
+        with mock.patch.object(ai_editor, "_editor_model", return_value="unit-test"), \
+                mock.patch.object(ai_editor, "_call", side_effect=model):
+            result = catalog_editor.match(self.manifest, self.table, self.root / "result")
+        self.assertTrue(result["ok"], result["pending_items"])
+        receipt = result["segments"][0]["ai_selection"]
+        self.assertEqual(receipt["supported_point_ids"], [])
+        self.assertNotIn("context_evidence", receipt)
+
+    def test_balance_during_repair_uses_catalog_picture_and_preserves_unverified_claim(self):
+        claim = "柔软亲肤的棉柔面层"
+        self.manifest.update(category="weipin", segments=[{"text": claim, "audio_duration_us": 1_200_000}])
+        fact = self.table["shots"][0]["facts"][0]
+        fact.update(selling_point_tags=["soft_surface"], reviewed_visual_claims=["soft_surface"],
+                    action="用手抚摸面层")
+        self.table.pop("catalog_id")
+        self.table["catalog_id"] = contract.digest(self.table)
+        failures = []
+
+        def model(prompt, path):
+            if path.name == "script.json":
+                return {"lines": [{"index": 1, "kind": "selling_point", "claims": [claim]}]}
+            if path.name == "plan-0.json":
+                return {"rows": [{"index": 1, "kind": "selling_point", "relation": "gap",
+                                  "reason": "短窗放不下", "parts": []}]}
+            failures.append(path.name)
+            raise ValueError("AI_EDITOR_CALL_FAILED:vision request failed [BALANCE]")
+
+        with mock.patch.object(ai_editor, "_editor_model", return_value="unit-test"), \
+                mock.patch.object(ai_editor, "_call", side_effect=model):
+            result = catalog_editor.match(self.manifest, self.table, self.root / "result")
+        self.assertFalse(result["ok"])
+        row = result["review_rows"][0]
+        self.assertEqual(row["status"], "illustration")
+        self.assertEqual(row["missing"], [claim])
+        self.assertIsNotNone(row["segment"])
+        self.assertEqual(failures, ["repair-1-0.json"])
 
     def test_rejected_proposed_claim_remains_picture_and_cannot_be_promoted(self):
         result = self.run_selection("partial", [1], reviewed_supports=[])

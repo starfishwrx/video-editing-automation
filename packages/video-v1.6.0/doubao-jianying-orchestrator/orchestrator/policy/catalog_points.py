@@ -22,7 +22,7 @@ MATCH = {
     "side_leak_test": r"(?:侧漏|防漏).{0,8}(?:试验|实验|测试)",
     "soft_surface": r"云朵|柔[软嫩]|亲肤|面层|棉感",
     "leg_edge": r"磨腿|勒腿|腿口",
-    "waist_elasticity": r"腰腹|裤腰|蛮腰|腰围|弹[性力]|(?:腰.{0,6})?不勒",
+    "waist_elasticity": r"腰腹|裤腰|蛮腰|腰[围口头部]|弹[性力]|回弹|不勒(?!腿)",
     "wrap": r"360|全包裹|全包围|环绕",
     "count_four": r"(?:4|四)片",
     "fluorescence_test": r"荧光",
@@ -37,12 +37,73 @@ MANUAL = {
 _EXPERIMENT_POINTS = {"absorption", "rewet", "dry_surface", "non_sticky"}
 _COMPETING_POINTS = set(LABELS) - _EXPERIMENT_POINTS
 _PHASE_SOURCE = {"pour": 0, "absorb": 0, "press": 1, "lift": 1, "result": 1}
+_WAIST_CLAIM = re.compile(r"^((?:加[高宽]){1,2})的?((?:高)?弹[力性](?:腰围|腰头|裤腰|腰口))$")
+_WAIST_FIT = re.compile(r"(?:\d+\s*斤|大码|肉肉|肚子胖).{0,14}(?:能穿|放心穿|也能穿|不勒)")
+_WAIST_ACTION = "腰腹卖点按组展示。先看高腰结构和拉伸，后句延续撑开或回弹。"
 
 
 def copy_points(text):
     points = {tag for tag, pattern in MATCH.items() if re.search(pattern, text)}
     if "dry_surface" in points and not re.search(r"吸水|吸液|瞬吸|秒吸|快吸|超强|很强", text):
         points.discard("absorption")
+    return points
+
+
+def literal_claims(claims):
+    """Keep visible elasticity separate from comparative dimensions."""
+    parts = []
+    for claim in claims:
+        match = _WAIST_CLAIM.fullmatch(claim.strip("，。 "))
+        parts.extend(match.groups() if match else (claim,))
+    return list(dict.fromkeys(parts))
+
+
+def set_visual_focus(lines, max_group_members):
+    """Route specific demonstrations by the spoken point and its immediate setup."""
+    previous = None
+    waist_group, groups = [], []
+    for line in lines:
+        text = line["text"]
+        points = copy_points(text)
+        if (line.get("approved_visual") or {}).get("mode"):
+            focus = None
+        elif ("waist_elasticity" in points and "leg_edge" not in points
+              or previous == "waist_elasticity" and _WAIST_FIT.search(text)):
+            focus = "waist_elasticity"
+        elif "fluorescence_test" in points:
+            focus = "fluorescence_test"
+        elif "individual_seal" in points:
+            focus = "individual_seal"
+        elif previous == "individual_seal" and re.fullmatch(r"干净(?:又)?卫生[，。 ]*", text):
+            focus = "packaging_display"
+        elif ("面层" in text and re.search(r"柔软|亲肤|云朵|细腻|丝滑", text)
+              or previous == "fluorescence_test" and "敏感肌" in text
+              or previous == "soft_surface" and re.search(r"软乎乎|棉花|贴肤|不扎", text)):
+            focus = "soft_surface"
+        else:
+            focus = None
+        if focus == "waist_elasticity":
+            waist_group.append(line["index"])
+        if focus != "waist_elasticity" or len(waist_group) == max_group_members:
+            if len(waist_group) >= 2:
+                groups.append({"indices": waist_group, "action": _WAIST_ACTION})
+            waist_group = []
+        if focus:
+            line["visual_focus"] = focus
+        previous = focus
+    if len(waist_group) >= 2:
+        groups.append({"indices": waist_group, "action": _WAIST_ACTION})
+    return groups
+
+
+def fact_points(fact):
+    points = set(fact.get("selling_point_tags") or ()) | set(fact.get("reviewed_visual_claims") or ())
+    # Older converted windows often describe the instrument without a search tag.
+    observation = " ".join(fact.get(key) or "" for key in ("view", "action", "after"))
+    if re.search(r"荧光|紫外|检测仪|检测笔", observation) and re.search(r"照|扫|读数|数值|显示", observation):
+        points.add("fluorescence_test")
+    if re.search(r"包装|包袋|封袋|单包", observation) and re.search(r"拆|开|取|拿|握|举|展示|可见", observation):
+        points.add("packaging_display")
     return points
 
 

@@ -6,6 +6,7 @@ from operator import itemgetter
 import re
 
 from .. import ai_editor_contract as contract
+from ..policy import catalog_points
 from . import shot_analyzer, timing_contract, usage_ledger
 
 
@@ -24,6 +25,46 @@ def chafe_display_options(lines, options, table):
             options[index] = [o for o in candidates if leg_facts.intersection(o["facts"])] or candidates
             line["visual_direction"] = "用360°全包裹组展示裤体侧围或腿口贴合。用illustration，保留未证实的穿着感受。"
     return options
+
+
+def focused_options(lines, options, evidence, table):
+    annotations = table.get("selling_point_annotations", {}).get("by_source", {})
+    fact_points = {fid: catalog_points.fact_points(fact) for fid, (_, fact) in evidence.items()}
+    for line in lines:
+        focus = line.get("visual_focus")
+        if not focus:
+            continue
+        choices = options[line["index"]]
+        if focus == "individual_seal":
+            line["fallback_visual_focus"] = "packaging_display"
+        wanted = {focus, line.get("fallback_visual_focus")}
+        matching = [o for o in choices if any(wanted & fact_points[fid] for fid in o["facts"])]
+        if not matching:
+            continue
+
+        def rank(option):
+            shot, _ = evidence[option["facts"][0]]
+            manual = annotations.get(shot["video"], {}).get("manual_folders", [])
+            facts = [evidence[fid][1] for fid in option["facts"] if wanted & fact_points[fid]]
+            return (option["full_window_us"] is None,
+                    not any(focus in fact_points[fid] for fid in option["facts"]),
+                    not any(focus in f.get("reviewed_visual_claims", []) for f in facts),
+                    not any(focus in catalog_points.MANUAL.get(folder, ()) for folder in manual),
+                    -max(f["confidence"] for f in facts), -len(facts))
+
+        options[line["index"]] = sorted(matching, key=rank)
+    return options
+
+
+def focus_repair_options(choices, evidence, focus):
+    """Bound paid repairs by offering verified full windows from distinct sources first."""
+    by_source = defaultdict(list)
+    for option in choices:
+        if option["full_window_us"] and any(
+                focus in catalog_points.fact_points(evidence[fid][1]) for fid in option["facts"]):
+            shot = evidence[option["facts"][0]][0]
+            by_source[shot.get("source_sha256") or shot["video"]].append(option)
+    return list(_round_robin(by_source.values()))
 
 
 def display_sources(shots):
@@ -288,7 +329,7 @@ def preserve_labels(menu, eligible_inventory, wanted_points=()):
     for row in eligible_inventory:
         additions = [fact for fact in row["facts"] if fact["id"] not in kept and (
             isinstance(fact.get("label"), str) and fact["label"].strip()
-            or set(wanted_points).intersection(fact.get("selling_point_tags", [])))]
+            or set(wanted_points).intersection(catalog_points.fact_points(fact)))]
         if additions:
             result.append({**row, "facts": additions})
             kept.update(fact["id"] for fact in additions)
