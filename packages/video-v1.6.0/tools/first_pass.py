@@ -76,14 +76,26 @@ def delivered(directory, rid, task_id, run_ids):
         return None
     drafts = set(done.get("drafts") or [])
     qc = {q.get("draft") for q in done.get("qc_reports") or [] if q.get("status") == "PASS"}
-    shipped = {s["draft_name"]: PureWindowsPath(s["nas_target"]) for s in done.get("distribution_receipts") or []
-               if s.get("task_id") == task_id and s.get("run_id") == done["run_id"] and s.get("nas_target")
-               and s.get("draft_name") and s.get("distribution_verified") is True}
+    receipts = {s["draft_name"]: s for s in done.get("distribution_receipts") or []
+                if s.get("task_id") == task_id and s.get("run_id") == done["run_id"] and s.get("nas_target")
+                and s.get("draft_name") and s.get("distribution_verified") is True}
+    shipped = {name: PureWindowsPath(row["nas_target"]) for name, row in receipts.items()}
+    explicit_names = {}
+    for name, target in shipped.items():
+        relative = receipts[name].get("delivery_path")
+        if relative is None:
+            if target.name != name:
+                return None
+        elif (not isinstance(relative, str) or PureWindowsPath(relative).parts != (rid, target.name)
+              or target.parent.name != rid):
+            return None
+        else:
+            explicit_names[target] = target.name
     parent = done.get("nas_parent_folder")
     if not parent or (table.get("patch") or {}).get("草稿文件") != parent:
         return None
     path = PureWindowsPath(parent)
-    if not drafts or not drafts <= qc or drafts != shipped.keys() or any(p.name != name for name, p in shipped.items()):
+    if not drafts or not drafts <= qc or drafts != shipped.keys():
         return None
     if done["distribution_status"] == "VERIFIED":
         return done["run_id"] if len(drafts) == 1 and path in shipped.values() else None
@@ -95,7 +107,8 @@ def delivered(directory, rid, task_id, run_ids):
     if (archive.get("record_id") == rid and archive.get("verified") is True and archive.get("self_contained_versions") is True
             and archive.get("receipt_hash") == digest(body) and body["parent_folder"] == parent
             and set(links) == set(shipped.values()) and len(links) == len(versions) == len(identities) == len(drafts)
-            and all(PureWindowsPath(v) == path / ("版本%d" % i) for i, v in enumerate(versions, 1))
+            and all(PureWindowsPath(v) == path / explicit_names.get(source, "版本%d" % i)
+                    for i, (v, source) in enumerate(zip(versions, links), 1))
             and all(isinstance(i, dict) and i.get("sha256") and i.get("file_count", 0) > 0 for i in identities)):
         return done["run_id"]
     return None

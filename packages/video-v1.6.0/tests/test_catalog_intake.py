@@ -596,7 +596,8 @@ class CatalogIntakeTests(unittest.TestCase):
                         "-i", "color=c=white:s=64x64:r=30:d=1", "-an", "-c:v", "mpeg4",
                         "-y", str(self.video)], check=True, capture_output=True)
         self.assertFalse((self.draft / "media").exists())
-        task = dict(self.task, title="测试订单", lark_table_id="fixture-table")
+        task = dict(self.task, title="测试订单", category="纸品", product="棉柔巾",
+                    lark_table_id="fixture-table")
         task_dir = self.root / "work" / "rec1"
         task_dir.mkdir(parents=True)
         put(task_dir / "task.json", task)
@@ -608,13 +609,14 @@ class CatalogIntakeTests(unittest.TestCase):
         put(report, {"status": "PASS", "draft": str(self.draft)})
         refs = [{"draft": "d1", "status": "PASS", "report": str(report)}]
         share = self.root / "simulated-share"
+        named = Path("rec1", "棉柔巾AI智能剪辑Rev1")
+        reference, target = draft_delivery.delivery_paths(share, named)
         state = {"脚本文案": task["script"], "视频标题": task["title"], "配音名称": task["voice"],
                  "分镜素材": task["material_dir"], "草稿文件": None, "任务状态": ["待完成"]}
         calls = []
         real_subprocess_run = subprocess.run
-        def ship(source, *, task_dir, frozen):
-            reference = share / source.name
-            target = share / "distribution" / source.name
+        def ship(source, *, task_dir, frozen, delivery_path):
+            self.assertEqual(delivery_path, named)
             draft_delivery.archive_shared_copy(source, reference)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(reference, target)
@@ -622,6 +624,7 @@ class CatalogIntakeTests(unittest.TestCase):
             return {"rc": 0, "receipt": {"status": "VERIFIED", "draft_name": source.name,
                 "task_id": frozen["task_id"], "run_id": frozen["run_id"], "contract_hash": frozen["contract_hash"],
                 "source_output_sha256": evaluation.output_identity([source])["sha256"], "nas_target": str(target),
+                "delivery_path": delivery_path.as_posix(),
                 "transformed_tree_sha256": tree_identity(target)["sha256"],
                 "shared_reference_root": str(reference),
                 "shared_media_references_verified": True}}
@@ -666,6 +669,7 @@ class CatalogIntakeTests(unittest.TestCase):
                 read_json=batch_worker._read_json, evaluate=evaluate, validate_package=batch_worker.validate_draft_package,
                 ship=ship, run=closed, verify_shared=draft_delivery.verify_shared, tree_identity=tree_identity)
             self.assertTrue(result.get("ok"), result)
+            self.assertEqual(state["草稿文件"], str(target))
             done_path, task_path = task_dir / "done.json", task_dir / "task.json"
             self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
 
@@ -691,7 +695,6 @@ class CatalogIntakeTests(unittest.TestCase):
                 self.assertFalse(audit["eligible"])
             finally:
                 self.video.write_bytes(source_bytes)
-            target = share / "distribution" / "d1"
             target_media = next((target / "media").iterdir())
             target_bytes = target_media.read_bytes()
             try:
@@ -701,7 +704,7 @@ class CatalogIntakeTests(unittest.TestCase):
                 self.assertTrue(any(reason.startswith("DISTRIBUTION_") for reason in audit["reasons"]))
             finally:
                 target_media.write_bytes(target_bytes)
-            reference_media = share / "d1" / "media" / target_media.name
+            reference_media = reference / "media" / target_media.name
             reference_bytes = reference_media.read_bytes()
             try:
                 reference_media.write_bytes(b"modified referenced media")
@@ -723,6 +726,13 @@ class CatalogIntakeTests(unittest.TestCase):
                 put(done_path, dict(done, distribution_receipts=[forged]))
                 audit = closed_loop.audit(task_path, done_path, policy)
                 self.assertIn("DISTRIBUTION_RECEIPT_INVALID:d1", audit["reasons"])
+                forged = dict(done["distribution_receipts"][0], delivery_path="rec2/" + named.name)
+                body = {key: value for key, value in forged.items()
+                        if key not in {"receipt_path", "receipt_sha256"}}
+                forged["receipt_sha256"] = evaluation.digest(body)
+                put(done_path, dict(done, distribution_receipts=[forged]))
+                audit = closed_loop.audit(task_path, done_path, policy)
+                self.assertIn("DISTRIBUTION_READBACK_INVALID:d1", audit["reasons"])
                 put(done_path, dict(done, nas_links=[str(share / "d1")]))
                 audit = closed_loop.audit(task_path, done_path, policy)
                 self.assertIn("DISTRIBUTION_LINKS_MISMATCH", audit["reasons"])

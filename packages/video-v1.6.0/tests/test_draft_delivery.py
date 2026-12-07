@@ -341,14 +341,48 @@ class DeliveryTests(unittest.TestCase):
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=lambda a,b: (shutil.copytree(a,b),1)[1]), \
                 patch.object(worker.subprocess, 'run', side_effect=run_ship):
-            result = worker.ship_one(self.source, self.base / 'task')
-        self.assertEqual(result['rc'], 0, result.get('out'))
-        target = Path(result['receipt']['nas_target'])
-        _, references = n.inspect(target)
-        self.assertEqual({path.read_bytes() for path in references.values()},
-                         {b'first narration', b'distinct music'})
-        self.assertTrue(result['receipt']['shared_media_references_verified'])
+            flat = worker.ship_one(self.source, self.base / 'task')
+            named = Path('paper-order-first', '棉柔巾AI智能剪辑Rev1')
+            other = Path('paper-order-second', named.name)
+            revised = named.with_name('棉柔巾AI智能剪辑Rev2')
+            deliveries = [(path, worker.ship_one(self.source, self.base / 'task', delivery_path=path))
+                          for path in (named, other, revised, named)]
+            external = self.base / '0' / 'same-name.wav'
+            external.write_bytes(b'changed narration')
+            conflict = worker.ship_one(self.source, self.base / 'task', delivery_path=named)
+            external.write_bytes(b'first narration')
+        self.assertEqual(conflict['rc'], 10, conflict['out'])
+        self.assertIn('DELIVERY_TARGET_IDENTITY_CONFLICT', conflict['out'])
+        self.assertEqual(flat['rc'], 0, flat.get('out'))
+        self.assertEqual(Path(flat['receipt']['nas_target']).name, self.source.name)
+        for path, result in deliveries:
+            self.assertEqual(result['rc'], 0, result.get('out'))
+            receipt = result['receipt']
+            target = share / '测试产出' / '分发草稿' / path
+            reference = share / '测试产出' / path
+            self.assertEqual(Path(receipt['nas_target']), target)
+            self.assertTrue(delivery.same_path(receipt['shared_reference_root'], reference))
+            self.assertEqual(receipt['draft_name'], self.source.name)
+            self.assertEqual(receipt['delivery_path'], path.as_posix())
+            docs, references = n.inspect(target)
+            self.assertEqual(docs['draft_meta_info.json']['draft_name'], path.name)
+            self.assertEqual({item.read_bytes() for item in references.values()},
+                             {b'first narration', b'distinct music'})
+            self.assertTrue(receipt['shared_media_references_verified'])
+        self.assertEqual(deliveries[0][1]['receipt']['transformed_tree_sha256'],
+                         deliveries[-1][1]['receipt']['transformed_tree_sha256'])
         self.assertEqual(tree_identity(self.source), before)
+
+    def test_paper_delivery_requires_the_product_name_even_if_category_is_inferred(self):
+        from tools.acceptance.delivery_naming import paper_delivery_path
+
+        with self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PRODUCT_REQUIRED"):
+            paper_delivery_path({"record_id": "rec1", "category": "纸品", "title": "订单一"}, 1)
+        with self.assertRaisesRegex(ValueError, "PAPER_DELIVERY_PRODUCT_REQUIRED"):
+            paper_delivery_path({"record_id": "rec1", "script": "纯水湿厕纸，清洁更方便。"}, 1)
+        paper = {"record_id": "rec1", "manifest": {"category": "纸品", "product_name": "纯水湿厕纸"}}
+        self.assertEqual(paper_delivery_path(paper, 1), Path("rec1", "纯水湿厕纸AI智能剪辑Rev1"))
+        self.assertIsNone(paper_delivery_path({"record_id": "rec2", "category": "卫品"}, 1))
 
     def test_missing_ship_dependency_blocks_before_any_mutation(self):
         ship = delivery.ship_module()

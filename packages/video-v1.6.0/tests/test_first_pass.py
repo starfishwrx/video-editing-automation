@@ -69,6 +69,16 @@ class FirstPassTests(unittest.TestCase):
         for name, value in [("done", done), ("table_update_receipt", table), ("distribution_receipt", archive)]:
             (path / (name + ".json")).write_text(json.dumps(value), encoding="utf-8")
         self.assertEqual(self.report()["by_category"]["paper"]["formal_delivery"], 1)
+        labels = ["棉柔巾AI智能剪辑Rev1", "棉柔巾AI智能剪辑Rev2"]
+        for receipt, label in zip(done["distribution_receipts"], labels):
+            receipt["delivery_path"] = "record/" + label
+            receipt["nas_target"] = "nas/分发草稿/" + receipt["delivery_path"]
+        body["source_links"] = [item["nas_target"] for item in done["distribution_receipts"]]
+        body["versions"] = [parent + "/" + label for label in labels]
+        archive.update(body, receipt_hash=digest(body))
+        (path / "done.json").write_text(json.dumps(done), encoding="utf-8")
+        (path / "distribution_receipt.json").write_text(json.dumps(archive), encoding="utf-8")
+        self.assertEqual(self.report()["by_category"]["paper"]["formal_delivery"], 1)
         archive["source_links"] = ["unrelated", sources[1]]
         (path / "distribution_receipt.json").write_text(json.dumps(archive), encoding="utf-8")
         self.assertEqual(self.report()["by_category"]["paper"]["formal_delivery"], 0)

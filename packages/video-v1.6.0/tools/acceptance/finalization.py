@@ -7,6 +7,7 @@ import pathlib
 import time
 
 from . import evaluation as production_eval, delivery_gate
+from .delivery_naming import paper_delivery_path, receipt_reference_root
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
     provisional['eval_receipt'] = eval_result or provisional.get('eval_receipt')
     provisional['distribution_receipts'] = []
     done_path.write_text(json.dumps(provisional, ensure_ascii=False, indent=2), encoding="utf-8")
-    for name in drafts:
+    for index, name in enumerate(drafts, 1):
         source = context.draft_root / name
         current_identity = production_eval.output_identity([source])
         receipt = dict(by_name[name]) if name in by_name else None
@@ -99,7 +100,7 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
             if target_identity['sha256'] != receipt.get('transformed_tree_sha256'):
                 return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "DISTRIBUTION_READBACK_DRIFT", "draft": name}
             try:
-                reference_root = target.parent.parent / name
+                reference_root = receipt_reference_root(task, index, receipt)
                 verify_shared(target, reference_root)
             except (RuntimeError, OSError, ValueError) as exc:
                 return {"delivery_started": delivery_started, "ok": False, "status": "BLOCKED", "reason": "DISTRIBUTION_MEDIA_REFERENCE_INVALID",
@@ -107,8 +108,13 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
             receipt['shared_media_references_verified'] = True
             receipt['shared_reference_root'] = str(reference_root)
         else:
+            try:
+                delivery_path = paper_delivery_path(task, index)
+            except ValueError as exc:
+                return blocked(str(exc), draft=name)
             delivery_started = True
-            shipped = ship(source, task_dir=task_dir, frozen=frozen)
+            delivery_options = {"delivery_path": delivery_path} if delivery_path is not None else {}
+            shipped = ship(source, task_dir=task_dir, frozen=frozen, **delivery_options)
             if shipped.get('rc') != 0:
                 provisional['distribution_status'] = 'PENDING_SHIP_VERIFICATION'
                 done_path.write_text(json.dumps(provisional, ensure_ascii=False, indent=2), encoding="utf-8")

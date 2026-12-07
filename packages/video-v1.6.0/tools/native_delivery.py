@@ -32,8 +32,8 @@ def archive_shared_copy(source, target):
     return {'source_tree_sha256': before['sha256'], 'tree_identity': tree_identity(target), 'shared_check': check}
 
 
-def ship(source, staging, *, share=None):
-    from tools.draft_delivery import publish_tree
+def ship(source, staging, *, share=None, delivery_path=None):
+    from tools.draft_delivery import delivery_paths, publish_tree
     source, staging = Path(source).resolve(), Path(staging).resolve()
     raw = str(share or os.environ.get('JY_NAS_SHARE') or '').strip()
     if not raw:
@@ -43,8 +43,7 @@ def ship(source, staging, *, share=None):
         raise RuntimeError('HEADLESS_DELIVERY_UNC_REQUIRED')
     if not share.is_dir():
         raise RuntimeError('NAS_SHARE_UNAVAILABLE')
-    target = share / '测试产出' / source.name
-    distribution = target.parent / '分发草稿' / source.name
+    target, distribution = delivery_paths(share, delivery_path or Path(source.name))
     before = tree_identity(source)
     backend = native_drafts.contract().native_backend()
     existing = next((p for p in (target, distribution) if p.exists()), None)

@@ -23,7 +23,7 @@ def log(m):
         print(m.encode('unicode_escape').decode('ascii'), flush=True)
 
 
-def rewrite(root, style):
+def rewrite(root, style, *, reference_root=None):
     if style not in ('unc', 'local'):
         raise ValueError('UNSUPPORTED_SHIP_STYLE:' + str(style))
     def document_snapshot():
@@ -33,15 +33,18 @@ def rewrite(root, style):
     before_documents = document_snapshot()
     verified_documents, verified_references = nas_portable.inspect(Path(root))
     base_name = os.path.basename(os.path.abspath(root))
-    sep = '\\'
+    sep = os.sep
     if style == 'unc':
-        nas_share = os.environ.get(NAS_SHARE_ENV, '').strip()
-        if not nas_share:
-            raise RuntimeError(NAS_SHARE_ENV + '_MISSING')
-        output_root = nas_share.rstrip('\\/') + '\\测试产出'
-        prefix = output_root + '\\' + base_name + '\\media\\'
-        root_prefix = output_root + '\\' + base_name
-        root_dir_prefix = output_root
+        if reference_root is None:
+            from tools.draft_delivery import delivery_paths
+
+            nas_share = os.environ.get(NAS_SHARE_ENV, '').strip()
+            if not nas_share:
+                raise RuntimeError(NAS_SHARE_ENV + '_MISSING')
+            reference_root, _ = delivery_paths(Path(nas_share), Path(base_name))
+        root_prefix = str(reference_root)
+        root_dir_prefix = str(reference_root.parent)
+        prefix = str(reference_root / 'media') + sep
     elif style == 'local':
         prefix = os.path.abspath(root) + os.sep + 'media' + os.sep
         root_prefix = os.path.abspath(root)
@@ -132,7 +135,7 @@ def robocopy(src, dst):
 def _ship_staged(args, root, original_source=None, original_identity=None):
     try:
         require_ship_dependencies(PIPE_ROOT)
-        from tools.draft_delivery import publish_tree, verify_shared, verify_shared_tree
+        from tools.draft_delivery import delivery_paths, publish_tree, verify_shared, verify_shared_tree
     except (ImportError, RuntimeError) as exc:
         log(json.dumps({'status': 'FAIL', 'reason': str(exc)}, ensure_ascii=False))
         return 11
@@ -142,20 +145,20 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
         log(json.dumps({'status': 'FAIL', 'reason': 'media dir missing: ' + root}, ensure_ascii=False))
         return 2
 
-    n = rewrite(root, args.style)
-    injected = inject_tools(root)
     name = os.path.basename(root)
+    nas_root = nas_dist = None
+    if args.style == 'unc':
+        nas_share = os.environ.get(NAS_SHARE_ENV, '').strip()
+        if not nas_share:
+            raise RuntimeError(NAS_SHARE_ENV + '_MISSING')
+        nas_root, nas_dist = delivery_paths(Path(nas_share), args.delivery_path or Path(name))
+    n = rewrite(root, args.style, reference_root=nas_root)
+    injected = inject_tools(root)
 
     dist = False
     dist_skipped = False
     root_copied = False
     if args.style == 'unc' and not args.skip_dist:
-        nas_share = os.environ.get(NAS_SHARE_ENV, '').strip()
-        if not nas_share:
-            raise RuntimeError(NAS_SHARE_ENV + '_MISSING')
-        output_root = nas_share.rstrip('\\/') + '\\测试产出'
-        nas_root = output_root + '\\' + name
-        nas_dist = output_root + '\\分发草稿\\' + name
         staged_identity = tree_identity(Path(root))
         if mount_nas() != 0:
             log(json.dumps({'status': 'FAIL', 'reason': 'net use failed'}, ensure_ascii=False))
@@ -163,7 +166,7 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
         try:
             for target in (nas_root, nas_dist):
                 if os.path.exists(target) and tree_identity(Path(target))['sha256'] != staged_identity['sha256']:
-                    raise RuntimeError('DELIVERY_TARGET_IDENTITY_CONFLICT: ' + target)
+                    raise RuntimeError(f'DELIVERY_TARGET_IDENTITY_CONFLICT: {target}')
             root_copied = publish_tree(Path(root), Path(nas_root), staged_identity, copier=robocopy)
             shared_check = verify_shared(Path(nas_root), Path(nas_root))
             dist = publish_tree(Path(root), Path(nas_dist), staged_identity, copier=robocopy,
@@ -201,7 +204,7 @@ def _ship_staged(args, root, original_source=None, original_identity=None):
         'shared_media_references_verified': bool(shared_check),
         'literal_media_reference_count': shared_check['literal_references'] if shared_check else 0,
         'shared_reference_root': shared_check['reference_root'] if shared_check else None,
-        'dist_target': (os.environ.get(NAS_SHARE_ENV, '').rstrip('\\/') + '\\测试产出\\分发草稿\\' + name) if args.style == 'unc' else None,
+        'dist_target': str(nas_dist) if nas_dist is not None else None,
     }, ensure_ascii=False))
     return 0
 
@@ -212,11 +215,16 @@ def main():
     ap.add_argument('--style', default='unc', choices=('unc', 'local'))
     ap.add_argument('--skip-dist', action='store_true')
     ap.add_argument('--work', type=Path, help='new private delivery evidence directory')
+    ap.add_argument('--delivery-path', type=Path, help='optional relative NAS draft path')
     args = ap.parse_args()
     try:
         require_ship_dependencies(PIPE_ROOT)
-        from tools.draft_delivery import collect_delivery_stage
+        from tools.draft_delivery import collect_delivery_stage, delivery_paths
         source = Path(args.draft).resolve()
+        if args.delivery_path is not None:
+            if args.style != 'unc' or args.skip_dist:
+                raise ValueError('DELIVERY_PATH_REQUIRES_SHARED_PUBLICATION')
+            delivery_paths(Path(), args.delivery_path)
         if args.style != 'unc' or args.skip_dist:
             return _ship_staged(args, str(source))
         before = tree_identity(source)
@@ -229,7 +237,7 @@ def main():
             if work.is_relative_to(source) or source.is_relative_to(work):
                 raise RuntimeError('SOURCE_DESTINATION_OVERLAP')
             work.mkdir(parents=True, exist_ok=False)
-        staging = work / source.name
+        staging = work / (args.delivery_path.name if args.delivery_path is not None else source.name)
         collect_delivery_stage(source, staging, work / 'transport')
         return _ship_staged(args, str(staging), source, before)
     except (ImportError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
