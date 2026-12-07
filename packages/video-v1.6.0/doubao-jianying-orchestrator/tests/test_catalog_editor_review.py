@@ -8,8 +8,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator import ai_editor_contract as contract
+from orchestrator.application.engine import Clip, OrchestrationEngine
 from orchestrator.policy import catalog_points
-from orchestrator.selection import ai_editor, catalog_editor, catalog_planning, catalog_review
+from orchestrator.selection import ai_editor, catalog_editor, catalog_planning, catalog_review, timing_contract
 from orchestrator.vision import window_catalog
 
 
@@ -104,6 +105,23 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(solved.source_start_us, fact["start_us"])
         self.assertGreaterEqual(solved.source_end_us, fact["end_us"])
         self.assertIsNone(catalog_planning.solve({**shot,"shot_id":"ordinary"}, [fact], 1_350_000, {}, tail_pad_s=0))
+
+    def test_draft_timing_preserves_the_catalog_source_window(self):
+        engine = OrchestrationEngine.__new__(OrchestrationEngine)
+        engine.m = {"catalog_id": "catalog", "tail_pad_s": .12}
+        clip = Clip(video="waist.mov", source_start=3.6, source_end=5.42, duration=1.82,
+                    video_duration=12.0, raw_index=0, speed_range_override=[1., 1.], time_sensitive=True,
+                    evidence_intervals=[{"start": 3.65, "end": 5.0}])
+        receipt = {"basis": "catalog_window", "catalog_reference": {"catalog_id": "catalog"},
+                   "window_us": {"start": 3_600_000, "end": 5_420_000}}
+        engine._raw_segments = [{"ai_selection": receipt, "scene_source_start": 3.45, "scene_source_end": 8.14}]
+        solution = timing_contract.solve_window(engine._timing_request(clip, 1_700_000))
+        self.assertTrue(solution.ok, solution)
+        self.assertEqual((solution.source_start_us, solution.source_end_us, solution.speed),
+                         (3_600_000, 5_420_000, 1.))
+
+        receipt["catalog_reference"] = {"catalog_id": "different"}
+        self.assertFalse(timing_contract.solve_window(engine._timing_request(clip, 1_700_000)).ok)
 
     def test_chafe_uses_annotated_wrap_leg_openings(self):
         table = {"shots": [

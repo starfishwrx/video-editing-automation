@@ -1214,7 +1214,16 @@ class OrchestrationEngine:
         scene_end = float(clip.source_end or 0.0)
         source_out = scene_end if scene_end > source_in else float(clip.video_duration)
         raw = self._raw_segment_for(clip)
-        if isinstance(raw.get("ai_selection"), dict) and not isinstance(guards, (list, tuple)):
+        receipt = raw.get("ai_selection")
+        selected_catalog_window = False
+        if isinstance(receipt, dict) and receipt.get("basis") == "catalog_window" and self.m.get("catalog_id"):
+            reference = receipt.get("catalog_reference")
+            selected_catalog_window = (isinstance(reference, dict) and reference.get("catalog_id") == self.m["catalog_id"]
+                and receipt.get("window_us") == {"start": to_us(source_in), "end": to_us(source_out)})
+        if selected_catalog_window:
+            # The catalog already solved this cut, including any applicable trim.
+            head_guard = tail_guard = 0
+        elif isinstance(receipt, dict) and not isinstance(guards, (list, tuple)):
             try:
                 scene_in = float(raw["scene_source_start"])
                 scene_out = float(raw["scene_source_end"])
@@ -1253,7 +1262,7 @@ class OrchestrationEngine:
             preferred_speed=clip.preferred_speed,
             preferred_start_us=preferred_us,
             video_duration_us=int(round(float(clip.video_duration) * US)), fps=frm,
-            exact_source_timing=bool(phase) or paired,
+            exact_source_timing=bool(phase) or paired or selected_catalog_window,
             allow_experiment_phase_speedup=self._reviewed_experiment_phase(clip))
 
     def _clip_role(self, clip: Clip) -> str:
