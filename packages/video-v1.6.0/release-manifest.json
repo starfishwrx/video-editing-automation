@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 517,
+  "file_count": 519,
   "files": [
     {
       "path": ".gitignore"
@@ -696,6 +696,9 @@
       "path": "doubao-jianying-orchestrator/prompts/semantic_analysis.md"
     },
     {
+      "path": "doubao-jianying-orchestrator/references/batch_rework.md"
+    },
+    {
       "path": "doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md"
     },
     {
@@ -703,6 +706,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/references/production_quality_and_lessons.md"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/references/reference_editing.md"
     },
     {
       "path": "doubao-jianying-orchestrator/references/requirement_levels.md"
