@@ -13,6 +13,12 @@
 - hits: 1
 - 先拆示例中的有效动作、可辨结果、参数展示与切换原因，再用本单源窗重建。衔接句可以延续动作或清楚结果；新信息要及时对应。保持原音轨试听新旧成片，短动作补逐帧看。示例的SKU、数字、镜头秒数与数量均不能直接迁移为本单事实或通用限制。预览认可后重新冻结并通过正式门禁。[可执行方法与反例](packages/video-v1.6.0/doubao-jianying-orchestrator/references/reference_editing.md)
 
+### L-20261209-portrait-quantity 竖拍尺寸和数量镜头
+
+- status: OPEN
+- hits: 1
+- 手机原片的编码宽高和显示宽高可能相反。保留带旋转标记的完整素材时，剪映登记显示尺寸，接收旧稿时独立核对。多包合计用全屏硬切展示包数和单包规格，复核实际画面是否分屏。[纸品规则](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md)
+
 ### L-20261208-paper-group-onsets 组句不能用句长百分比补时
 
 - status: OPEN

@@ -27,7 +27,7 @@ if str(_ORCHESTRATOR) not in sys.path:
 
 from orchestrator.runtime import draft_documents
 from orchestrator import rulepack
-from orchestrator.policy import catalog_points, sentence_visuals
+from orchestrator.policy import catalog_points, paper_claims, sentence_visuals
 from orchestrator.vision import vision_client
 from . import catalog_continuity
 
@@ -385,6 +385,10 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
                 scope.update(start=start, windows=_windows(current["cuts"], start, end))
         if package_action and not approved:
             scope["packaging_action_protocol"] = "weipin-packaging-action-v1"
+    if (kind == "sentence" and rulepack.detect_category(task)[0] == rulepack.CATEGORY_ZHIPIN
+            and any(fact.get("unit") in {"抽", "包"}
+                    for _, fact in paper_claims.requirements(sentences[0]["text"]))):
+        scope["quantity_layout"] = "full-frame-v1"
     return scope
 
 
@@ -769,7 +773,10 @@ def _verified_roles(cache_root: Path, current: dict, task: dict, report: dict) -
     return plan["roles"]
 
 
-def _inconsistent_sentence(value: Any) -> bool:
+def _inconsistent_sentence(value: Any, scope: dict | None = None) -> bool:
+    # Readable quantities do not override a separate framing failure.
+    if isinstance(value, dict) and (scope or {}).get("quantity_layout") and value.get("layout") != "full_frame":
+        return False
     return (isinstance(value, dict) and value.get("verdict") == "fail"
             and value.get("kind") in {"numeric", "claim"}
             and value.get("evidence") in {"readable_label", "visible_action"}
@@ -797,7 +804,7 @@ def _sentence_valid(value: Any, scope: dict | None = None, *, allow_inconsistent
             and all(isinstance(value.get(k), str) and value[k].strip() for k in ("observed", "reason"))
             and all(isinstance(value.get(k), list) and all(isinstance(v, str) and v.strip() for v in value[k])
                     for k in ("supported_selling_points", "uncovered_selling_points"))
-            and (allow_inconsistent or not _inconsistent_sentence(value)))
+            and (allow_inconsistent or not _inconsistent_sentence(value, scope)))
 
 
 def _partial_applicable(value: dict, scope: dict) -> bool:
@@ -823,6 +830,12 @@ def _partial_valid(value: Any, frames: list[dict]) -> bool:
 
 def _sentence_status(value: dict, scope: dict | None = None, partial: dict | None = None) -> str:
     status = {"pass": "PASS", "fail": "FAIL", "uncertain": "UNCERTIFIED"}[value["verdict"]]
+    if scope and scope.get("quantity_layout"):
+        layout = value.get("layout")
+        if layout == "split":
+            return "FAIL"
+        if layout != "full_frame":
+            return "FAIL" if status == "FAIL" else "UNCERTIFIED"
     visible_result = False
     if scope and scope.get("visual_targets"):
         if not _sentence_valid(value, scope):
@@ -1265,6 +1278,10 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
                   '"supported_selling_points":[],"matched_visual_targets":[],"uncovered_selling_points":[]}')
     prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(
         text=" / ".join(scope["texts"]), product=scope["product"])
+    if scope.get("quantity_layout"):
+        prompt += ("\n" + paper_claims.QUANTITY_LAYOUT
+                   + " 在 JSON 中加 layout，按实际画面填写 full_frame、split 或 uncertain。"
+                     "请分清连续硬切和同一帧里同时出现的两个镜头。")
     if scope.get("packaging_action_protocol"):
         prompt += ("\n如口播指定拆包或取出，核对剪口内能否看到袋口打开或物品离开包装。"
                    "只出现捏住封边、空等或准备拆的画面不能支持该动作。包装卖点可用完整包装或清晰封边的静态展示。")
@@ -1358,7 +1375,7 @@ def _inconsistent_video_once(directory: Path, name: str, video: Path, prompt: st
                 or ledger.get("attempt_limit") != 2 or len(ledger.get("history") or []) != 1):
             return False
         prior = _verify_call(directory, name, expected_prompt=prompt, expected_media=video.name, expected_kind="video")
-        return _sentence_valid(prior, scope, allow_inconsistent=True) and _inconsistent_sentence(prior)
+        return _sentence_valid(prior, scope, allow_inconsistent=True) and _inconsistent_sentence(prior, scope)
     except (KeyError, OSError, ValueError, TypeError):
         return False
 
@@ -1453,7 +1470,7 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
                 raise
             video = directory / "actual-cut-aligned.mp4"
             verified_render = _ensure_render(scope, directory, video)
-    if reuse_result and scope["kind"] == "sentence" and _inconsistent_sentence(_read(result_path).get("review")):
+    if reuse_result and scope["kind"] == "sentence" and _inconsistent_sentence(_read(result_path).get("review"), scope):
         saved = _read(result_path)
         if saved.get("scope") != scope or saved.get("key") != key or saved.get("video_sha256") != _file_hash(video):
             raise ValueError("CACHED_UNIT_INVALID")

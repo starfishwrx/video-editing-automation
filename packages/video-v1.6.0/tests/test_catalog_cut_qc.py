@@ -17,6 +17,23 @@ def save(path, value):
 
 
 class CatalogCutQcTests(unittest.TestCase):
+    def test_paper_sheet_count_checks_layout_in_video_and_short_frame_review(self):
+        current = {"sentences": [{"start": 0, "end": 2000000, "text": "到手七百抽足足用一年"}],
+                   "cuts": [], "script_sha256": "fixture"}
+        # Scope creation uses the current timeline windows; the layout is a per-sentence observation.
+        current["cuts"] = [{"start": 0, "end": 2000000, "source_start": 0, "source_end": 2000000,
+                            "path": "stack.mp4", "sha256": "fixture"}]
+        scope = qc._scope({"category": "纸品"}, current, [1], "sentence")
+        review = {"verdict": "pass", "kind": "numeric", "evidence": "readable_label",
+                  "observed": "五包与同款单包的标称", "reason": "可数清五包，每包140抽",
+                  "supported_selling_points": ["700抽"], "uncovered_selling_points": []}
+        self.assertEqual(qc._sentence_status(review, scope), "UNCERTIFIED")
+        self.assertEqual(qc._sentence_status(dict(review, layout="split"), scope), "FAIL")
+        self.assertEqual(qc._sentence_status(dict(review, layout="full_frame"), scope), "PASS")
+        self.assertIn("full_frame", qc._sentence_prompt(scope))
+        self.assertIn("full_frame", qc._short_prompt(scope, []))
+        self.assertNotIn("quantity_layout", qc._scope({"category": "卫品"}, current, [1], "sentence"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -730,6 +747,41 @@ class CatalogCutQcTests(unittest.TestCase):
                     self.assertEqual(json.loads((directory / "video-review.json").read_text(encoding="utf-8")), prior)
                     save(directory / "video-review.call.json", {**parent, "attempts": 2})
                     self.assertFalse(qc._verify_unit(result, cache))
+
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 2))
+    def test_quantity_layout_failure_is_preserved_without_consistency_reask(self):
+        scope = qc._scope(self.task, qc._load_current(self.draft, self.task), [1], "sentence")
+        scope.update(end=2000000, quantity_layout="full-frame-v1")
+        scope["windows"][0].update(target_end=2000000, source_end=2000000)
+        for layout in ("split", "uncertain", None):
+            with self.subTest(layout=layout):
+                review = {"verdict": "fail", "kind": "numeric", "evidence": "readable_label",
+                          "observed": "数量标示可读，但不是已确认的全屏画面", "reason": "数量构图要求未通过",
+                          "supported_selling_points": ["数量标称"], "uncovered_selling_points": []}
+                if layout is not None:
+                    review["layout"] = layout
+                self.assertTrue(qc._sentence_valid(review, scope))
+                self.assertEqual(qc._sentence_status(review, scope), "FAIL")
+
+                def post(url, key, body, output, **kwargs):
+                    self.assertTrue(kwargs["validator"](review))
+                    save(Path(output), review)
+                    save(Path(output).with_suffix(".call.json"), {"schema": 1, "status": "success", "attempts": 1,
+                         "attempt_limit": 2, "history": [{"ok": True, "http_status": 200}],
+                         "identity": qc.vision_client._identity(url, body)})
+                    return SimpleNamespace(ok=True)
+
+                cache = self.root / ("layout-" + str(layout))
+                with mock.patch.object(qc, "_settings", return_value={"endpoint": "https://example.test", "key": "synthetic", "model": qc.MODEL}), \
+                     mock.patch.object(qc, "_ensure_render", side_effect=self.fake_ensure), \
+                     mock.patch.object(qc, "_render_proof_valid", return_value=True), \
+                     mock.patch.object(qc, "_probe_video", return_value={"frames": 60, "duration": 2, "fps": 30}), \
+                     mock.patch.object(qc.vision_client, "post_chat", side_effect=post) as request:
+                    result = qc._review(scope, cache)
+                    self.assertEqual(result["status"], "FAIL")
+                    self.assertTrue(qc._verify_unit(result, cache))
+                    self.assertEqual(qc._review(scope, cache), result)
+                    self.assertEqual(request.call_count, 1)
 
     def test_explicit_paper_groups_are_reviewed_and_remain_bound_to_cue_onset_policy(self):
         from tools.acceptance import catalog_continuity as joint
