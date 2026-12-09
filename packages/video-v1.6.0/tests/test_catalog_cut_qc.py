@@ -701,15 +701,15 @@ class CatalogCutQcTests(unittest.TestCase):
                  "observed": "规格标示清晰", "reason": "数量全部有对应证据",
                  "supported_selling_points": ["20包"], "uncovered_selling_points": []}
         self.assertFalse(qc._sentence_valid(prior, scope))
-        for verdict in ("pass", "fail"):
-            with self.subTest(verdict=verdict):
-                cache = self.root / ("consistency-" + verdict)
+        for verdict, legacy in (("pass", False), ("fail", False), ("pass", True), ("fail", True)):
+            with self.subTest(verdict=verdict, legacy=legacy):
+                cache = self.root / ("consistency-" + verdict + str(legacy))
                 key = qc._digest(scope)
                 directory = cache / key
                 directory.mkdir(parents=True)
                 video = directory / "actual-cut.mp4"
                 self.fake_ensure(scope, directory, video)
-                prompt = qc._sentence_prompt(scope)
+                prompt = qc._sentence_prompt(scope, legacy=legacy)
                 endpoint = "https://example.test"
                 save(directory / "video-review.request.json", {"model": qc.MODEL, "endpoint": endpoint,
                      "kind": "video", "prompt": prompt, "media_file": video.name, "media_sha256": qc._file_hash(video)})
@@ -745,6 +745,11 @@ class CatalogCutQcTests(unittest.TestCase):
                     self.assertEqual(request.call_count, 1)
                     self.assertTrue((directory / "pre-consistency.unit.json").is_file())
                     self.assertEqual(json.loads((directory / "video-review.json").read_text(encoding="utf-8")), prior)
+                    parent_request_path = directory / "video-review.request.json"
+                    parent_request = json.loads(parent_request_path.read_text(encoding="utf-8"))
+                    save(parent_request_path, {**parent_request, "prompt": prompt + " changed"})
+                    self.assertFalse(qc._verify_unit(result, cache))
+                    save(parent_request_path, parent_request)
                     save(directory / "video-review.call.json", {**parent, "attempts": 2})
                     self.assertFalse(qc._verify_unit(result, cache))
 

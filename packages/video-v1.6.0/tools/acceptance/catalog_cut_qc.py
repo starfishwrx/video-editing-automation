@@ -1746,6 +1746,10 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
             if name.startswith(("video-json-review", "video-consistency-review")):
                 repair_request = _read(directory / f"{name}.request.json")
                 repair_ledger = _read(directory / f"{name}.call.json")
+                parent_prompt = _read(directory / f"video-review{suffix}.request.json").get("prompt")
+                if parent_prompt not in {prompt, _sentence_prompt(scope, legacy=True)}:
+                    return False
+                prompt = parent_prompt
                 parent_valid = (_inconsistent_video_once(directory, "video-review" + suffix, video, prompt, scope)
                                 if name.startswith("video-consistency-review")
                                 else _truncated_video_once(directory, "video-review" + suffix, video, prompt))
