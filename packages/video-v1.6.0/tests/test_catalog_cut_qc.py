@@ -17,6 +17,23 @@ def save(path, value):
 
 
 class CatalogCutQcTests(unittest.TestCase):
+    def test_paper_sheet_count_checks_layout_in_video_and_short_frame_review(self):
+        current = {"sentences": [{"start": 0, "end": 2000000, "text": "到手七百抽足足用一年"}],
+                   "cuts": [], "script_sha256": "fixture"}
+        # Scope creation uses the current timeline windows; the layout is a per-sentence observation.
+        current["cuts"] = [{"start": 0, "end": 2000000, "source_start": 0, "source_end": 2000000,
+                            "path": "stack.mp4", "sha256": "fixture"}]
+        scope = qc._scope({"category": "纸品"}, current, [1], "sentence")
+        review = {"verdict": "pass", "kind": "numeric", "evidence": "readable_label",
+                  "observed": "五包与同款单包的标称", "reason": "可数清五包，每包140抽",
+                  "supported_selling_points": ["700抽"], "uncovered_selling_points": []}
+        self.assertEqual(qc._sentence_status(review, scope), "UNCERTIFIED")
+        self.assertEqual(qc._sentence_status(dict(review, layout="split"), scope), "FAIL")
+        self.assertEqual(qc._sentence_status(dict(review, layout="full_frame"), scope), "PASS")
+        self.assertIn("full_frame", qc._sentence_prompt(scope))
+        self.assertIn("full_frame", qc._short_prompt(scope, []))
+        self.assertNotIn("quantity_layout", qc._scope({"category": "卫品"}, current, [1], "sentence"))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

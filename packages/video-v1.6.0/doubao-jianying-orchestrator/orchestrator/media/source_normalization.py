@@ -45,11 +45,20 @@ def _video(facts):
     return next(s for s in facts["streams"] if s.get("codec_type") == "video")
 
 
-def rotation(facts) -> int:
-    stream = _video(facts)
+def _stream_angle(stream) -> float:
     value = float(stream.get("tags", {}).get("rotate", 0))
     for side in stream.get("side_data_list", []):
         value = float(side.get("rotation", value))
+    return value
+
+
+def display_size(stream) -> tuple[int, int]:
+    width, height = stream["width"], stream["height"]
+    return (height, width) if _stream_angle(stream) % 180 == 90 else (width, height)
+
+
+def rotation(facts) -> int:
+    value = _stream_angle(_video(facts))
     if not math.isfinite(value) or value % 90:
         raise ValueError("SOURCE_ROTATION_UNSUPPORTED")
     return round(value) % 360
@@ -136,9 +145,7 @@ def normalize_video(source, directory, *, ffmpeg="ffmpeg", ffprobe="ffprobe", pr
                 quality_bitrate=target_rate, quality_maxrate=peak_rate,
                 pixel_format=encoder_format, timeout=1200)
             actual = probe_media(temporary, ffprobe=ffprobe)
-            width, height = facts["width"], facts["height"]
-            if angle in {90, 270}:
-                width, height = height, width
+            width, height = display_size(stream)
             if (rotation(actual) or (actual["width"], actual["height"]) != (width, height)
                     or actual["audio"] != facts["audio"]):
                 raise ValueError("NORMALIZED_SOURCE_DISPLAY_OR_AUDIO_CHANGED")

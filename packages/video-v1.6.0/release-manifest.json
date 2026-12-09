@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 513,
+  "file_count": 517,
   "files": [
     {
       "path": ".gitignore"
@@ -309,6 +309,9 @@
       "path": "doubao-jianying-orchestrator/orchestrator/policy/__init__.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/orchestrator/policy/catalog_points.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/orchestrator/policy/continuity.py"
     },
     {
@@ -460,6 +463,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_editor.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_experiments.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/selection/catalog_planning.py"
@@ -745,6 +751,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_catalog_editor_review.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_catalog_experiments.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_catalog_retrieval_page.py"
@@ -1417,6 +1426,9 @@
     },
     {
       "path": "tools/acceptance/delivery_gate.py"
+    },
+    {
+      "path": "tools/acceptance/delivery_naming.py"
     },
     {
       "path": "tools/acceptance/evaluation.py"

@@ -210,6 +210,31 @@ class CatalogIntakeTests(unittest.TestCase):
             self.assertNotEqual(Path(material["path"]), self.video)
             self.assertEqual(catalog_intake.windows_check(self.task, output)["status"], "PASS")
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_legacy_rotated_material_registers_display_size_and_rejects_old_draft(self):
+        from tools.native_drafts import timeline
+        plain = self.root / "landscape.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=96x64:r=30:d=1",
+                        "-c:v", "libx264", str(plain)], check=True)
+        self.task["catalog_draft"] = {"edl": str(self.edl)}
+        for angle, size in ((90, (64, 96)), (-90, (64, 96)), (180, (96, 64)), (0, (96, 64))):
+            with self.subTest(angle=angle):
+                subprocess.run(["ffmpeg", "-v", "error", "-display_rotation", str(angle), "-i", str(plain),
+                                "-c", "copy", "-y", str(self.video)], check=True)
+                # Legacy rendering keeps the full original when normalization cannot preserve its metadata.
+                with (mock.patch.object(catalog_intake, "full_video_source", side_effect=lambda path, _: path),
+                      mock.patch.object(catalog_intake, "_media_probe", self.real_media_probe)):
+                    output = catalog_flow.adopt(self.task, self.root / f"work{angle}", self.root / f"out{angle}")
+                    data = timeline(output)
+                    material = data["materials"]["videos"][0]
+                    self.assertEqual((material["width"], material["height"]), size)
+                    self.assertEqual(catalog_intake.windows_check(self.task, output)["status"], "PASS")
+                    if abs(angle) == 90:
+                        material.update(width=96, height=64)
+                        put(output / "draft_info.json", data)
+                        with self.assertRaisesRegex(ValueError, "ROTATED_MATERIAL_SIZE_MISMATCH"):
+                            catalog_intake.windows_check(self.task, output)
+
     def test_verified_sami_receipt_requires_real_cache_and_pcm(self):
         raw, processed = self.root / "raw.ogg", self.root / "processed.ogg"
         raw.write_bytes(b"raw sample")
@@ -332,7 +357,7 @@ class CatalogIntakeTests(unittest.TestCase):
     def test_concurrent_checks_share_a_bounded_media_limit_without_reusing_results(self):
         lock = threading.Lock()
         active, peak, calls = 0, 0, []
-        def probe(path, kind, ffprobe, commands):
+        def probe(path, kind, ffprobe, commands, **kwargs):
             nonlocal active, peak
             with lock:
                 active += 1

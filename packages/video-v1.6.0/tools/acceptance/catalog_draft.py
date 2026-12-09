@@ -152,7 +152,8 @@ def _normalize_text(value: object) -> str:
     return "".join(c for c in value if c == "%" or (not c.isspace() and not unicodedata.category(c).startswith("P")))
 
 
-def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands | None = None) -> int:
+def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands | None = None,
+                 *, material_sizes=None) -> int:
     if commands is None:
         commands = _MediaCommands()
     output = commands.read([ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
@@ -161,6 +162,12 @@ def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands |
     streams = [s for s in payload.get("streams", []) if s.get("codec_type") == kind]
     if not streams:
         raise ValueError("CATALOG_MEDIA_STREAM_MISSING:" + str(path))
+    if material_sizes:
+        from orchestrator.media.source_normalization import display_size
+        stream = streams[0]
+        expected = display_size(stream)
+        if expected != (stream["width"], stream["height"]) and material_sizes != {expected}:
+            raise ValueError("CATALOG_ROTATED_MATERIAL_SIZE_MISMATCH:" + str(path))
     duration = streams[0].get("duration")
     if not duration and kind == "video":
         from tools.acceptance.catalog_cut_qc import _source_timing
@@ -375,6 +382,7 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
     windows = []
     source_files = {}
     material_lengths = []
+    material_sizes = {}
     tolerance = math.ceil(1_000_000 / fps)
     def verify_media(segment, row, source_key, kind, begin, length):
         original = _absolute_file(row.get(source_key), kind.upper())
@@ -394,6 +402,8 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
             raise ValueError("CATALOG_DRAFT_TIMELINE_MISMATCH")
         key = (str(original), kind)
         probes[key] = None
+        if kind == "video":
+            material_sizes.setdefault(key, set()).add((material.get("width"), material.get("height")))
         windows.append((key, begin + length))
         if kind == "video" and supplied_draft is None:
             material_lengths.append((key, _integer(material, "duration", positive=True)))
@@ -420,7 +430,7 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
         if key == "music" and not math.isclose(float(segment.get("volume", 0)), float(row.get("volume", 1)), abs_tol=1e-6):
             raise ValueError("CATALOG_BGM_VOLUME_MISMATCH")
     def probe(key, commands):
-        return _media_probe(Path(key[0]), key[1], ffprobe, commands)
+        return _media_probe(Path(key[0]), key[1], ffprobe, commands, material_sizes=material_sizes.get(key))
     with closing(_ordered_media_results(probe, probes)) as results:
         for key, duration in zip(probes, results):
             probes[key] = duration
