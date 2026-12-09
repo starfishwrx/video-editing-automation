@@ -11,7 +11,7 @@ from typing import Any
 
 PLAN_SCHEMA = "chatcut-ai-selection-v1"
 RECEIPT_SCHEMA = "chatcut-ai-selection-evidence-v1"
-POLICY_VERSION = "selling-points-first-reference-quality-v5"
+POLICY_VERSION = "selling-points-first-reference-quality-v6"
 POINT_COVERAGE_POLICY = "at_least_one_specific_point"
 SOURCE_WINDOW_TOLERANCE_US = 40_000
 KINDS = {"selling_point", "product_intro", "hook"}
@@ -52,6 +52,9 @@ POLICY = """先通读整稿，先安排具体卖点，再安排产品介绍和�
 产品介绍和无具体卖点的钩子可用同商品包装、手持、拆包、取出和本体展示，属于正常匹配。
 具体卖点不能用普通包装展示替代。看不到、只有口播、对象错误和不确定不得假装支持。
 相关实验按前后语义连续播放，不反复从头播放；匹配先于去重与机位变化。
+普通组句按动作推进和可读结果衔接，不把已经结束的动作反复停留当成延续。后句没有新卖点时，可以接着展示上一动作的下一阶段或清楚结果。
+口播开始讲新对象、参数或操作时，画面应及时承接；不能按句长比例任意延后换镜。同一画面已清楚呈现新信息时无需强行切换，句内有语义推进时也可以换镜。
+参数画面保留足够辨认的时间，再按后续语义回到使用或商品展示；不统一规定镜头秒数、镜头数或每句换镜。参考成片只学习动作组织和展示节奏，商品规格、实测结果及素材范围仍按本单核验。
 画面贴切优先，完整保留必要动作和结果；变速必须遵守下述生产播放规则。
 已复核有效动作时，从有效变化开始保留到首次展示成立和足够辨认，避开准备、重复停留及复位；动作阶段先于原素材中后段偏好。没有阶段事实时保留原取段偏好，不猜动作起止。
 奶被纸、棉柔巾、厨房纸、湿厕纸按口播匹配卖点及同商品展示；根据实际可见动作、机位和源区间减少近重复，不按文件名判断。

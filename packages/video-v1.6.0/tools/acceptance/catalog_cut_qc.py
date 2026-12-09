@@ -214,10 +214,13 @@ def _load_current(draft: Path, task: dict) -> dict:
         if index > 1 and sentence["start"] < sentences[index - 2]["end"]:
             raise ValueError("OVERLAPPING_SUBTITLES")
         sentence["windows"] = _windows(cuts, sentence["start"], sentence["end"])
-    return {"draft": str(draft.resolve()), "timeline_sha256": _digest(timeline),
+    current = {"draft": str(draft.resolve()), "timeline_sha256": _digest(timeline),
             "script_sha256": _digest(script), "sources": sources,
             "sentences": sentences, "cuts": cuts,
             "track_counts": {str(t.get("name") or t.get("type")): len(t.get("segments") or []) for t in tracks}}
+    from . import catalog_continuity
+    catalog_continuity.validate_scene_boundaries(task, current)
+    return current
 
 
 def _windows(cuts: list[dict], start: int, end: int) -> list[dict]:
@@ -663,7 +666,8 @@ def _call_multi(directory: Path, name: str, media: list[Path], prompt: str, vali
     return _read_response(response_path)
 
 
-def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str, validator, *, json_mode: bool = False) -> dict:
+def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str, validator, *, json_mode: bool = False,
+          max_attempts: int = 2) -> dict:
     config = _settings()
     media_bytes = media.read_bytes() if media is not None else b""
     request = {"model": MODEL, "endpoint": config["endpoint"], "kind": kind,
@@ -678,7 +682,7 @@ def _call(directory: Path, name: str, media: Path | None, prompt: str, kind: str
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     result = vision_client.post_chat(config["endpoint"] + "/chat/completions", config["key"], body,
-                                     response_path, timeout=180, max_attempts=2, validator=validator)
+                                     response_path, timeout=180, max_attempts=max_attempts, validator=validator)
     if not result.ok:
         raise ValueError("QWEN_REQUEST_FAILED:" + result.error_code)
     if media is not None and _file_hash(media) != request["media_sha256"]:
@@ -765,7 +769,15 @@ def _verified_roles(cache_root: Path, current: dict, task: dict, report: dict) -
     return plan["roles"]
 
 
-def _sentence_valid(value: Any, scope: dict | None = None) -> bool:
+def _inconsistent_sentence(value: Any) -> bool:
+    return (isinstance(value, dict) and value.get("verdict") == "fail"
+            and value.get("kind") in {"numeric", "claim"}
+            and value.get("evidence") in {"readable_label", "visible_action"}
+            and isinstance(value.get("supported_selling_points"), list) and bool(value["supported_selling_points"])
+            and value.get("uncovered_selling_points") == [])
+
+
+def _sentence_valid(value: Any, scope: dict | None = None, *, allow_inconsistent: bool = False) -> bool:
     targets = (scope or {}).get("visual_targets")
     focus = (scope or {}).get("result_continuation")
     if focus and isinstance(value, dict) and value.get("verdict") == "pass":
@@ -784,7 +796,8 @@ def _sentence_valid(value: Any, scope: dict | None = None) -> bool:
             and value.get("evidence") in {"display", "readable_label", "visible_action", "none"}
             and all(isinstance(value.get(k), str) and value[k].strip() for k in ("observed", "reason"))
             and all(isinstance(value.get(k), list) and all(isinstance(v, str) and v.strip() for v in value[k])
-                    for k in ("supported_selling_points", "uncovered_selling_points")))
+                    for k in ("supported_selling_points", "uncovered_selling_points"))
+            and (allow_inconsistent or not _inconsistent_sentence(value)))
 
 
 def _partial_applicable(value: dict, scope: dict) -> bool:
@@ -1309,6 +1322,47 @@ def _result_frames_match(scope: dict, review: dict, frames: list[dict]) -> bool:
     return True
 
 
+def _truncated_video_once(directory: Path, name: str, video: Path, prompt: str) -> bool:
+    """Allow one structured repair only after one bound, truncated HTTP answer."""
+    try:
+        request = _read(directory / f"{name}.request.json")
+        ledger = _read(directory / f"{name}.call.json")
+        history = ledger.get("history") or []
+        if (request.get("model") != MODEL or request.get("kind") != "video"
+                or request.get("prompt") != prompt or request.get("media_file") != video.name
+                or request.get("media_sha256") != _file_hash(video) or request.get("json_mode")
+                or ledger.get("status") != "failed" or ledger.get("attempts") != 1
+                or ledger.get("attempt_limit") != 2 or len(history) != 1):
+            return False
+        prior = history[0]
+        if (prior.get("ok") is not False or prior.get("http_status") != 200
+                or prior.get("error_code") != "OUTPUT_TRUNCATED" or prior.get("finish_reason") != "length"
+                or ledger.get("last_result", {}).get("error_code") != "OUTPUT_TRUNCATED"):
+            return False
+        body = _body("video", prompt, video.read_bytes())
+        return ledger.get("identity") == vision_client._identity(request["endpoint"] + "/chat/completions", body)
+    except (KeyError, OSError, ValueError, TypeError):
+        return False
+
+
+def _consistency_prompt(prompt: str) -> str:
+    return prompt + ("\n上次回答的结论与卖点支持字段互相矛盾。请重新看同一原画面并独立核对，"
+                     "结果仍可为pass、fail或uncertain。若判fail，请明确列出未覆盖卖点或对象、动作问题；"
+                     "若已有对应证据，请使verdict、supported和uncovered字段保持一致。只给完整JSON。")
+
+
+def _inconsistent_video_once(directory: Path, name: str, video: Path, prompt: str, scope: dict) -> bool:
+    try:
+        ledger = _read(directory / f"{name}.call.json")
+        if (ledger.get("status") != "success" or ledger.get("attempts") != 1
+                or ledger.get("attempt_limit") != 2 or len(ledger.get("history") or []) != 1):
+            return False
+        prior = _verify_call(directory, name, expected_prompt=prompt, expected_media=video.name, expected_kind="video")
+        return _sentence_valid(prior, scope, allow_inconsistent=True) and _inconsistent_sentence(prior)
+    except (KeyError, OSError, ValueError, TypeError):
+        return False
+
+
 def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, validator) -> tuple[dict, str, list[dict]]:
     suffix = _proxy_suffix(video)
     video_name, short_name = "video-review" + suffix, "short-review" + suffix
@@ -1326,10 +1380,21 @@ def _video_or_short(scope: dict, directory: Path, video: Path, prompt: str, vali
     short = probe["frames"] / probe["fps"] < 1.9 or _rapid_release(scope) or bool(scope.get("result_continuation"))
     if previously_invalid and not short:
         raise ValueError("QWEN_REQUEST_FAILED:INVALID_REQUEST")
+    if scope["kind"] == "sentence" and _inconsistent_video_once(directory, video_name, video, prompt, scope):
+        name = "video-consistency-review" + suffix
+        response = _call(directory, name, video, _consistency_prompt(prompt), "video", validator,
+                         json_mode=True, max_attempts=1)
+        return response, name, []
     if ledger.get("status") == "success" or not (short or previously_invalid):
         try:
             return _call(directory, video_name, video, prompt, "video", validator), video_name, []
         except ValueError as exc:
+            if (str(exc) == "QWEN_REQUEST_FAILED:OUTPUT_TRUNCATED" and scope["kind"] == "sentence"
+                    and _truncated_video_once(directory, video_name, video, prompt)):
+                repair_name = "video-json-review" + suffix
+                answer = _call(directory, repair_name, video, prompt, "video", validator,
+                               json_mode=True, max_attempts=1)
+                return answer, repair_name, []
             if str(exc) != "QWEN_REQUEST_FAILED:INVALID_REQUEST" or not short:
                 raise
     sheet, frames = _short_sheet(directory, video, scope)
@@ -1388,6 +1453,12 @@ def _review_locked(scope: dict, cache_root: Path) -> dict:
                 raise
             video = directory / "actual-cut-aligned.mp4"
             verified_render = _ensure_render(scope, directory, video)
+    if reuse_result and scope["kind"] == "sentence" and _inconsistent_sentence(_read(result_path).get("review")):
+        saved = _read(result_path)
+        if saved.get("scope") != scope or saved.get("key") != key or saved.get("video_sha256") != _file_hash(video):
+            raise ValueError("CACHED_UNIT_INVALID")
+        _keep_bytes(directory / "pre-consistency.unit.json", result_path.read_bytes())
+        reuse_result = False
     if reuse_result:
         saved = _read(result_path)
         if scope["kind"] == "sentence" and "review" in saved:
@@ -1633,7 +1704,11 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
             prompt = GROUP_PROMPT.format(text=" / ".join(scope["texts"]))
         calls = unit["calls"]
         suffix = _proxy_suffix(video)
-        if not calls or calls[0] not in {"video-review" + suffix, "short-review" + suffix}:
+        allowed = {"video-review" + suffix, "short-review" + suffix}
+        if scope["kind"] == "sentence":
+            allowed.add("video-json-review" + suffix)
+            allowed.add("video-consistency-review" + suffix)
+        if not calls or calls[0] not in allowed:
             return False
         name = calls[0]
         if name.startswith("short-review"):
@@ -1651,6 +1726,19 @@ def _verify_unit(unit: dict, cache_root: Path, *, verified_render: dict | None =
             request_prompt = _read(directory / f"{name}.request.json").get("prompt")
             if scope["kind"] == "sentence" and request_prompt == _sentence_prompt(scope, legacy=True):
                 prompt = request_prompt
+            if name.startswith(("video-json-review", "video-consistency-review")):
+                repair_request = _read(directory / f"{name}.request.json")
+                repair_ledger = _read(directory / f"{name}.call.json")
+                parent_valid = (_inconsistent_video_once(directory, "video-review" + suffix, video, prompt, scope)
+                                if name.startswith("video-consistency-review")
+                                else _truncated_video_once(directory, "video-review" + suffix, video, prompt))
+                if (not parent_valid
+                        or repair_request.get("json_mode") is not True
+                        or repair_ledger.get("attempts") != 1 or repair_ledger.get("attempt_limit") != 1
+                        or len(repair_ledger.get("history") or []) != 1):
+                    return False
+                if name.startswith("video-consistency-review"):
+                    prompt = _consistency_prompt(prompt)
             review = _verify_call(directory, name, expected_prompt=prompt,
                                   expected_media=video_name, expected_kind="video")
         if review != unit["review"]:

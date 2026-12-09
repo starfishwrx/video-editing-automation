@@ -624,6 +624,154 @@ class CatalogCutQcTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CUT_SOURCE_WINDOW_FRAME_COVERAGE_INCOMPLETE"):
                 qc._validate_render(scope, self.media[0])
 
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 2))
+    def test_truncated_sentence_has_one_structured_repair_bound_to_original_attempt(self):
+        current = qc._load_current(self.draft, self.task)
+        scope = qc._scope(self.task, current, [1], "sentence")
+        scope["end"] = 2000000
+        scope["windows"][0].update(target_end=2000000, source_end=2000000)
+        requests = []
+
+        def post(url, key, body, output, **kwargs):
+            requests.append(body)
+            output = Path(output)
+            if "response_format" not in body:
+                failure = {"ok": False, "http_status": 200, "error_code": "OUTPUT_TRUNCATED", "finish_reason": "length"}
+                save(output.with_suffix(".call.json"), {"schema": 1, "status": "failed", "attempts": 1,
+                     "attempt_limit": 2, "history": [failure], "last_result": failure,
+                     "identity": qc.vision_client._identity(url, body)})
+                return SimpleNamespace(ok=False, error_code="OUTPUT_TRUNCATED")
+            self.assertEqual(kwargs["max_attempts"], 1)
+            result = self.fake_post(url, key, body, output, **kwargs)
+            path = output.with_suffix(".call.json")
+            ledger = json.loads(path.read_text(encoding="utf-8"))
+            ledger.update(schema=1, attempts=1, attempt_limit=1)
+            save(path, ledger)
+            return result
+
+        cache = self.root / "repair-cache"
+        with mock.patch.object(qc, "_settings", return_value={"endpoint": "https://example.test", "key": "synthetic", "model": qc.MODEL}), \
+             mock.patch.object(qc, "_ensure_render", side_effect=self.fake_ensure), \
+             mock.patch.object(qc, "_render_proof_valid", return_value=True), \
+             mock.patch.object(qc, "_probe_video", return_value={"frames": 60, "duration": 2, "fps": 30}), \
+             mock.patch.object(qc.vision_client, "post_chat", side_effect=post):
+            result = qc._review(scope, cache)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual(len(requests), 2)
+            self.assertTrue(qc._verify_unit(result, cache))
+            self.assertEqual(qc._review(scope, cache), result)
+            self.assertEqual(len(requests), 2)
+            directory = cache / result["key"]
+            parent_path = directory / "video-review.call.json"
+            parent = json.loads(parent_path.read_text(encoding="utf-8"))
+            for update in ({"attempts": 2}, {"history": [{"ok": False, "http_status": 503,
+                                                        "error_code": "OUTPUT_TRUNCATED", "finish_reason": "length"}]},
+                           {"identity": "different-input"}):
+                save(parent_path, {**parent, **update})
+                self.assertFalse(qc._verify_unit(result, cache))
+            save(parent_path, parent)
+            repair_path = directory / "video-json-review.call.json"
+            repair = json.loads(repair_path.read_text(encoding="utf-8"))
+            save(repair_path, {**repair, "attempts": 2})
+            self.assertFalse(qc._verify_unit(result, cache))
+
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 2))
+    def test_contradictory_cached_verdict_gets_one_clarification_and_can_remain_fail(self):
+        scope = qc._scope(self.task, qc._load_current(self.draft, self.task), [1], "sentence")
+        scope["end"] = 2000000
+        scope["windows"][0].update(target_end=2000000, source_end=2000000)
+        prior = {"verdict": "fail", "kind": "numeric", "evidence": "readable_label",
+                 "observed": "规格标示清晰", "reason": "数量全部有对应证据",
+                 "supported_selling_points": ["20包"], "uncovered_selling_points": []}
+        self.assertFalse(qc._sentence_valid(prior, scope))
+        for verdict in ("pass", "fail"):
+            with self.subTest(verdict=verdict):
+                cache = self.root / ("consistency-" + verdict)
+                key = qc._digest(scope)
+                directory = cache / key
+                directory.mkdir(parents=True)
+                video = directory / "actual-cut.mp4"
+                self.fake_ensure(scope, directory, video)
+                prompt = qc._sentence_prompt(scope)
+                endpoint = "https://example.test"
+                save(directory / "video-review.request.json", {"model": qc.MODEL, "endpoint": endpoint,
+                     "kind": "video", "prompt": prompt, "media_file": video.name, "media_sha256": qc._file_hash(video)})
+                save(directory / "video-review.json", prior)
+                parent = {"schema": 1, "status": "success", "attempts": 1, "attempt_limit": 2,
+                          "history": [{"ok": True, "http_status": 200}],
+                          "identity": qc.vision_client._identity(endpoint + "/chat/completions", qc._body("video", prompt, video.read_bytes()))}
+                save(directory / "video-review.call.json", parent)
+                save(directory / "unit.json", {"scope": scope, "key": key, "status": "FAIL", "review": prior,
+                     "video_sha256": qc._file_hash(video), "video_file": video.name, "calls": ["video-review"], "short_frames": []})
+
+                def post(url, api_key, body, output, **kwargs):
+                    self.assertEqual(kwargs["max_attempts"], 1)
+                    self.assertEqual(body["response_format"], {"type": "json_object"})
+                    value = {**prior, "verdict": verdict,
+                             "uncovered_selling_points": ["对象不符"] if verdict == "fail" else []}
+                    save(Path(output), value)
+                    save(Path(output).with_suffix(".call.json"), {"schema": 1, "status": "success", "attempts": 1,
+                         "attempt_limit": 1, "history": [{"ok": True, "http_status": 200}],
+                         "identity": qc.vision_client._identity(url, body)})
+                    return SimpleNamespace(ok=True)
+
+                with mock.patch.object(qc, "_settings", return_value={"endpoint": endpoint, "key": "synthetic", "model": qc.MODEL}), \
+                     mock.patch.object(qc, "_ensure_render", side_effect=self.fake_ensure), \
+                     mock.patch.object(qc, "_render_proof_valid", return_value=True), \
+                     mock.patch.object(qc, "_probe_video", return_value={"frames": 60, "duration": 2, "fps": 30}), \
+                     mock.patch.object(qc.vision_client, "post_chat", side_effect=post) as request:
+                    result = qc._review(scope, cache)
+                    self.assertEqual(result["status"], verdict.upper())
+                    self.assertEqual(request.call_count, 1)
+                    self.assertTrue(qc._verify_unit(result, cache))
+                    self.assertEqual(qc._review(scope, cache), result)
+                    self.assertEqual(request.call_count, 1)
+                    self.assertTrue((directory / "pre-consistency.unit.json").is_file())
+                    self.assertEqual(json.loads((directory / "video-review.json").read_text(encoding="utf-8")), prior)
+                    save(directory / "video-review.call.json", {**parent, "attempts": 2})
+                    self.assertFalse(qc._verify_unit(result, cache))
+
+    def test_explicit_paper_groups_are_reviewed_and_remain_bound_to_cue_onset_policy(self):
+        from tools.acceptance import catalog_continuity as joint
+        task = {"category": "纸品", "product": "棉柔巾", "cue_aligned_scene_changes": True,
+                "editorial_groups": [{"indices": [1, 2], "action": "同一次抽取到展示结果"}]}
+        current = {"sentences": [{"index": 1, "text": "抽出一张", "start": 0, "end": 1000000},
+                                  {"index": 2, "text": "直接使用", "start": 1000000, "end": 2000000}],
+                   "cuts": [{"start": 0, "end": 2000000, "source_start": 0, "source_end": 2000000,
+                             "path": "synthetic", "sha256": "same"}], "script_sha256": "script"}
+        with mock.patch.object(qc, "_call") as request:
+            groups = joint.planned(task, current, [], self.root)
+            scopes = joint.scopes(task, current, groups)
+        request.assert_not_called()
+        self.assertEqual(scopes[0]["continuity_protocol"], "ordinary-narration-cue-onset-v2")
+        self.assertIn("从每句的起点检查", joint.prompt(scopes[0]))
+        self.assertEqual(joint.planned({"category": "纸品"}, current, [], self.root), [])
+
+    @mock.patch.object(qc, "_source_timing", new=lambda *_: qc._SourceClock(30, 3))
+    def test_actual_scene_change_after_new_cue_started_is_rejected(self):
+        task = dict(self.task, cue_aligned_scene_changes=True)
+        qc._load_current(self.draft, task)
+        path = self.draft / "draft_info.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["tracks"][0]["segments"][0]["target_timerange"]["duration"] = 1300000
+        data["tracks"][0]["segments"][1]["target_timerange"] = {"start": 1300000, "duration": 700000}
+        save(path, data)
+        qc._load_current(self.draft, self.task)
+        with self.assertRaisesRegex(ValueError, "SCENE_CHANGE_INSIDE_NARRATION_CUE"):
+            qc._load_current(self.draft, task)
+
+    def test_cue_scene_policy_allows_continuous_source_retiming_but_rejects_a_source_jump(self):
+        from tools.acceptance import catalog_continuity as joint
+        current = {"sentences": [{"start": 0, "end": 1000000}], "cuts": [
+            {"start": 0, "end": 600000, "source_start": 0, "source_end": 1000000, "sha256": "same"},
+            {"start": 600000, "end": 1000000, "source_start": 1000000, "source_end": 1400000, "sha256": "same"}]}
+        joint.validate_scene_boundaries({"cue_aligned_scene_changes": True}, current)
+        current["cuts"][1]["source_start"] = 1300000
+        with self.assertRaisesRegex(ValueError, "SCENE_CHANGE_INSIDE_NARRATION_CUE"):
+            joint.validate_scene_boundaries({"cue_aligned_scene_changes": True}, current)
+        with self.assertRaisesRegex(ValueError, "CUE_SCENE_POLICY_INVALID"):
+            joint.validate_scene_boundaries({"cue_aligned_scene_changes": "true"}, current)
+
     def test_short_frame_sheet_rejects_incomplete_decode(self):
         output = SimpleNamespace(returncode=0)
         (self.root / "short-frame-000.jpg").write_bytes(b"incomplete")
