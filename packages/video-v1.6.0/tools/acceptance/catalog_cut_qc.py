@@ -27,7 +27,7 @@ if str(_ORCHESTRATOR) not in sys.path:
 
 from orchestrator.runtime import draft_documents
 from orchestrator import rulepack
-from orchestrator.policy import catalog_points, sentence_visuals
+from orchestrator.policy import catalog_points, paper_claims, sentence_visuals
 from orchestrator.vision import vision_client
 from . import catalog_continuity
 
@@ -382,6 +382,10 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
                 scope.update(start=start, windows=_windows(current["cuts"], start, end))
         if package_action and not approved:
             scope["packaging_action_protocol"] = "weipin-packaging-action-v1"
+    if (kind == "sentence" and rulepack.detect_category(task)[0] == rulepack.CATEGORY_ZHIPIN
+            and any(fact.get("unit") in {"抽", "包"}
+                    for _, fact in paper_claims.requirements(sentences[0]["text"]))):
+        scope["quantity_layout"] = "full-frame-v1"
     return scope
 
 
@@ -810,6 +814,12 @@ def _partial_valid(value: Any, frames: list[dict]) -> bool:
 
 def _sentence_status(value: dict, scope: dict | None = None, partial: dict | None = None) -> str:
     status = {"pass": "PASS", "fail": "FAIL", "uncertain": "UNCERTIFIED"}[value["verdict"]]
+    if scope and scope.get("quantity_layout"):
+        layout = value.get("layout")
+        if layout == "split":
+            return "FAIL"
+        if layout != "full_frame":
+            return "FAIL" if status == "FAIL" else "UNCERTIFIED"
     visible_result = False
     if scope and scope.get("visual_targets"):
         if not _sentence_valid(value, scope):
@@ -1252,6 +1262,10 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
                   '"supported_selling_points":[],"matched_visual_targets":[],"uncovered_selling_points":[]}')
     prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(
         text=" / ".join(scope["texts"]), product=scope["product"])
+    if scope.get("quantity_layout"):
+        prompt += ("\n" + paper_claims.QUANTITY_LAYOUT
+                   + " 在 JSON 中加 layout，按实际画面填写 full_frame、split 或 uncertain。"
+                     "请分清连续硬切和同一帧里同时出现的两个镜头。")
     if scope.get("packaging_action_protocol"):
         prompt += ("\n如口播指定拆包或取出，核对剪口内能否看到袋口打开或物品离开包装。"
                    "只出现捏住封边、空等或准备拆的画面不能支持该动作。包装卖点可用完整包装或清晰封边的静态展示。")

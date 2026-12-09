@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261209-portrait-quantity 竖拍尺寸和数量镜头
+
+- status: OPEN
+- hits: 1
+- 手机原片的编码宽高和显示宽高可能相反。保留带旋转标记的完整素材时，剪映登记显示尺寸，接收旧稿时独立核对。多包合计用全屏硬切展示包数和单包规格，复核实际画面是否分屏。[纸品规则](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md)
+
 ### L-20261207-catalog-action-completion 实拍动作要落到可见结果
 
 - status: OPEN

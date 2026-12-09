@@ -82,7 +82,11 @@ class VideoMaterial:
                     else:
                         self.duration = 10 * 1000 * 1000
 
-                self.width, self.height = info.video_tracks[0].width, info.video_tracks[0].height
+                track = info.video_tracks[0]
+                self.width, self.height = track.width, track.height
+                # MediaInfo gives the coded dimensions even when the player rotates the image.
+                if float(getattr(track, "rotation", None) or 0) % 180 == 90:
+                    self.width, self.height = self.height, self.width
 
             elif postfix.lower() == ".gif":
                 import imageio

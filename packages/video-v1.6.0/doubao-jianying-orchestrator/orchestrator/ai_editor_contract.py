@@ -149,6 +149,7 @@ def policy_prompt(manifest: dict, *, include_presentation: bool = True) -> str:
         policy += "\n商品展示动作阶段策略：" + presentation.VERSION
     context = editorial_context(manifest)
     if context["category"] == "zhipin":
+        policy += "\n" + paper_claims.QUANTITY_LAYOUT
         policy += ("\n纸品按本句具体意思核对最终裁切。把口播中可以分别核验的规格和性能列为独立卖点。"
                    "层数、抽数看能读清的对应字样或可逐一数清的实物；口播说多包总抽数（如700抽）时，"
                    "同款单包包装可读整除该总数的单包抽数/PCS（如140PCS）可直接支持；"
