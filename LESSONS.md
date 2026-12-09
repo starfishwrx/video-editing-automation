@@ -7,6 +7,13 @@
 
 ## 新增条目
 
+### L-20261209-batch-openings 同款开头要放在一起播放
+
+- status: OPEN
+- hits: 1
+- 单条看起来顺畅，合在一起仍可能是同一布景和亮相动作。正常速度对看后，分别选沿用、原片重切或从素材表换同款场景。交长素材稿时再按预览版本核对原片时间坐标。
+- 操作与正反例见[同款批量返工与长素材交付](packages/video-v1.6.0/doubao-jianying-orchestrator/references/batch_rework.md)。
+
 ### L-20261209-reference-action-flow 从示例学动作组织，不照搬镜头配额
 
 - status: OPEN
