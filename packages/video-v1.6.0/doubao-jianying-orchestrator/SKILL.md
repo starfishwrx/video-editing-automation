@@ -17,6 +17,8 @@ description: 接收正常剪辑单、对已有剪映稿的定向返工及中断�
 
 收到“动作重复、卖点没对上”这类意见时，先连看目标句和前后两镜，记下观众已看过的动作。找能在原句时长内看清的一项具体表现，说明原片哪一刻能看到结果，再把新镜头接回原片试听。普通展示句可以通过[实验单句适配器](orchestrator/selection/directed_display.py)提交。相连动作和具体卖点句沿用各自的选镜与复核流程。
 
+用户提供示例成片时，按[参考成片学习与动作组句](references/reference_editing.md)拆出动作阶段、参数展示和语义切点，再映射到本单素材。保留原音轨做新旧试听对照，从实际落稿核对短动作和句首承接；通过预览后仍走正式冻结、独立QC与交付读回。
+
 规范性关键词见[要求用语与适用范围](references/requirement_levels.md)。MUST/MUST NOT用于既有硬约束，SHOULD用于方法偏好，MAY用于可选行为；默认参数及legacy历史规则保持各自范围。
 
 纸品生产规则见包根`docs/PAPER_PRODUCTION_RULES.md`：13类语义视觉合同共用于分析、AI选镜和独立QC；

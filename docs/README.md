@@ -10,6 +10,7 @@
 - [环境配置](../packages/video-v1.6.0/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
 - [贡献与分支约定](../CONTRIBUTING.md)：功能分支、PR、CI、tag/Release 的职责。
 - [字幕安全区与居中](subtitle-layout.md)：自动换行、位置保护、无头后端依赖和验证边界。
+- [参考成片学习与动作组句](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/reference_editing.md)：从示例拆动作、映射本单素材、试听新旧稿，以及预览到正式交付的边界。
 
 当前维护包是 `video-v1.6.0/`，实际版本读取[包内 VERSION](../packages/video-v1.6.0/VERSION)；1.5.4/1.5.5 隔离索引实验和更早版本保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
 下载包与生产安装分别核对，见根 README 的[版本与下载](../README.md#版本与下载)。

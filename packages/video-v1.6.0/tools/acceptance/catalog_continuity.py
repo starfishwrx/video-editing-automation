@@ -9,11 +9,28 @@ from orchestrator import rulepack
 from orchestrator.policy import continuity, sentence_visuals
 
 
+def validate_scene_boundaries(task, current):
+    enabled = task.get("cue_aligned_scene_changes", False)
+    if type(enabled) is not bool:
+        raise ValueError("CUE_SCENE_POLICY_INVALID")
+    if not enabled:
+        return
+    boundaries = {cue[key] for cue in current["sentences"] for key in ("start", "end")}
+    for left, right in zip(current["cuts"], current["cuts"][1:]):
+        continuous = (left["sha256"] == right["sha256"]
+                      and abs(left["source_end"] - right["source_start"]) <= 2_000
+                      and abs(left["end"] - right["start"]) <= 2_000)
+        if not continuous and not any(abs(right["start"] - point) <= 2_000 for point in boundaries):
+            raise ValueError("SCENE_CHANGE_INSIDE_NARRATION_CUE")
+
+
 def planned(task, current, experiments, cache, *, verify=False):
     from . import catalog_cut_qc as qc
 
     cues = current["sentences"]
-    if rulepack.detect_category(task)[0] != rulepack.CATEGORY_WEIPIN or len(cues) < 2:
+    category = rulepack.detect_category(task)[0]
+    explicit_paper = category == rulepack.CATEGORY_ZHIPIN and "editorial_groups" in task
+    if (category != rulepack.CATEGORY_WEIPIN and not explicit_paper) or len(cues) < 2:
         return []
     if "editorial_groups" in task:
         answer = {"groups": task["editorial_groups"]}
@@ -44,6 +61,9 @@ def scopes(task, current, groups, roles=()):
     for group in groups:
         item = qc._scope(task, current, group["indices"], "continuity")
         item["continuity_protocol"] = "ordinary-narration-v4"
+        if task.get("cue_aligned_scene_changes") is True:
+            item["continuity_protocol"] = "ordinary-narration-cue-onset-v2"
+            item["cue_aligned_scene_changes"] = True
         item["action"] = group["action"]
         item["members"] = []
         for index in group["indices"]:
@@ -65,6 +85,12 @@ def scopes(task, current, groups, roles=()):
 
 def prompt(scope):
     approval_rule = ""
+    onset_rule = ("本组要求句首即进入相应对象、参数或操作阶段；动作可以继续推进，结果不必在首帧完成。"
+                  "从每句的起点检查 fit，不能只因后半句才出现所需画面就判 yes。"
+                  "同一个清楚结果可自然承接后句；新的参数在同一画面中已清楚可见时无需强行换镜。"
+                  "普通促销或购买号召允许同商品贴切展示，不要求促销/CTA画面展示价格。"
+                  "新的具体数量、明确性能和数值比较仍须可看清的对应证据，不能当作普通收尾省略。"
+                  if scope.get("cue_aligned_scene_changes") is True else "")
     if any("approved_visual" in member for member in scope["members"]):
         approval_rule = ("带 approved_visual 的句子，按这项事先确认的画面要求核对部位和动作。"
                          "画面清楚符合时 fit 为 yes，数字未实测只记入观察；动作缺失仍不可通过。")
@@ -83,7 +109,7 @@ def prompt(scope):
             "后句如提出新的具体部位、动作或实验，必须在它自己的时间范围看得见。"
             "整组中若选择了拆包、掀盖或从包装中取出，应看到打开或取出后的结果。只捏封边、等待或还未打开就切走，判该动作不完整。"
             "只有看见同款外包装、镜头重播或只用口播补出动作不能通过。按实际观察判断，计划仅供识别叙事目的。"
-            + approval_rule + "\n组意：" + scope["action"] + "\n口播与时间：" + json.dumps(scope["members"], ensure_ascii=False)
+            + approval_rule + onset_rule + "\n组意：" + scope["action"] + "\n口播与时间：" + json.dumps(scope["members"], ensure_ascii=False)
             + '\n每句分两栏回答。fit 仅回答该句时段内“上述有关的镜头、实物状态或等价表达出现在画面中吗？”'
               '看到相应状态即 yes，缺少该状态为 no，画面本身难辨为 uncertain。'
               'limits 单列镜头无法验证的性能、使用人群或体感。看到约定的展示而无法实证性能时，两栏可同时是 yes 和有局限。'
