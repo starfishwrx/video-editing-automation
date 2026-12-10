@@ -49,7 +49,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 
 > 第六句又切回了开头的机位。换成能看清商品正面的镜头，保留原配音和其他句子。
 
-把这类意见连同父稿、原匹配报告和音轨交给编排 Skill。它先连看目标句和前后镜头，再在本单素材里找能支撑原句的具体画面。普通展示句可用实验入口指定原片起止时间，在草稿副本上重切。前后句共用一个动作时，按确认的句子范围联动复剪。交回时标明改了哪几秒、保留了哪些音画、独立质检结果，以及仍需审片人判断的画面。[编排 Skill](packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md)
+把这类意见连同父稿、原匹配报告和音轨交给对应品类的剪辑 Skill。卫品使用[卫品剪辑](packages/video-v1.6.0/weipin-video-editing/SKILL.md)，纸品及通用商品沿用编排 Skill。它先连看目标句和前后镜头，再在本单素材里找能支撑原句的具体画面。普通展示句可用实验入口指定原片起止时间，在草稿副本上重切。前后句共用一个动作时，按确认的句子范围联动复剪。交回时标明改了哪几秒、保留了哪些音画、独立质检结果，以及仍需审片人判断的画面。[编排 Skill](packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md)
 
 一次历史试单里，审片人对两版单句修改都要求返工，随后认可了五句联动复剪的结果。独立质检仍认为其中一句缺少湿水画面的证据。整片首稿通过率的变化还需要同批对照验证。[实验方案](docs/plans/20261117-skill-refactor-experiment.md) · [试剪记录](docs/working.md#2026-11-18)
 

@@ -1,6 +1,6 @@
 ---
 name: jianying-editor
-description: Create and inspect editable Jianying drafts through the bundled JyProject wrapper, including media, audio, captions, and safe Windows setup; route end-to-end manifest builds to doubao-jianying-orchestrator.
+description: Create and inspect editable Jianying drafts through the bundled JyProject wrapper, including media, audio, captions, and safe Windows setup.
 ---
 
 # Jianying Editor
@@ -22,8 +22,8 @@ matching successful run, and creates a new project through the bundled writer.
 - MUST keep audio inside its matching video/full-timeline boundary; MUST NOT leave trailing narration after the picture ends.
 - MUST check the saved draft for readable media, valid timing and visible subtitles before reporting success. Source hashes or receipt signatures do not prove these results; MUST NOT report actual playback or editing acceptance without observing it.
 - SHOULD reuse valid cached metadata and generated assets, avoiding unnecessary probes or TTS synthesis. Frozen-run recovery MUST also obey its input-identity and stage-budget contract.
-- For end-to-end generation, MUST hand the manifest to the sibling
-  `doubao-jianying-orchestrator` and run `run.py build`. This skill supplies
+- For end-to-end generation, follow the category skill below and use the shared
+  `doubao-jianying-orchestrator/run.py build` manifest entry point. This skill supplies
   the writer API; it is not a fallback writer for agent-created JSON.
 - `byted-mediakit` MAY assist with understanding or audio processing, but MUST NOT
   create, install, copy, or patch JianYing draft JSON.
@@ -44,7 +44,7 @@ matching successful run, and creates a new project through the bundled writer.
   values after saving. Paper defaults use pixel coordinates from the paper rules:
   `Y=-528` becomes `-0.55` at 1080×1920 (`-528 / (1920 / 2)`).
 
-For the end-to-end manifest workflow, use the sibling `doubao-jianying-orchestrator` skill. Advanced delivery/recovery notes live under `../doubao-jianying-orchestrator/references/`; this editor package has no separate `rules/` or `references/` tree.
+For end-to-end editing, follow [卫品剪辑](../weipin-video-editing/SKILL.md) for menstrual hygiene products and [纸品与通用剪辑](../doubao-jianying-orchestrator/SKILL.md) for paper and other products. Advanced delivery/recovery notes live under `../doubao-jianying-orchestrator/references/`; this editor package has no separate `rules/` or `references/` tree.
 
 When reviewing a generated draft, require a separate BGM audio track when BGM
 was selected, a narration track for generated/file voiceover, and a subtitle

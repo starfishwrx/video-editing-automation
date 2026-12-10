@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 519,
+  "file_count": 520,
   "files": [
     {
       "path": ".gitignore"
@@ -1564,6 +1564,9 @@
     },
     {
       "path": "uv.lock"
+    },
+    {
+      "path": "weipin-video-editing/SKILL.md"
     }
   ],
   "release_id": "video-v1.6.0",

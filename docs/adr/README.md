@@ -37,3 +37,5 @@
 - [0016 入库时核对动作时间，按口播时长查表选镜并核对邻镜证据](0016-window-catalog.md)
 
 - [0018 历史源码包保留在 Git 历史](0018-historical-package-archive.md)
+
+- [0019 按商品品类选择剪辑技能](0019-editing-skills-by-category.md)

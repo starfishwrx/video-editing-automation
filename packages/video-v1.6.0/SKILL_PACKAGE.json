@@ -8,7 +8,8 @@
   },
   "components": [
     "jianying-editor",
-    "doubao-jianying-orchestrator"
+    "doubao-jianying-orchestrator",
+    "weipin-video-editing"
   ],
   "runtime": "windows",
   "entrypoint": "doubao-jianying-orchestrator/run.py",
