@@ -131,17 +131,14 @@ class CatalogCutQcTests(unittest.TestCase):
             with mock.patch.object(qc, "_verify_unit", side_effect=invalid_then_timeout):
                 self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task,
                                                   report_dir=self.report_dir), "UNCERTIFIED")
-            self.assertEqual(len(self.calls), 3)
-            plan = {"roles": first["group_roles"], "groups": first["group_coverage"]}
-            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
-                second = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(len(self.calls), 2)
+            second = qc.check(self.draft, self.task, self.report_dir)
             self.assertEqual(second["status"], "FAIL")
-            self.assertEqual(len(self.calls), 3)
+            self.assertEqual(len(self.calls), 2)
             self.media[0].write_bytes(b"edited-media")
             self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
-            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
-                changed = qc.check(self.draft, self.task, self.report_dir)
-            self.assertEqual(len(self.calls), 4)
+            changed = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(len(self.calls), 3)
             self.assertEqual(changed["status"], "FAIL")
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
@@ -290,6 +287,28 @@ class CatalogCutQcTests(unittest.TestCase):
             self.assertEqual(qc.report_status(report, draft=self.draft, task=task, report_dir=self.report_dir), "FAIL")
             report["group_coverage"] = [[1]]
             self.assertEqual(qc.report_status(report, draft=self.draft, task=task, report_dir=self.report_dir), "UNCERTIFIED")
+
+    def test_only_hygiene_tasks_get_experiment_review(self):
+        current = {"sentences": [{"text": "这款能吸三倍水", "start": 0, "end": 1000000}],
+                   "script_sha256": "fixture", "cuts": [
+                       {"start": 0, "end": 1000000, "source_start": 0, "source_end": 1000000,
+                        "path": "product.mp4", "sha256": "fixture"}]}
+        failed = {"verdict": "fail", "observed": "倒了水"}
+        cases = [
+            ({"product": "厨房纸"}, False),
+            ({"category": "纸品", "product": "卫生巾"}, False),
+            ({"category": "general", "product": "卫生巾"}, False),
+            ({"product": "示例"}, False),
+            ({"product": "卫生巾"}, True),
+            ({"category": "卫品", "product": "示例"}, True),
+        ]
+        for task, expected in cases:
+            with self.subTest(task=task):
+                scope = qc._scope(task, current, [1], "sentence")
+                self.assertEqual(qc._uses_weipin_groups(task), expected)
+                self.assertEqual("另由整组核验" in qc._sentence_prompt(scope), expected)
+                self.assertEqual(qc._partial_applicable(failed, scope), expected)
+                self.assertEqual("另由整组核验" in qc._short_prompt(scope, []), expected)
 
     def test_absorption_group_uses_semantics_and_covers_explicit_statement(self):
         sentences = [{"index": i, "text": t} for i, t in enumerate(

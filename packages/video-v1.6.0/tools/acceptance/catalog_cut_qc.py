@@ -36,13 +36,14 @@ MODEL = "qwen3.8-flash"
 FPS = 10
 RENDER_FPS = 30
 PHASES = ("pour", "absorb", "press", "lift", "result")
-SENTENCE_PROMPT = """你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面；不要相信选镜理由、猜测未出现的动作或根据口播补全画面。
+_SENTENCE_TEMPLATE = """你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面；不要相信选镜理由、猜测未出现的动作或根据口播补全画面。
 原文：{text}
 商品：{product}
-先判断原句性质。主观轻薄、柔软、舒适、一般介绍和普通促销或购买号召允许同商品贴切展示，不要求强造实验，也不要求促销/CTA画面展示价格。具体数量、明确性能和数值比较必须有可看清的对应证据，包装可读标称仅支持对应标称，不得从包装推断功能实验；不能从普通画面推断具体倍数或秒数。一个句子包含多个具体卖点时，至少一个具体卖点有实际证据即可通过，其他卖点必须列出未覆盖，绝不能宣称全部已经证明；具体卖点零支持则 fail。单独只有一个明确数量、性能或数值比较时须有对应证据。吸收/反渗实验完整性另由整组核验，不要求本句重复完整实验。
+先判断原句性质。主观轻薄、柔软、舒适、一般介绍和普通促销或购买号召允许同商品贴切展示，不要求强造实验，也不要求促销/CTA画面展示价格。具体数量、明确性能和数值比较必须有可看清的对应证据，包装可读标称仅支持对应标称，不得从包装推断功能实验；不能从普通画面推断具体倍数或秒数。一个句子包含多个具体卖点时，至少一个具体卖点有实际证据即可通过，其他卖点必须列出未覆盖，绝不能宣称全部已经证明；具体卖点零支持则 fail。单独只有一个明确数量、性能或数值比较时须有对应证据。{group_guidance}
 只返回 JSON：{{"verdict":"pass|fail|uncertain","kind":"experience|cta|display|claim|numeric","observed":"具体可见画面","reason":"判断理由","evidence":"display|readable_label|visible_action|none","supported_selling_points":["有实际证据的具体卖点"],"uncovered_selling_points":["本句没有证据的其他具体卖点"]}}。没有卖点时两个数组可为空。画面不清填 uncertain。"""
-SENTENCE_PROMPT_LEGACY = SENTENCE_PROMPT
-SENTENCE_PROMPT += "\n卫品吸水口播中的‘几秒吸完’及带秒数的瞬吸按吸收快的定性表达处理；真实画面须看到倒液后吸收，具体秒数没有计时证据须列未覆盖，但不以秒数达标作为验收门槛。"
+SENTENCE_PROMPT_COMMON = _SENTENCE_TEMPLATE.replace("{group_guidance}", "")
+SENTENCE_PROMPT_LEGACY = _SENTENCE_TEMPLATE.replace("{group_guidance}", "吸收/反渗实验完整性另由整组核验，不要求本句重复完整实验。")
+SENTENCE_PROMPT = SENTENCE_PROMPT_LEGACY + "\n卫品吸水口播中的‘几秒吸完’及带秒数的瞬吸按吸收快的定性表达处理；真实画面须看到倒液后吸收，具体秒数没有计时证据须列未覆盖，但不以秒数达标作为验收门槛。"
 GROUP_PROMPT = """你是独立成片实验质检员。视频是以下相邻句在当前剪映时间线实际播放的合成画面，剪切、顺序和倍速均按实际稿；画面不是原素材全集。原句：{text}
 仅依据视频，确认同一片产品、同一次实验依次看到倒液 pour、液体减少并被吸收 absorb、纸巾接触并按压 press、纸巾离开巾体 lift、抬起后纸巾本身是否沾液 result。已染色画面不能推测之前有倒液，手掌不能代替纸巾，巾体液体不能当成纸巾结果。无法确定属于同一次实验时 same_experiment=false。剪接不必然否定，但必须有可见根据。吸收过程可与倒液重叠；按压必须晚于倒液和吸收，提起和结果必须接续。描述实际事实、遮挡和缺失，无法看到的阶段不要编造。
 只返回 JSON：{{"verdict":"complete|incomplete|uncertain","same_experiment":true,"observation":"事实及缺口","tissue_outcome":"clean|stained|uncertain","phases":[{{"kind":"pour|absorb|press|lift|result","start_s":0.0,"end_s":0.1,"observation":"具体可见事实"}}]}}。每阶段时间为视频内秒数，缺失阶段从数组省略。"""
@@ -337,8 +338,12 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
             "script_sha256": current["script_sha256"], "product": str(task.get("product") or ""),
             "indices": indices, "texts": [s["text"] for s in sentences],
             "start": start, "end": end, "windows": windows}
+    category = rulepack.detect_category(task)[0]
+    # Preserve existing hygiene receipts. Other categories use distinct sentence evidence.
+    if kind == "sentence" and category != rulepack.CATEGORY_WEIPIN:
+        scope["category"] = category
     if (kind == "sentence" and roles and "visual_targets" in roles[indices[0] - 1]
-            and rulepack.detect_category(task)[0] == rulepack.CATEGORY_WEIPIN):
+            and category == rulepack.CATEGORY_WEIPIN):
         role = roles[indices[0] - 1]
         spoken = sentences[0]["text"]
         scope["visual_targets"] = role["visual_targets"]
@@ -385,7 +390,7 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
                 scope.update(start=start, windows=_windows(current["cuts"], start, end))
         if package_action and not approved:
             scope["packaging_action_protocol"] = "weipin-packaging-action-v1"
-    if (kind == "sentence" and rulepack.detect_category(task)[0] == rulepack.CATEGORY_ZHIPIN
+    if (kind == "sentence" and category == rulepack.CATEGORY_ZHIPIN
             and any(fact.get("unit") in {"抽", "包"}
                     for _, fact in paper_claims.requirements(sentences[0]["text"]))):
         scope["quantity_layout"] = "full-frame-v1"
@@ -755,7 +760,7 @@ def _semantic_plan(cache_root: Path, current: dict, visual_rules: Sequence[str] 
 
 
 def _uses_weipin_groups(task: dict) -> bool:
-    return rulepack.detect_category(task)[0] != "zhipin"
+    return rulepack.detect_category(task)[0] == rulepack.CATEGORY_WEIPIN
 
 
 def _verified_roles(cache_root: Path, current: dict, task: dict, report: dict) -> list[dict]:
@@ -809,7 +814,8 @@ def _sentence_valid(value: Any, scope: dict | None = None, *, allow_inconsistent
 
 def _partial_applicable(value: dict, scope: dict) -> bool:
     text = "".join(scope["texts"])
-    return (value["verdict"] == "fail" and bool(re.search(r"(?:\d+|[一二三四五六七八九十]+)倍", text))
+    return (scope.get("category", rulepack.CATEGORY_WEIPIN) == rulepack.CATEGORY_WEIPIN
+            and value["verdict"] == "fail" and bool(re.search(r"(?:\d+|[一二三四五六七八九十]+)倍", text))
             and bool(re.search(r"能吸|吸得|吸得进|可吸", text))
             and bool(re.search(r"倒|倾倒", value["observed"])))
 
@@ -1276,7 +1282,10 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
                 + '\n输出JSON：{"verdict":"pass|fail|uncertain","kind":"claim","observed":"实拍动作次序和部位",'
                   '"reason":"与要求逐项对照","evidence":"visible_action|readable_label|display|none",'
                   '"supported_selling_points":[],"matched_visual_targets":[],"uncovered_selling_points":[]}')
-    prompt = (SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT).format(
+    template = SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT
+    if scope.get("category", rulepack.CATEGORY_WEIPIN) != rulepack.CATEGORY_WEIPIN:
+        template = SENTENCE_PROMPT_COMMON
+    prompt = template.format(
         text=" / ".join(scope["texts"]), product=scope["product"])
     if scope.get("quantity_layout"):
         prompt += ("\n" + paper_claims.QUANTITY_LAYOUT
