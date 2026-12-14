@@ -1,10 +1,12 @@
 import copy
 import json
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from .. import ai_editor_contract as identity
 from ..media import action_frames
 from ..media.temporal_samples import guard_outputs,guard_paths,validate as validate_samples
+from ..runtime.file_safety import atomic_write_text, file_lock
 from ..selection import ai_editor
 from ..selection.experiment_events import compile_events
 from .experiment_motion_review import PROTOCOL,prepare_review,window_video
@@ -90,6 +92,100 @@ def chain_format_error(exc):
     return any(code in text for code in CHAIN_FORMAT_ERRORS)
 
 
+def _chain_reask_once(member_target, request_target, prompt, sheet):
+    """Reserve one format reask per member across restarts and variants.
+
+    An interrupted or changed request is not sent again under a new identity.
+    A completed response can be reused only when the original request and
+    current model route still match; cache-only mode cannot contact a provider.
+    """
+    member_target, request_target = Path(member_target), Path(request_target)
+    detail = member_target.with_name(member_target.stem + '-detail.json')
+    candidates = [base.with_name(base.stem + suffix + '.json')
+                  for base in (member_target, detail)
+                  for suffix in ('-format-reask', '-prefix-reask')]
+    if request_target not in candidates:
+        raise ValueError('EXPERIMENT_EVENTS_REASK_TARGET_INVALID')
+    ledger = member_target.with_name(member_target.stem + '-chain-reask.ledger.json')
+    reservation = {'schema': 'experiment-chain-reask-v1', 'target': request_target.name,
+                   'prompt_sha256': identity.digest(prompt),
+                   'image_sha256': identity.file_sha256(sheet)}
+    with file_lock(ledger, timeout=7200):
+        if ledger.exists():
+            try:
+                previous = json.loads(ledger.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                raise ValueError('EXPERIMENT_EVENTS_REASK_LEDGER_INVALID') from None
+            if previous != reservation:
+                raise ValueError('EXPERIMENT_EVENTS_REASK_BUDGET_EXHAUSTED')
+            return ai_editor._call(prompt, request_target, sheet, cache_only=True)
+        # Old versions had no shared reservation. Any earlier variant consumes
+        # this member's format reask; only the exact cached request may resume.
+        present = [path for path in candidates if any(path.with_suffix(suffix).exists()
+                   for suffix in ('.json', '.request.json', '.prompt.txt'))]
+        if present and (len(present) != 1 or present[0] != request_target):
+            raise ValueError('EXPERIMENT_EVENTS_REASK_BUDGET_EXHAUSTED')
+        atomic_write_text(ledger, json.dumps(reservation, ensure_ascii=False, sort_keys=True))
+        if present:
+            return ai_editor._call(prompt, request_target, sheet, cache_only=True)
+        return ai_editor._call(prompt, request_target, sheet)
+
+
+def pour_prefix_relook_ids(row, member):
+    """Select a bounded, dense actual-frame look before a doubtful pour start.
+
+    A context prefix is not proof that pouring had not already begun. Never
+    discard it as formatting; sample the original member from its start and
+    ask again, or leave the experiment blocked when dense coverage is too big.
+    """
+    if not isinstance(row, dict) or row.get('verdict') != 'observed' or row.get('coverage') != 'complete_pour':
+        return None
+    if not isinstance(member, dict) or member.get('part') != 'A':
+        return None
+    events, window, bounds = row.get('events'), row.get('effective_window_frame_ids'), member.get('window_frame_ids')
+    if (not isinstance(events, list) or len(events) != 3 or not all(isinstance(e, dict) for e in events)
+            or [e.get('kind') for e in events] != ['context', 'pour', 'absorb']
+            or not isinstance(window, list) or len(window) != 2
+            or not isinstance(bounds, list) or len(bounds) != 2
+            or any(type(n) is not int for n in [*window, *bounds])):
+        return None
+    left, right = bounds
+    window_start, end = window
+    context, pour, absorb = events
+    numbers = [context.get('first_frame'), context.get('last_frame'), pour.get('first_frame'),
+               pour.get('last_frame'), absorb.get('first_frame'), absorb.get('last_frame')]
+    if (any(type(n) is not int for n in numbers) or not left <= window_start <= end <= right
+            or not left <= numbers[0] <= numbers[1] < numbers[2] <= end
+            or window_start not in (numbers[0], numbers[2])
+            or numbers[1] + 1 != numbers[2]
+            or not numbers[2] <= numbers[3] < numbers[4] <= end
+            or numbers[3] + 1 != numbers[4] or numbers[5] != end):
+        return None
+    start = numbers[2]
+    frames = (member.get('samples') or {}).get('frames')
+    if not isinstance(frames, list) or left < 0 or right >= len(frames):
+        return None
+    pts = [f.get('pts_us') if isinstance(f, dict) else None for f in frames]
+    if (any(type(t) is not int for t in pts[left:right + 1])
+            or any(a >= b for a, b in zip(pts[left:right], pts[left + 1:right + 1]))):
+        return None
+    # Cover the previously reported pour through 0.5 seconds after its end,
+    # not just its doubtful start. Refuse an overlong or sparse source clock.
+    reported_end = numbers[3]
+    stop = min(right, bisect_left(pts, pts[reported_end] + 500_000, lo=reported_end, hi=right + 1))
+    if pts[stop] - pts[left] > 8_000_000:
+        return None
+    dense = [left]
+    while dense[-1] < stop:
+        nxt = min(stop, bisect_right(pts, pts[dense[-1]] + 250_000, lo=dense[-1] + 1, hi=stop + 1) - 1)
+        if nxt <= dense[-1]:
+            return None
+        dense.append(nxt)
+    tail = {round(start + i * (end - start) / 7) for i in range(8)}
+    selected = sorted(set(dense) | tail | {start, end})
+    return selected if len(selected) <= 48 else None
+
+
 def _chain_note(exc):
     return ("\n上次事件链未通过：" + str(exc)
             + "。events必须从有效窗口第一帧连续铺到最后一帧，下一段first_frame等于上一段last_frame+1。"
@@ -128,10 +224,16 @@ def review(manifest,pair,output,*,focus='complete_pour',ffmpeg='ffmpeg',ffprobe=
         guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']],
             output.with_name(output.stem+'-'+part+'-detail.json'),
             ('.jpg','.prompt.txt','.request.json','.facts.json','.candidate.json'))
+        ledger=output.with_name(output.stem+'-'+part+'-chain-reask.ledger.json')
+        guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']], ledger)
+        guard_paths([pair['sheet']['path'],pair['input_binding']['file']['path']], Path(str(ledger)+'.lock'))
     for samples in [m['samples'] for m in pair['members']]:
         for part in ('A','B'):
             guard_outputs(samples,output.with_name(output.stem+'-'+part+'-detail.json'),
                 ('.jpg','.prompt.txt','.request.json','.facts.json','.candidate.json'))
+            ledger=output.with_name(output.stem+'-'+part+'-chain-reask.ledger.json')
+            guard_outputs(samples,ledger)
+            guard_outputs(samples,Path(str(ledger)+'.lock'))
     observations=[];facts=[]
     for member in pair['members']:
         reasked={'done':False}
@@ -163,18 +265,40 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
             save(target.with_suffix('.candidate.json'),row)
             if row.get('coverage')!=coverage:raise ValueError('EXPERIMENT_EVENTS_COVERAGE_CHANGED')
             return bool(compile_events(row,member))
-        def chain_or_reask(row, ask_prompt, ask_target, ask_sheet):
+        def chain_or_reask(row, ask_prompt, ask_target, ask_sheet, shown, member_target=target):
             try:
                 validate(row)
-                return row
+                return row, shown
             except ValueError as exc:
+                prefix_ids = (pour_prefix_relook_ids(row, member)
+                              if frames_only and str(exc) == 'EXPERIMENT_EVENTS_CHAIN_REQUIRED' else None)
+                if prefix_ids is not None and not reasked['done']:
+                    reasked['done'] = True
+                    target = ask_target.with_name(ask_target.stem + '-prefix-reask.json')
+                    guard_paths([pair['sheet']['path'], pair['input_binding']['file']['path']], target,
+                                ('.jpg', '.prompt.txt', '.request.json', '.candidate.json'))
+                    for samples in [m['samples'] for m in pair['members']]:
+                        guard_outputs(samples, target, ('.jpg', '.prompt.txt', '.request.json', '.candidate.json'))
+                    sheet = _frame_sheet(member, prefix_ids, target, ffmpeg=ffmpeg, ffprobe=ffprobe, font_path=font_path)
+                    retry_prompt = (prompt + '\n上次倒液起点未确认；本图密集展示了之前的完整前段。'
+                        '重新查找液体首次实际流入到倒液完成，不能把已经开始的倒液归为背景，'
+                        '杯子入镜或倾斜但看不到液流/液滴接触巾体，不是倒液开始；杯子仍在倒液不能当作已经离开。'
+                        '也不能直接沿用旧起点；若遮挡或无法确认完整开始和结束，返回uncertain。'
+                        '有效窗口从完整倒液开始，A的events仅包含pour和absorb。边界只选本图展示编号。'
+                        + json.dumps({'shown_frame_ids': prefix_ids}, ensure_ascii=False))
+                    retried = _chain_reask_once(member_target, target, retry_prompt, sheet)
+                    validate(retried)
+                    if unshown_boundaries(retried, prefix_ids):
+                        raise ValueError('EXPERIMENT_EVENTS_BOUNDARY_NOT_SHOWN')
+                    return retried, prefix_ids
                 if reasked['done'] or not chain_format_error(exc):
                     raise
                 reasked['done']=True
-                retried=ai_editor._call(ask_prompt+_chain_note(exc),
-                    ask_target.with_name(ask_target.stem+'-format-reask.json'), ask_sheet)
+                retried=_chain_reask_once(member_target,
+                    ask_target.with_name(ask_target.stem+'-format-reask.json'),
+                    ask_prompt+_chain_note(exc), ask_sheet)
                 validate(retried)
-                return retried
+                return retried, shown
         if frames_only:
             left,right=member['window_frame_ids']
             anchors={round(left+i*(right-left)/15) for i in range(16)}
@@ -183,7 +307,7 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
             frames_prompt=(prompt+'\n本次为实际顺序源帧，未提供连续视频；边界只使用已展示编号。'
                 '中间段last_frame按规则等于下一段first_frame-1。'+json.dumps({'shown_frame_ids':shown}))
             row=ai_editor._call(frames_prompt,target,sheet)
-            row=chain_or_reask(row, frames_prompt, target, sheet)
+            row,shown=chain_or_reask(row, frames_prompt, target, sheet, shown)
             row,settled=settle_boundaries(row,shown,validate,lambda missing,p=frames_prompt,t=target,s=sheet,sh=shown:
                 ai_editor._call(p+_reask_note(missing,sh),t.with_name(t.stem+'-reask.json'),s))
             if settled:save(target.with_name(target.stem+'-boundary.json'),settled)
@@ -201,7 +325,7 @@ complete_pour须保留倒液的开始和完成；absorption_focus允许从实际
         detail_prompt=prompt+'\n依据本次实际编号帧校正以下视频事件边界。边界必须使用本图实际展示的编号；中间状态不能从旧描述推断。'+json.dumps(
             {'video_observation':row,'shown_frame_ids':ids},ensure_ascii=False)
         refined=ai_editor._call(detail_prompt,target,sheet)
-        refined=chain_or_reask(refined, detail_prompt, target, sheet)
+        refined,ids=chain_or_reask(refined, detail_prompt, target, sheet, ids)
         refined,settled=settle_boundaries(refined,ids,validate,lambda missing,p=detail_prompt,t=target,s=sheet,sh=ids:
             ai_editor._call(p+_reask_note(missing,sh),t.with_name(t.stem+'-reask.json'),s))
         if settled:save(target.with_name(target.stem+'-boundary.json'),settled)

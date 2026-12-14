@@ -68,3 +68,5 @@ uv run --frozen python -m tools.extract_voice_catalog --cache-root $voiceCache -
 保留TTS在选镜前先准备固定句长的响度结果，保存在内部 _paper_fixed_narrations 映射，选择与写稿消费同一文件；响度禁用则保持原件。恢复已冻结句长不自动缩短、重新合成或再次变速。最终资产不重复归一；检查后字节变化阻断。旧音轨仍超限时明确要求重排，保留旧选镜和原件。
 
 连续尾静音不能包含静音结束后重新出现的有声尾音；FFmpeg零起点日志异常仅允许由明确结束时间及静音时长恢复。检测故障与真实超限分别分类，详见 [ADR 0010](../adr/0010-final-narration-gate.md)。采样能量保护不能代替首尾听审。
+
+纸品按 1 帧目标拼接，实际连续静音按 10 帧上限验收。丢失测量结果时不能认证。依据见 [ADR 0010 的 2026-12-14 调整](../adr/0010-final-narration-gate.md)。

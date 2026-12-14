@@ -40,3 +40,7 @@
 ## 证据
 
 [RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
+
+## 2026-12-14 补充 · 仅后台建稿（已采纳）
+
+部分工作站只有可写草稿目录，没有原生后端。显式设置 `JY_BACKGROUND_DRAFTS_ONLY=1` 时，预检和写稿统一用 `legacy`，与显式 `headless` 冲突则停止。未设置时沿用原有后端选择和兼容回退。后台模式无法使用原生写稿器特有的能力，独立验收和交付条件维持一致。两道检查均见 `test_default_headless.py`。

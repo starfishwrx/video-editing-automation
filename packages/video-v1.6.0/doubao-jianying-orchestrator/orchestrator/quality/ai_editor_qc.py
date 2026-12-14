@@ -67,7 +67,28 @@ def source_matches_receipt(actual_path: str, expected: dict, prepared_sources=No
         return False
 
 
-def prompt(claims: list[dict], frame_count: int) -> str:
+def _experiment_frame_ranges(claims, approved, frame_labels):
+    """Map actual sheet labels to the physical cut whose content must be checked."""
+    labels = {}
+    for label in frame_labels:
+        match = re.match(r"S(\d+) P(\d+) F(\d+) @", label)
+        if match:
+            sentence, part, frame = map(int, match.groups())
+            labels.setdefault((sentence, part), []).append(f"F{frame:02d}")
+    mapping = []
+    for local in approved:
+        claim = claims[local - 1]
+        group = claim["ai_segment"]["continuity_group"]
+        member = next(m for m in group["input"]["members"] if m["index"] == claim["index"])
+        for part, cut in enumerate(member["parts"], 1):
+            frames = labels.get((local, part), [])
+            phase = cut.get("experiment_phase")
+            if frames and phase:
+                mapping.append(f"S{local:02d} P{part} {phase} 可用编号：{' '.join(frames)}")
+    return mapping
+
+
+def prompt(claims: list[dict], frame_count: int, *, frame_labels=()) -> str:
     mapping = "\n".join(f"S{i:02d}: 商品={c.get('product', '')}；口播={c['claim']}；建议用途={c.get('sentence_kind', '')}；物理片段数={c.get('slots', 1)}"
                         for i, c in enumerate(claims, 1))
     for i, claim in enumerate(claims, 1):
@@ -119,12 +140,20 @@ def prompt(claims: list[dict], frame_count: int) -> str:
                     "result（看清提起后的纸面是否沾液）。每个事件写成对象，例如"
                     '{"event":"pour","frames":[2,3]}，frames 填本句附图上实际支持该事件的 F 编号。'
                     "倒液要有两帧清楚看到液体正在倒下，吸收要有不同帧看到液体状态发生变化。"
-                    "absorb事件另填outcome=receding（看见液体减少）|unchanged|uncertain。"
+                    "换句后 F 编号从 1 开始，只填本句且对应实际阶段的 P 片段上的 F 编号。"
+                    "只在同一物理片段实见液体变化时列 absorb 并填 outcome=receding（看见液体减少）。"
+                    "若某句只是连续承接实验中的稳定状态，按实描述并省略该段的 absorb 事件。"
+                    "同组其他切片已清楚呈现吸收变化时，该句作为连续承接可以正常匹配。"
                     "result事件另填outcome=clean_tissue|stained_tissue|uncertain，按提起纸巾上的液体判断；"
                     "并按本组口播所主张的纸面结果填expected=clean_tissue|stained_tissue|inspect，"
                     "仅要求查看且不主张具体结论时才填inspect。每项都列出能确认的所有F编号。"
                     "纸巾提起后，标出纸面结果仍清晰的最早与最晚 F 编号。"
                     "单张倒液图、举杯准备、已湿的静止巾面不能证明倒液过程。没看到写空数组，observed写具体所见。")
+        ranges = _experiment_frame_ranges(claims, approved, frame_labels)
+        if ranges:
+            mapping += ("\n以下是每个动作允许引用的实际帧号。阶段名仅定位画面，须独立核实该动作；"
+                        "禁止跨行使用 F 编号或把 result 帧填给 lift。若看见实际按压或提纸，"
+                        "逐句明确写出『纸巾按压巾体』或『提起纸巾』，纸面结果另述。\n" + "\n".join(ranges))
     event_field = '"visible_experiment_events":[],' if approved else ""
     return policy + f"""
 你是独立成片审稿人，这是全新调用，不知道选镜器的结论。仅根据最终切片中新抽出的实际画面判断。
@@ -133,7 +162,7 @@ def prompt(claims: list[dict], frame_count: int) -> str:
 独立检查每句实际内容，不盲信建议用途：含卖点的钩子仍须对应卖点，多个卖点至少有一个具体点被画面实际支持。
 reason明确列出实际支持的具体点及未确认的其他点；部分呈现不等于整句全部功效已证实。没有任何具体点成立不得通过。
 DIRECT表示本句按其用途正常匹配：贴切的轻薄/柔软展示和普通介绍/钩子的同商品展示均可正常通过，
-不要求它们成为物理实验。明确性能结果、数量和数值比较仍须对应画面。包装淋水不能证明巾体干爽。
+不要求它们成为物理实验。除前述卫品吸收口径外，明确性能结果、数量和数值比较仍须对应画面。包装淋水不能证明巾体干爽。
 卫品口播里的反渗、回流、干爽、不黏或黏腻，按压验证只认纸巾：必须看见纸巾接触巾体并提起。手掌、手指、空手离开、按完后手掌干净都不是按压验证。没看见纸巾时这句标INSUFFICIENT_EVIDENCE，不得标DIRECT或ACCEPTABLE_DEGRADED。
 价格/优惠/划算等普通促销口播，可用同商品包装或陈列承接；明确价格数值或价格比较仍须对应可读证据。
 包装标称只支持包装上的说法，不证明实际性能；EDI纯水等原料标称不要求另拍制水过程。

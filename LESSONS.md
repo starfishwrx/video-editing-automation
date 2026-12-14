@@ -7,6 +7,18 @@
 
 ## 新增条目
 
+### L-20261214-recovery-history 调度信息不改变原任务预算
+
+- status: OPEN
+- hits: 1
+- 复测恢复时让同一任务分别经过调度和分发。批次号与历史目录只能用于查重，不能把单独修正配乐的请求路由成新任务。参见 `tests/test_bgm_preflight_recovery.py`。
+
+### L-20261210-qc-category 质检发起和报告回读使用同一个品类判断
+
+- status: OPEN
+- hits: 1
+- 厨房纸与卫生巾都可能讲吸收。用明确的任务品类选择实验质检，同时核对发起请求、逐句提示和报告回读，避免把纸品的性能句交给卫品反渗实验。回归见 `tests/test_catalog_cut_qc.py`。
+
 ### L-20261209-batch-openings 同款开头要放在一起播放
 
 - status: OPEN

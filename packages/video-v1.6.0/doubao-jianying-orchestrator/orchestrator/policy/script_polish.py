@@ -8,7 +8,9 @@ from typing import Optional
 _SENT_END = "。！？!?；;…\n"
 _PRONOUN_START = ("它", "他", "她", "这", "那", "其", "该", "此")
 _TRANSITION_WORDS = ("然后", "接着", "而且", "并且", "同时", "所以", "因此", "但是",
-                     "不过", "于是", "另外", "还有", "再", "更", "也", "就", "才", "又")
+                     "不过", "于是", "另外", "还有", "再", "更", "也", "就", "才", "又",
+                     "可", "再说", "反正", "趁", "你看", "哪像", "没人", "关键")
+_CLAUSE_END = "，、"
 _VOICEOVER_LABEL = re.compile(r"^\s*(?:口播|旁白|配音(?:文案)?|台词|文案)\s*[：:]\s*(.+?)\s*$", re.I)
 _PRODUCTION_CUES = (
     "镜头", "画面", "景别", "机位", "运镜", "转场", "字幕", "时间码", "时长", "特写",
@@ -49,10 +51,11 @@ def check_cohesion(segment_texts: list[str]) -> list[dict]:
                            "message": "与上一句口播高度重复",
                            "suggestion": "合并重复信息或改为递进/补充表述"})
             continue
-        prev_unfinished = prev[-1] not in _SENT_END
+        prev_unfinished = prev[-1] not in _SENT_END and prev[-1] not in _CLAUSE_END
         starts_pronoun = text.startswith(_PRONOUN_START)
         has_transition = text.startswith(_TRANSITION_WORDS)
-        if prev_unfinished and not starts_pronoun and not has_transition:
+        short_ad_beats = len(prev) <= 40 and len(text) <= 40
+        if prev_unfinished and not starts_pronoun and not has_transition and not short_ad_beats:
             issues.append({"index": i, "type": "abrupt_subject_change",
                            "message": "上一句未收束，本句又无连接词直接切换，衔接生硬",
                            "suggestion": "补上句读，或用“然后/而且/所以/再”等连接词承接"})

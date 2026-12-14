@@ -41,6 +41,8 @@ offline lookup does not establish cloud-service availability.
 
 ## Default native draft production
 
+Set `JY_BACKGROUND_DRAFTS_ONLY=1` to select the compatibility writer. An explicit `headless` request then fails at preflight and at draft writing. Leave the flag unset for normal backend selection.
+
 `draft_backend` / `JY_DRAFT_BACKEND` defaults to `headless`. Install the separately
 reviewed Jianying Headless backend with its `production_library` API and keep
 `JIANYING_HEADLESS_ROOT` pointing to that installation. `JIANYING_INSTALL_DIR`

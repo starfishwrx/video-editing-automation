@@ -99,6 +99,7 @@
 | `packages/video-v1.6.0/README.md` | 候选包说明与 uv 命令 |
 | `packages/video-v1.6.0/ENVIRONMENT.md` | 环境变量合同 |
 | `packages/video-v1.6.0/RULES.md` | 视觉业务规则 1.4.1 |
-| `.../doubao-jianying-orchestrator/SKILL.md` | 编排技能入口 |
+| [纸品与通用剪辑](../packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md) | 纸品与通用商品接单、批量剪辑和返工 |
+| [卫品剪辑](../packages/video-v1.6.0/weipin-video-editing/SKILL.md) | 卫品接单、卖点选镜、吸收与反渗实验复核 |
 | `.../doubao-jianying-orchestrator/references/` | 运行时合同、交付恢复、质量课、合包技能 |
 | `packages/video-v1.6.0/docs/` | 选镜审稿、阶段性更新、卫品历史踩坑 |

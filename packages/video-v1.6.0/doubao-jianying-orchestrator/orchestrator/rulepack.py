@@ -74,7 +74,7 @@ def _detect_from_script(source: dict[str, Any]) -> tuple[str, str]:
     return best, f"full_script:{best_hits[0]}"
 
 
-def load(category: str) -> dict[str, Any]:
+def load(category: str, *, sheet_pad: bool = False) -> dict[str, Any]:
     base = _read_rules("global")
     extra = _read_rules(category) if category in _CATEGORY_FILES else {}
     editorial = extra.get("editorial_contract") or {}
@@ -111,17 +111,50 @@ def load(category: str) -> dict[str, Any]:
                              *(extra.get("shot_label_rules") or [])],
         "editorial_contract": editorial,
     }
+    if category == CATEGORY_WEIPIN:
+        prompt_key = "pad_pack_prompts" if sheet_pad else "other_form_pack_prompts"
+        merged["match_prompt_rules"].extend(extra.get(prompt_key, []))
+        if sheet_pad:
+            merged["versions"]["pad_pack"] = "1"
+            merged["scenes"] = [extra["pad_peel_scene"] if scene["id"] == "tear_pack" else scene
+                                for scene in merged["scenes"]]
     return merged
 
 
 def for_manifest(manifest: dict[str, Any] | None) -> dict[str, Any]:
     category, _ = detect_category(manifest)
-    return load(category)
+    if category != CATEGORY_WEIPIN:
+        return load(category)
+    return load(category, sheet_pad=is_sheet_pad(manifest))
+
+
+def is_sheet_pad(manifest: dict[str, Any] | None) -> bool:
+    """Identify pads from product identity first, then from the narration if needed."""
+    source = manifest or {}
+    form = str(source.get("product_form") or "").strip().lower()
+    if form in {"片装", "卫生巾", "护垫", "pad", "sheet_pad"}:
+        return True
+    if form in {"裤型", "裤装", "安睡裤", "pants"}:
+        return False
+    product = " ".join(str(source.get(key) or "") for key in _DETECT_FIELDS)
+    spoken = str(source.get("full_script") or source.get("script") or "") or "".join(
+        str(item.get("text") or "") if isinstance(item, dict) else str(item)
+        for item in (source.get("segments") or []))
+    for text in (form, product, spoken):
+        if "裤" in text.replace("内裤", ""):
+            return False
+        if any(word in text for word in ("片装", "卫生巾", "姨妈巾", "护垫", "天山绒棉", "小暖心", "蓝芯")):
+            return True
+    return any(source.get(key) == "液体" for key in _DETECT_FIELDS)
+
+
+def pad_peel_claim(text: str) -> bool:
+    return text_hits_scene(_read_rules("weipin")["pad_peel_scene"], text)
 
 
 def editorial_context(manifest: dict[str, Any] | None) -> dict[str, Any]:
     category, _ = detect_category(manifest)
-    merged = load(category)
+    merged = for_manifest(manifest)
     source_rules = _read_rules(category) if category in _CATEGORY_FILES else {}
     rules = {
         "semantic_contracts": source_rules.get("editorial_contract", {}).get(
@@ -181,7 +214,7 @@ def default_voice_tempo(rules: dict[str, Any], voice: Any) -> float:
 def apply_manifest_defaults(manifest: dict[str, Any]) -> dict[str, Any]:
     out = dict(manifest)
     category, basis = detect_category(out)
-    rules = load(category)
+    rules = for_manifest(out)
     voice = rules.get("voice") or {}
     out["category"] = category
     out.setdefault("auto_transition", rules.get("auto_transition", False))
@@ -207,7 +240,7 @@ def apply_manifest_defaults(manifest: dict[str, Any]) -> dict[str, Any]:
         "versions": rules.get("versions"),
         "voice_max_gap_frames": int(max_gap),
         **({"voice_acceptance_max_gap_frames": int(
-            voice.get("acceptance_max_gap_frames", 5))} if category == CATEGORY_ZHIPIN else {}),
+            voice.get("acceptance_max_gap_frames", 10))} if category == CATEGORY_ZHIPIN else {}),
     }
     return out
 

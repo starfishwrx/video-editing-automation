@@ -131,17 +131,14 @@ class CatalogCutQcTests(unittest.TestCase):
             with mock.patch.object(qc, "_verify_unit", side_effect=invalid_then_timeout):
                 self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task,
                                                   report_dir=self.report_dir), "UNCERTIFIED")
-            self.assertEqual(len(self.calls), 3)
-            plan = {"roles": first["group_roles"], "groups": first["group_coverage"]}
-            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
-                second = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(len(self.calls), 2)
+            second = qc.check(self.draft, self.task, self.report_dir)
             self.assertEqual(second["status"], "FAIL")
-            self.assertEqual(len(self.calls), 3)
+            self.assertEqual(len(self.calls), 2)
             self.media[0].write_bytes(b"edited-media")
             self.assertEqual(qc.report_status(first, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
-            with mock.patch.object(qc, "_semantic_plan", return_value=plan):
-                changed = qc.check(self.draft, self.task, self.report_dir)
-            self.assertEqual(len(self.calls), 4)
+            changed = qc.check(self.draft, self.task, self.report_dir)
+            self.assertEqual(len(self.calls), 3)
             self.assertEqual(changed["status"], "FAIL")
             changed["status"] = "PASS"
             self.assertEqual(qc.report_status(changed, draft=self.draft, task=self.task, report_dir=self.report_dir), "UNCERTIFIED")
@@ -291,6 +288,28 @@ class CatalogCutQcTests(unittest.TestCase):
             report["group_coverage"] = [[1]]
             self.assertEqual(qc.report_status(report, draft=self.draft, task=task, report_dir=self.report_dir), "UNCERTIFIED")
 
+    def test_only_hygiene_tasks_get_experiment_review(self):
+        current = {"sentences": [{"text": "这款能吸三倍水", "start": 0, "end": 1000000}],
+                   "script_sha256": "fixture", "cuts": [
+                       {"start": 0, "end": 1000000, "source_start": 0, "source_end": 1000000,
+                        "path": "product.mp4", "sha256": "fixture"}]}
+        failed = {"verdict": "fail", "observed": "倒了水"}
+        cases = [
+            ({"product": "厨房纸"}, False),
+            ({"category": "纸品", "product": "卫生巾"}, False),
+            ({"category": "general", "product": "卫生巾"}, False),
+            ({"product": "示例"}, False),
+            ({"product": "卫生巾"}, True),
+            ({"category": "卫品", "product": "示例"}, True),
+        ]
+        for task, expected in cases:
+            with self.subTest(task=task):
+                scope = qc._scope(task, current, [1], "sentence")
+                self.assertEqual(qc._uses_weipin_groups(task), expected)
+                self.assertEqual("另由整组核验" in qc._sentence_prompt(scope), expected)
+                self.assertEqual(qc._partial_applicable(failed, scope), expected)
+                self.assertEqual("另由整组核验" in qc._short_prompt(scope, []), expected)
+
     def test_absorption_group_uses_semantics_and_covers_explicit_statement(self):
         sentences = [{"index": i, "text": t} for i, t in enumerate(
             ["中凸吸收芯", "量大那几天", "也不用担心", "一吸到底", "不反渗", "活动囤货"], 1)]
@@ -383,6 +402,26 @@ class CatalogCutQcTests(unittest.TestCase):
                   "reason": "拉伸和回弹可见", "evidence": "visible_action", "matched_visual_targets": [1],
                   "supported_selling_points": ["穿到170斤不成问题"], "uncovered_selling_points": []}
         self.assertEqual(qc._rule_adjustment(review, scope)["uncovered_selling_points"], ["170斤未获实测证实"])
+
+    def test_pad_peel_is_distinct_from_sealed_pack_and_paper_quantity(self):
+        cut = {"start": 0, "end": 1_000_000, "source_start": 0, "source_end": 1_000_000,
+               "path": "source", "sha256": "source"}
+        def scope(task, text):
+            current = {"script_sha256": "script", "cuts": [cut],
+                       "sentences": [{"index": 1, "text": text, "start": 0, "end": 1_000_000}]}
+            roles = [{"role": "other", "visual_targets": [{"claim": text, "show": "普通展示"}]}]
+            return qc._scope(task, current, [1], "sentence", roles)
+        pad = {"category": "卫品", "product": "片装卫生巾"}
+        peel = scope(pad, "采用一体式剥离设计")
+        self.assertEqual(peel["pad_peel_policy"], "integrated")
+        self.assertIn("离型纸", peel["visual_targets"][0]["show"])
+        self.assertIn("一次揭离", qc._sentence_prompt(peel))
+        sealed = scope(pad, "每片都是独立密封包装")
+        self.assertIn("包装完好", sealed["visual_targets"][0]["show"])
+        self.assertEqual(sealed["visual_target_protocol"], "weipin-sealed-pack-targets-v1")
+        self.assertEqual(scope(pad, "一体式高分子吸水因子")["pad_peel_policy"], "unrelated")
+        for other in ({"category": "卫品", "product": "裤型卫生巾"}, {"category": "纸品", "product": "湿巾"}):
+            self.assertNotIn("pad_peel_policy", scope(other, "一体式剥离设计"))
 
     def test_waist_copy_overrides_a_generic_suggested_view(self):
         task = {"category": "卫品", "product": "萌睡裤"}

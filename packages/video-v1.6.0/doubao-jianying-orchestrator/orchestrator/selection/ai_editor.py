@@ -178,11 +178,12 @@ def _source_frame_us(shot: dict) -> int:
     return value
 
 
-def _call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+def _call(prompt: str, path: Path, sheet: Path | None = None, *, cache_only: bool = False) -> dict:
     from ..vision import evidence_store
     token = evidence_store.request_kind.set(path.parent.name)
     try:
-        return _model_call(prompt, path, sheet)
+        return (_model_call(prompt, path, sheet, cache_only=True) if cache_only
+                else _model_call(prompt, path, sheet))
     finally:
         evidence_store.request_kind.reset(token)
 
@@ -230,7 +231,7 @@ def _cached_editor_response(path: Path, identity: dict, *, require_route: bool):
     return None
 
 
-def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
+def _model_call(prompt: str, path: Path, sheet: Path | None = None, *, cache_only: bool = False) -> dict:
     from ..vision import material_cache, vision_analyzer as vision
     from ..runtime.file_safety import file_lock
 
@@ -238,9 +239,11 @@ def _model_call(prompt: str, path: Path, sheet: Path | None = None) -> dict:
     transport, text_cfg, editor_qwen, identity = _editor_request_binding(prompt, sheet)
     if sheet is not None and (images := _review_request_images.get()) is not None:
         images[str(sheet)] = identity["image_sha256"]
-    cached = _cached_editor_response(path, identity, require_route=editor_qwen)
+    cached = _cached_editor_response(path, identity, require_route=editor_qwen or cache_only)
     if cached is not None:
         return cached
+    if cache_only:
+        raise ValueError("AI_EDITOR_CACHE_MISMATCH")
     request_path = path.with_suffix(".request.json")
     (path.with_suffix(".prompt.txt")).write_text(prompt, encoding="utf-8")
     def valid(payload):
@@ -333,7 +336,14 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
 """
     def inventory_part(sentence_rows, path, *, split_allowed=True):
         try:
-            data = _call(inventory_prompt(sentence_rows), path)
+            prompt = inventory_prompt(sentence_rows)
+            repair_record = os.environ.get("JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD", "").strip()
+            if repair_record and repair_record.casefold() == str(manifest.get("record_id") or "").casefold():
+                # A classification repair consumes the frozen response only;
+                # changed input or model settings must not create a new call.
+                data = _call(prompt, path, cache_only=True)
+            else:
+                data = _call(prompt, path)
         except ValueError as exc:
             if (not any(code in str(exc) for code in ("[OUTPUT_TRUNCATED]", "[EMPTY_CONTENT]"))
                     or len(sentence_rows) < 2 or not split_allowed):
@@ -395,12 +405,19 @@ start/end使用原素材秒数，选择与该素材action_segments重叠且包�
         scene_ids = row.get("scene_ids", [] if not known_scenes else None)
         row["scene_ids"], row["inventory_ignored_scene_ids"] = _scene_ids(
             scene_ids, manifest, "AI_EDITOR_SENTENCE_SCENE_INVALID")
-        if contract.rules_identity(manifest)["category"] == "weipin":
-            row["experiment_role"] = experiment_groups.inferred_role({**row, "text": timing_contract.sentence_text(rows[index - 1])})
         if not isinstance(points, list) or any(not isinstance(p, dict) or not p.get("id") or not p.get("text") for p in points):
             raise ValueError("AI_EDITOR_POINTS_INVALID")
-        if len({p["id"] for p in points}) != len(points) or (row["kind"] == "selling_point") != bool(points):
+        if len({p["id"] for p in points}) != len(points) or (row["kind"] == "selling_point" and not points):
             raise ValueError("AI_EDITOR_POINTS_INVALID")
+        if points and row["kind"] != "selling_point":
+            # Keep every model-identified claim. Treating it as a product-only
+            # display would discard evidence obligations; promotion requires
+            # the same pixel review and final QC as any other selling point.
+            row["inventory_kind_promoted_from"] = row["kind"]
+            row["kind"] = "selling_point"
+            row.pop("hook_neighbor", None)
+        if contract.rules_identity(manifest)["category"] == "weipin":
+            row["experiment_role"] = experiment_groups.inferred_role({**row, "text": timing_contract.sentence_text(rows[index - 1])})
         if contract.rules_identity(manifest)["category"] == "zhipin":
             row["selling_points"] = paper_claims.split_points(points)
         spoken = timing_contract.sentence_text(rows[index - 1])
@@ -4243,6 +4260,10 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
             _replace_focused_row(plan, focus, revised[0])
         else:
             plan["rows"] = response.get("rows")
+        if attempt > 0 and plan.get("scarce_reuse_expansion_pending") and isinstance(plan.get("rows"), list):
+            # Atomically save the new response and clear the second-edit obligation.
+            plan.pop("scarce_reuse_expansion_pending", None)
+            _save(directory / "plan.json", plan)
         if attempt == 0:
             expanded = False
             for row in plan.get("rows") or []:
@@ -4263,9 +4284,13 @@ technical_option是按本句完整配音求出的实际可行窗口；分配多�
                     resume_identity=plan.get("resume_identity"))
                 plan["reviews"][key] = reviews
                 plan.setdefault("coverage", {})[key] = coverage
+                # A later sentence can take much longer or hit the deadline.
+                # Retain this completed expansion and the required second edit.
+                plan["scarce_reuse_expansion_pending"] = True
+                _save(directory / "plan.json", plan)
                 expanded = True
-            if expanded:
-                continue
+            if expanded or plan.get("scarce_reuse_expansion_pending"):
+                continue  # second and final editor call sees the complete audited pool
         try:
             sentence_continuity.clear_conflicting_presentations(manifest, plan)
             _prefer_presentation_groups(manifest, analysis, plan, directory, narration_timing)
@@ -4345,6 +4370,104 @@ def _resume_display_round(manifest, analysis, plan, directory, narration_timing)
     _save(directory / 'plan.json', plan)
 
 
+def _short_window_relook(manifest, sentence, shots, plan, directory, narration_timing):
+    """Re-observe at most one plausible short window before expanding the pool.
+
+    The old short interval is only a search hint: the returned evidence must
+    come from a new pixel review and still pass the normal placement solver.
+    Persist the chosen input before calling the model so a stage recovery uses
+    the same durable request identity instead of acquiring a new budget.
+    """
+    if (contract.rules_identity(manifest)["category"] != "weipin"
+            or sentence.get("kind") != "selling_point"
+            or sentence.get("experiment_role") != "other"
+            or any(isinstance(row, dict) and row.get("index") == sentence.get("index")
+                   and (row.get("continuity_key") or row.get("continuity_group"))
+                   for row in plan.get("rows") or [])):
+        return False
+    key = str(sentence["index"])
+    states = plan.setdefault("short_window_relooks", {})
+    state = states.get(key)
+    if state and state.get("status") == "done":
+        return False
+    reviews = plan.get("reviews", {}).get(key, [])
+    if state is None:
+        durations = [v for v in sentence.get("audio_durations_us") or [] if type(v) is int and v > 0]
+        if not durations:
+            return False
+        required = {p["id"] for p in sentence.get("selling_points") or []}
+        if not required:
+            return False
+        rejected = qc_rejected_shots(manifest).get(sentence["index"], set())
+        candidates = []
+        for review in reviews:
+            if not isinstance(review, dict):
+                continue
+            sid = review.get("shot_id")
+            if (sid not in shots or sid in rejected or review.get("verdict") != "matched"
+                    or review.get("time_sensitive") is not False
+                    or not contract.points_supported(required, set(review.get("supported_point_ids") or []))):
+                continue
+            if review.get("source_identity") != contract.source_identity(shots[sid]["video"]):
+                continue
+            intervals = [v for v in review.get("evidence_intervals_us") or []
+                         if isinstance(v, dict) and type(v.get("start")) is int and type(v.get("end")) is int
+                         and v["start"] < v["end"]]
+            for short in intervals:
+                if short["end"] - short["start"] > min(durations):
+                    continue
+                if not any(long["start"] <= short["start"] and short["end"] <= long["end"]
+                           and (long["start"], long["end"]) != (short["start"], short["end"])
+                           for long in intervals):
+                    continue
+                checks = review.get("claim_checks") or []
+                if not any(isinstance(c, dict) and c.get("id") in required
+                           and type(c.get("action_us")) is int and type(c.get("result_us")) is int
+                           and short["start"] <= c["action_us"] <= c["result_us"] <= short["end"]
+                           for c in checks):
+                    continue
+                shot = shots[sid]
+                start, end = round(float(shot["source_start"]) * 1e6), round(float(shot["source_end"]) * 1e6)
+                if not start <= short["start"] < short["end"] <= end:
+                    continue
+                # Prefer an actual product feature and avoid in-points close to
+                # the source edge, where the normal head guard may reject it.
+                rank = (review.get("basis") != "visible_result", short["start"] - start < 300_000,
+                        short["end"] - short["start"], sid)
+                candidates.append((rank, sid, short))
+        if not candidates:
+            return False
+        _, sid, focus = min(candidates, key=lambda item: item[0])
+        state = {"status": "planned", "shot_id": sid, "start_us": focus["start"],
+                 "end_us": focus["end"], "source_identity": contract.source_identity(shots[sid]["video"])}
+        states[key] = state
+        _save(directory / "plan.json", plan)
+    sid = state.get("shot_id")
+    if (state.get("status") != "planned" or sid not in shots
+            or state.get("source_identity") != contract.source_identity(shots[sid]["video"])):
+        raise ValueError("AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED")
+    original = next((row for row in reviews if isinstance(row, dict) and row.get("shot_id") == sid), None)
+    start, end = state.get("start_us"), state.get("end_us")
+    if (not original or original.get("source_identity") != state["source_identity"]
+            or type(start) is not int or type(end) is not int or start >= end
+            or not any(isinstance(v, dict) and v.get("start") == start and v.get("end") == end
+                       for v in original.get("evidence_intervals_us") or [])):
+        raise ValueError("AI_EDITOR_SHORT_WINDOW_IDENTITY_CHANGED")
+    focus = {"shot_id": sid, "start": state["start_us"] / 1e6, "end": state["end_us"] / 1e6}
+    focused_sentence = {**sentence, "candidate_windows": [focus]}
+    fresh = _locate_window(manifest, focused_sentence, shots[sid], directory / "short_window_relooks")
+    accepted = (isinstance(fresh, dict) and fresh.get("shot_id") == sid
+                and fresh.get("source_identity") == state["source_identity"]
+                and fresh.get("verdict") == "matched"
+                and _cached_reviews_feasible(manifest, sentence, shots, [fresh], narration_timing or {}))
+    if accepted:
+        plan["reviews"][key] = [fresh if row.get("shot_id") == sid else row for row in reviews]
+        plan.setdefault("coverage", {}).setdefault(key, {}).update(feasible=True, reason="READY")
+    state.update(status="done", accepted=bool(accepted))
+    _save(directory / "plan.json", plan)
+    return bool(accepted)
+
+
 def _selling_point_fallback_binding(manifest, plan, pending):
     from ..vision import evidence_store
 
@@ -4374,7 +4497,7 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
         plan['_resume_rows'] = bool(plan.get('rows'))
         _save(directory / 'plan.json', plan)
         if not coverage.get('feasible'):
-            for review in reviews + plan.get('display_reviews', []):
+            for review in reviews:
                 if failure_fields(str(review.get('error', ''))):
                     raise ValueError(review['error'])
 
@@ -4435,6 +4558,14 @@ def _edit_with_review_fallback(manifest, analysis, plan, directory, narration_ti
                 if coverage.get("exhausted") or (coverage.get("reason") != "KNOWN_WINDOWS_INFEASIBLE"
                                                   and index not in shorter_window_tried):
                     raise
+                if index not in shorter_window_tried and _short_window_relook(
+                        manifest, sentence, shots, plan, directory, narration_timing):
+                    shorter_window_tried.add(index)
+                    plan.setdefault('review_expansions', []).append({'index': index, 'reason': str(exc),
+                                                                    'method': 'short_window_relook'})
+                    plan['_resume_rows'] = bool(plan.get('rows'))
+                    _save(directory / 'plan.json', plan)
+                    continue
                 if plan.get("resume_identity"):
                     pending = {"index": index, "reason": str(exc), "expanded_indices": sorted(expanded_indices),
                                "shorter_window_tried": sorted(shorter_window_tried)}
@@ -4527,7 +4658,7 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                         "presentation_reviews", "presentation_conflict_repairs",
                         "display_extra_round", "camera_continuous_groups", "camera_variety",
                         "duration_migration", "duration_migrations",
-                        "window_repair_attempts", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
+                        "window_repair_attempts", "short_window_relooks", "scarce_reuse_expansion_pending", "repair_history", "duplicate_repair_reviews", "continuity_reviews", "continuity_attempts", "continuity_repairs", "experiment_attempts"):
                 if key in previous:
                     plan[key] = copy.deepcopy(previous[key])
             if not duration_resume or identity_only_resume:
@@ -4651,11 +4782,13 @@ def prepare(manifest: dict, analysis: dict, report_dir: Path, *, narration_timin
                                  and r["shot_id"] not in rejected.get(row["index"], set())]
             coverage = plan["coverage"].get(str(row["index"]) if row["kind"] == "selling_point" else "display_pool", {})
             if not coverage.get("feasible"):
-                for review in plan["reviews"].get(str(row["index"]), []) + plan.get("display_reviews", []):
-                    if failure_fields(str(review.get("error", ""))):
-                        raise ValueError(review["error"])
                 if coverage.get("reason") == "KNOWN_WINDOWS_INFEASIBLE" and row["candidates"]:
                     continue
+                reviews = (plan["reviews"].get(str(row["index"]), []) if row["kind"] == "selling_point"
+                           else plan["display_reviews"])
+                for review in reviews:
+                    if failure_fields(str(review.get("error", ""))):
+                        raise ValueError(review["error"])
                 sentence = plan["sentences"][row["index"] - 1]
                 if (row["kind"] in {"hook", "product_intro"} and not row["selling_points"]
                         and _hook_neighbor(manifest, original, sentence, {})):

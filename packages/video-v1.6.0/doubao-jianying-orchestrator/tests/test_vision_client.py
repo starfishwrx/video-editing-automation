@@ -377,6 +377,33 @@ class VisionClientTests(unittest.TestCase):
             self.assertEqual(result.error_code, code)
             self.assertEqual(len(server.calls), 1)
 
+    def test_bad_request_retains_only_safe_provider_code(self):
+        payload = {"error": {"code": "DataInspectionFailed", "message": "private provider detail"}}
+        with LocalHTTP({"status": 400, "payload": payload}) as server:
+            result = self.call(server)
+        self.assertEqual(result.error_code, "INVALID_REQUEST")
+        self.assertEqual(result.metadata.get("provider_error_code"), "DataInspectionFailed")
+        self.assertEqual(result.metadata.get("provider_error_hint"), "CONTENT_INSPECTION_BLOCKED")
+        self.assertFalse(result.retryable)
+        ledger = self.output.with_suffix(".call.json").read_text(encoding="utf-8")
+        self.assertNotIn("private provider detail", ledger)
+        unsafe = client._parse_response(
+            b'{"error":{"code":"api_key_secret","message":"private"}}', 400, {}, None)
+        self.assertNotIn("provider_error_code", unsafe.metadata)
+        self.assertNotIn("provider_error_hint", unsafe.metadata)
+
+    def test_bad_request_saves_fixed_hint_without_the_provider_message(self):
+        message = "image file size exceeds the limit; private text must not be stored"
+        with LocalHTTP({"status": 400, "payload": {"error": {"code": "invalid_request", "message": message}}}) as server:
+            result = self.call(server)
+        self.assertEqual(result.error_code, "INVALID_REQUEST")
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.metadata.get("provider_error_hint"), "IMAGE_BYTES_EXCEEDED")
+        ledger = self.output.with_suffix(".call.json").read_text(encoding="utf-8")
+        self.assertIn("IMAGE_BYTES_EXCEEDED", ledger)
+        self.assertNotIn(message, ledger)
+        self.assertEqual(len(server.calls), 1)
+
     def test_format_and_schema_repair_share_two_attempt_budget(self):
         with LocalHTTP({"payload": answer("invalid JSON")},
                        {"payload": answer('{"wrong": 1}')}, {"payload": answer()}) as server:
@@ -388,6 +415,19 @@ class VisionClientTests(unittest.TestCase):
         self.assertEqual(len(server.calls), 2)
         self.assertEqual(len(server.calls[1]["messages"]), 2)
         self.assertFalse(self.output.exists())
+
+    def test_missing_text_identity_gets_specific_correction_before_retry(self):
+        from orchestrator.vision import material_response
+        expected = 'source_026_shot_001'
+        missing = json.dumps({'readable_claims': [], 'pointed_text': []})
+        complete = json.dumps({'shot_id': expected, 'readable_claims': [], 'pointed_text': []})
+        validator = material_response.object_validator(material_response.validate_text, shot_id=expected)
+        with LocalHTTP({'payload': answer(missing)}, {'payload': answer(complete)}) as server:
+            result = self.call(server, validator=validator)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.attempts, 2)
+        self.assertIn(expected, server.calls[1]['messages'][1]['content'])
+        self.assertEqual(json.loads(result.text)['shot_id'], expected)
 
     def test_truncated_outer_json_cannot_be_replaced_by_complete_inner_subtree(self):
         broken = '{"shots":[{"id":1}]'

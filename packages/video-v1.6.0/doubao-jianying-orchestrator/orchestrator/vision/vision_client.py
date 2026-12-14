@@ -26,6 +26,17 @@ _SCHEMA = 1
 _EMPTY_ERRORS = {"EMPTY_HTTP_BODY", "NO_CHOICES", "EMPTY_CONTENT"}
 _TRANSIENT_HTTP = {500, 502, 503, 504}
 _MIN_START_BUDGET = 0.02
+# Fixed diagnostic hints from documented provider messages. Never persist the
+# message itself: it can contain user content, URLs or credentials.
+_PROVIDER_MESSAGE_HINTS = (
+    ("image file size exceeds the limit", "IMAGE_BYTES_EXCEEDED"),
+    ("image size exceeds the limit", "IMAGE_DIMENSIONS_EXCEEDED"),
+    ("invalid image format", "IMAGE_FORMAT_INVALID"),
+    ("image url error", "IMAGE_URL_INVALID"),
+    ("input token number is 0", "EMPTY_INPUT"),
+    ("streaming generation is not supported", "STREAM_UNSUPPORTED"),
+    ("must be smaller than max_model_seq_len_", "CONTEXT_LIMIT"),
+)
 EXHAUSTED_FORMAT_ERRORS = {
     f"vision format retry exhausted [{code}]": code for code in ("INVALID_JSON", "SCHEMA_INVALID")
 }
@@ -183,6 +194,23 @@ def _parse_response(raw: bytes, status: int, headers: dict[str, str],
         if not request_id and isinstance(payload.get("id"), str):
             result.request_id = payload["id"][:256]
     error = payload.get("error", {}) if isinstance(payload, dict) else {}
+    # Preserve a bounded machine-readable provider code for diagnosis, but
+    # never persist the provider's free-form message or response body.
+    provider_code = error.get("code") if isinstance(error, dict) else None
+    if (status >= 400 and isinstance(provider_code, str)
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,47}", provider_code)
+            and not re.search(r"token|secret|password|api.?key", provider_code, re.I)):
+        metadata["provider_error_code"] = provider_code
+    provider_message = error.get("message") if isinstance(error, dict) else None
+    if status == 400 and isinstance(provider_message, str):
+        message_lower = provider_message[:2048].casefold()
+        hint = next((label for phrase, label in _PROVIDER_MESSAGE_HINTS if phrase in message_lower), None)
+        if hint:
+            metadata["provider_error_hint"] = hint
+    if status == 400 and isinstance(provider_code, str) and provider_code.casefold() in {
+        "datainspectionfailed", "data_inspection_failed",
+    }:
+        metadata["provider_error_hint"] = "CONTENT_INSPECTION_BLOCKED"
     error_type = " ".join(str(error.get(key, "")) for key in ("code", "type")) if isinstance(error, dict) else ""
     compact_error = re.sub(r"[^a-z0-9]", "", error_type.lower())
     balance_error = any(code in compact_error for code in (
