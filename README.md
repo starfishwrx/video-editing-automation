@@ -1,80 +1,185 @@
-# Windows 商品视频自动化
+# 纸品和卫品自动剪辑
 
-把同一商品的原片和口播文案剪成可编辑的剪映草稿，配好逐句旁白、字幕和背景音乐。新任务从 Windows 队列开始。已有草稿可以把审片意见交给编排 Skill，由它定位原句、查看实际切片并提出改法。
+用**同款商品的实拍视频和口播文案**，做一份**能在剪映里接着改的草稿**。AI 按每句话挑镜头，程序配好旁白、字幕和音乐。可以先试剪一条，也可以同款批量剪。有初稿时，可以只改有问题的那几秒。
 
-| 手上的任务 | 从哪里开始 |
+[交新任务](#怎么交任务) · [看剪得对不对](#纸品和卫品分别看什么) · [改旧稿](#已有草稿怎么改) · [找预览和正式稿](#预览和正式稿去哪里看) · [在电脑上运行](#快速开始)
+
+## 怎么交任务
+
+抽纸、厨房纸、湿厕纸走**纸品**，卫生巾、护垫、安睡裤走**卫品**。两类可以同批剪，每一行按自己的商品和文案选镜头。
+
+把需求发给剪辑同事或已接入任务表的剪辑助手。表里填过的，给表名和行号就行。没有任务表，就直接给商品名和规格、完整文案、原片文件夹、音色和交付要求。要用旧配音、指定音乐或参考片，一起附上文件或链接。
+
+**剪纸品，先看效果**
+
+> 纸品表第 701 行，厨房纸，140 抽这款。用表里的文案、音色和素材文件夹，音乐自动选。讲抽数时拍清包装，讲擦水时要看到桌面擦干净。先发一条带声音的 MP4 给我看，暂时别回填飞书。
+
+**批量剪卫品**
+
+> 卫品表第 801 到 803 行，日用卫生巾，每行按自己的文案、音色和素材剪一条。照附件参考片的节奏剪，三条开头尽量换场景。吸收实验要看到最后提起的纸巾。先给我看三条预览，缺哪段标出来。
+
+以上是虚构示例。接单人或接单程序先把任务写进剪辑电脑的[本地清单](#快速开始)，再手动或定时开剪。剪辑脚本不会自己去飞书抓单。想知道剪到哪了，把表名和行号发给接单人查进度。
+
+## 一条视频怎么剪出来
+
+1. **找素材。** 核对商品和规格后，AI 把新原片里的动作和时间记进素材表，比如哪几秒在抽纸、哪几秒能读到包装上的字。同款换文案时，已有的记录可以接着用。
+2. **配旁白，算时长。** 按指定音色配音，或沿用已有的逐句录音。一句话实际念了两秒，就按这两秒安排镜头和字幕。
+3. **按口播剪画面。** 先给具体卖点找镜头。品牌介绍可以用同款商品展示。有参考片时，剪辑同事逐段对照动作和切换时机，再从本单原片里找对应画面。
+4. **做草稿，逐句检查。** 把画面、旁白、原文字幕和音乐放到剪映时间线上。再让 AI 独立检查实际剪进去的画面。原片拍到了擦干的桌面，草稿却在手刚碰到水时就切走了，这句就得改。
+
+## 纸品和卫品分别看什么
+
+审片时打开声音，按正常速度看。先听旁白有没有断字、音乐有没有盖住人声，再对照字幕和画面，看看说到卖点的那一刻能不能看清楚。
+
+| 听到的口播 | 画面里要看清什么 |
 | --- | --- |
-| 有素材和文案，要出第一稿 | 在本地队列填一条任务，先预览执行计划，再建稿。[快速开始](#快速开始) |
-| 有草稿，要按意见换镜头 | 提供原稿、目标句和希望观众看见的内容。[已有草稿怎么改](#已有草稿怎么改) |
-| 草稿已生成，质检或分发中断 | 用任务编号查最后完成的阶段，从对应步骤继续。[验收与恢复](#验收与恢复) |
+| 纸品 · “一包 140 抽” | 拍清本款包装上的“140 抽”。摆一桌纸只能看出包多。 |
+| 纸品 · “抽一张，擦掉桌上的水” | 纸从包里抽出来，碰到水、擦过去，最后露出擦过的桌面。 |
+| 纸品 · “打湿了拉也不容易破” | 先看见纸湿了，再看双手拉扯和拉完的纸。 |
+| 卫品 · “每片独立包装” | 看清未拆的小包和封边。讲“一撕就能把离型纸一起揭开”时，才需要看清连续揭开的动作。 |
+| 卫品 · “裤腰有弹力” | 拉宽腰口再松手，看见腰口回弹。拉裤脚说明不了腰部弹力。 |
+| 卫品 · “吸收后，拿纸按一下看看” | 看清倒液、液体被吸收、纸巾按压、提起，最后看纸面有没有沾液。 |
 
-## 快速开始
+**卫品反渗实验要用同一次实拍。** 可以分几个文件拍，也可以跨几句口播剪。样品、布景和液体状态要接得上。过程可以加快，结果要看清。纸巾贴在巾面上时会透出底色，提起来才能看清纸面有没有沾液。
 
-在 Windows 上准备 PowerShell 7、Git、Python 3.11 或 3.12 和 uv。以下命令先用仓库自带的虚构任务查看执行计划。
+**同款连剪多条，把每条的前三个镜头放在一起看。** 换了文件，观众看到的可能还是同一张桌子、同一叠包装。优先换场景或亮相动作，把实验留给讲实验的那句话。
 
-```powershell
-git clone https://github.com/starfishwrx/video-editing-automation.git
-cd video-editing-automation/packages/video-v1.6.0
-uv sync --frozen
-
-New-Item -ItemType Directory -Force work | Out-Null
-if (-not (Test-Path work/config.local.ps1)) {
-    Copy-Item examples/config.example.ps1 work/config.local.ps1
-}
-if (-not (Test-Path work/batch_queue.json)) {
-    Copy-Item examples/queue.example.json work/batch_queue.json
-}
-pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a -DryRun
-```
-
-看到示例任务的状态 `PLANNED`，说明队列和入口能正常读入。后续命令均在上面的包目录运行。第一次配置机器也可以先用合成素材验证 FFmpeg 和 ffprobe 的抽帧结果。[离线示例与安装说明](docs/quickstart.md)
-
-### 用自己的素材建稿
-
-1. 在 `work/config.local.ps1` 配置 FFmpeg、ffprobe、单独授权的无头后端 `JIANYING_HEADLESS_ROOT`、兼容的剪映运行时 `JIANYING_INSTALL_DIR` 和静态字幕字体 `JY_HEADLESS_FONT`。让 `JY_DRAFT_ROOT` 指向独立草稿目录。默认通过火山方舟向 GLM-5.3-Flash 发送抽帧图片，凭据从本机环境的 `ARK_API_KEY` 或 `JY_VOLC_API_KEY` 读取。[环境配置](packages/video-v1.6.0/ENVIRONMENT.md) · [模型与视觉流程](docs/model-and-vision.md)
-2. 在 `work/batch_queue.json` 填入任务编号 `record_id`、商品 `product`、规格 `sku`、口播 `script` 和素材目录 `material_dir`。音色按需指定，背景音乐留空时自动选曲。业务系统接单后，也把任务写进这份本地队列。[队列示例](packages/video-v1.6.0/examples/queue.example.json)
-3. 加载配置并检查建稿环境。预检通过后，把最后一行的任务编号换成自己队列里的 `record_id`，即可调用配置的视觉和配音服务建稿。
-
-```powershell
-. ./work/config.local.ps1
-New-Item -ItemType Directory -Force $env:JY_DRAFT_ROOT | Out-Null
-uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py env
-if ($LASTEXITCODE -ne 0) { throw '请先处理环境检查中列出的阻断项。' }
-pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
-```
-
-省略 `-RecordId` 会处理本轮符合条件的队列任务。手动和定时运行共用同一脚本。默认选镜策略 `ai_editor` 会按口播找画面，再生成原生草稿并做独立视觉质检。[Windows 流水线与定时运行](docs/windows-pipeline.md)
+[纸品选镜示例](packages/video-v1.6.0/docs/PAPER_PRODUCTION_RULES.md) · [卫品各部位怎么拍](packages/video-v1.6.0/weipin-video-editing/SKILL.md) · [卫品实验怎么剪](docs/weipin-experiments.md) · [怎么参考已有成片](packages/video-v1.6.0/doubao-jianying-orchestrator/references/reference_editing.md)
 
 ## 已有草稿怎么改
 
-> 第六句又切回了开头的机位。换成能看清商品正面的镜头，保留原配音和其他句子。
+说清楚**哪一版、哪几秒、想看到什么、哪些要保留**。比如看完厨房纸初稿，可以这样反馈。
 
-把这类意见连同父稿、原匹配报告和音轨交给对应品类的剪辑 Skill。卫品使用[卫品剪辑](packages/video-v1.6.0/weipin-video-editing/SKILL.md)，纸品及通用商品沿用编排 Skill。它先连看目标句和前后镜头，再在本单素材里找能支撑原句的具体画面。普通展示句可用实验入口指定原片起止时间，在草稿副本上重切。前后句共用一个动作时，按确认的句子范围联动复剪。交回时标明改了哪几秒、保留了哪些音画、独立质检结果，以及仍需审片人判断的画面。[编排 Skill](packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md)
+> 纸品第 701 行第 1 版，第二句“擦掉桌上的水”只看到手伸过去。把这两秒换成能看到擦完桌面的镜头。其他句子、配音和音乐保留，改完给我看第 2 版。
 
-一次历史试单里，审片人对两版单句修改都要求返工，随后认可了五句联动复剪的结果。独立质检仍认为其中一句缺少湿水画面的证据。整片首稿通过率的变化还需要同批对照验证。[实验方案](docs/plans/20261117-skill-refactor-experiment.md) · [试剪记录](docs/working.md#2026-11-18)
+剪辑同事先找到原稿、选镜记录和原音轨，在副本里连看前后两镜。原片里拍到了结果，就试着把剪口往后挪。没拍到就换同款镜头。几句话连着讲同一个实验，还要把整组一起复查。
 
-## 卫品吸水实验怎样算完整
+交回新版时，标出改动的秒数、复查结果和还需确认的地方。比如卫品原片都只拍到纸巾按下去，就列明缺少“提起纸巾展示纸面”这一段，方便补素材或调整文案。
 
-成片里要按顺序看清**同一次实验**的三个阶段。
+[纸品和通用剪辑操作](packages/video-v1.6.0/doubao-jianying-orchestrator/SKILL.md) · [同款批量返工和完整原片交付](packages/video-v1.6.0/doubao-jianying-orchestrator/references/batch_rework.md)
 
-1. 倒液。看见液体倒到巾体上。
-2. 吸收。看见倒入的液体被巾体吸收。
-3. 纸巾验证。看见纸巾接触巾体，再提起来展示纸面是否沾液。
+## 预览和正式稿去哪里看
 
-**三个阶段都允许按需加速，均无固定倍速上限。** 一句或几句口播都可承载整组。跨文件剪接时须从布景、巾体和液体状态确认属于同一次实验。独立质检按实际播放帧检查，缺段、快到看不清或混入另一场实验，都要重新选材。素材不足时报告缺哪一段。[卫品实验规则](docs/weipin-experiments.md) · [其他画面的播放规则](docs/production-playback.md)
+| 你要什么 | 最后拿到什么 |
+| --- | --- |
+| 先在剪映里看 | 默认在剪辑电脑上留审片草稿和质检结果。向接单人要草稿位置和版本号。预览模式不会自动上传共享盘或回填飞书。 |
+| 发到手机上看 | 明确说“导出带声音的 MP4”。剪辑同事按指定版本另行导出，标清任务号和版本。 |
+| 交给同事继续剪 | 要正式的剪映工程。接收方连上同一个共享盘（NAS），按交付路径或飞书的草稿链接找到对应版本，用剪映打开。保留共享盘原目录，移动后工程可能找不到素材。 |
 
-## 验收与恢复
+**从预览到正式交付**
 
-编辑稿在 `JY_DRAFT_ROOT`。查一条任务先打开 `work/<record_id>/done.json`，再看同目录的 `report/` 获取选镜和视觉质检记录，或看 `eval/` 获取交付验收结果。整批计划和跳过原因在 `work/pipeline_runs/`。
+> 纸品第 701 行第 2 版确认了。按这版交剪映工程，保留完整原片。质检通过后放到共享盘，回填飞书，把路径和检查结果给我。
 
-队列默认按 `preview` 出审片稿。正式交付需显式设置 `delivery_mode` 为 `formal`。当前输入、实际运行环境、草稿包和独立视觉质检四项均为 `PASS` 后，才按配置分发到 NAS、回填业务表。只在本机留稿可设置 `JY_SKIP_SHIP=1`。[验收标准](docs/test.md)
+保留完整原片有什么用？比如 12 秒的原片只剪了第 3 到 5 秒，接手的人还能把起点往前拉。交稿前要核对原片和剪入的位置，找不到原片就标明缺哪条。
 
-如已完成选镜和配音，从已保存的匹配报告和原音轨恢复写稿。已有草稿时，从失败的质检或交付阶段继续。运行记录标明可重试阶段和剩余次数。[状态与恢复操作](docs/windows-pipeline.md#状态与恢复)
+**什么时候算交好了？** 程序会核对这次的任务内容、运行环境、草稿和引用的素材，再确认独立画面质检是否通过。四项都通过后，才按配置分发到共享盘并回填飞书。自动检查和人工审片分别记录。
+
+交付后要确认共享目录里的工程和素材能读取，再逐条核对飞书的**草稿链接、任务状态、成片状态**。纸品在 `分发草稿` 里按商品和任务号找，例如 `厨房纸AI智能剪辑Rev1任务701`。返工交新版用 `Rev2`，同一版重试交付沿用原版号。
+
+**中途停了怎么办？** 带上任务号、版本和报错，先查上一步做到了哪里。能用的配音和选镜记录继续用，已经有稿就从没完成的质检或分发步骤接着处理。
+
+## 快速开始
+
+负责在 Windows 电脑上跑任务的同事，按需展开下面三项。
+
+<details>
+<summary><strong>第一次安装，先用示例看看电脑会处理哪条任务</strong></summary>
+
+在 Windows 上准备 Git、PowerShell 7、uv 和 Python 3.11 或 3.12。在 PowerShell 里运行以下命令。
+
+```powershell
+git clone https://github.com/starfishwrx/video-editing-automation.git
+Set-Location video-editing-automation/packages/video-v1.6.0
+uv sync --locked
+pwsh -NoProfile -File scripts/run_pipeline.ps1 -WorkRoot ./work `
+    -ConfigPath ./examples/config.example.ps1 -QueuePath ./examples/queue.example.json `
+    -RecordId example-product-a -DryRun
+```
+
+看到 `example-product-a` 的状态是 `PLANNED`，说明脚本读到了这条任务。`-DryRun` 只列计划，不检查真实素材是否够用，不调用模型，也不生成视频或草稿。
+
+</details>
+
+<details>
+<summary><strong>换成自己的文案和原片，先剪一条</strong></summary>
+
+以下操作都在 `packages/video-v1.6.0/` 目录里完成。
+
+**第一步，准备本机清单。** 把[配置模板](packages/video-v1.6.0/examples/config.example.ps1)复制到 `work`，已有配置就保留。
+
+```powershell
+New-Item -ItemType Directory -Force -Path ./work | Out-Null
+if (-not (Test-Path ./work/config.local.ps1)) {
+    Copy-Item ./examples/config.example.ps1 ./work/config.local.ps1
+}
+```
+
+新建 `work/batch_queue.json`，或在已有清单里追加一条记录。下面是虚构示例，请换成自己的任务内容。`category` 纸品填 `zhipin`，卫品填 `weipin`。`record_id` 是清单里唯一的任务标识，`row` 是表里的任务编号。`bgm` 留空会自动选曲。
+
+```json
+[
+  {
+    "record_id": "paper-demo-701",
+    "row": 701,
+    "title": "厨房纸擦水演示",
+    "category": "zhipin",
+    "product": "厨房纸",
+    "sku": "140抽",
+    "script": "一包一百四十抽。抽一张，擦掉桌上的水。",
+    "material_dir": "C:/video-inputs/kitchen-paper",
+    "voice": "真人播客女",
+    "bgm": "",
+    "count": 1,
+    "delivery_mode": "preview"
+  }
+]
+```
+
+**第二步，核对任务号。** 把下面命令中的 `paper-demo-701` 换成清单里的 `record_id`，检查计划里是否只有你要剪的那一条。
+
+```powershell
+pwsh -NoProfile -File scripts/run_pipeline.ps1 -WorkRoot ./work -RecordId paper-demo-701 -DryRun
+```
+
+**第三步，配好电脑再试剪。** 按[安装步骤](docs/quickstart.md)和[环境说明](packages/video-v1.6.0/ENVIRONMENT.md)设置 `work/config.local.ps1`。准备 FFmpeg、ffprobe、视觉和配音服务，指定独立草稿目录 `JY_DRAFT_ROOT`。默认方式需要单独授权的剪映后台组件、匹配的剪映安装和字幕字体。用运行脚本的账号打开剪映，完成首次设置。
+
+```powershell
+. ./work/config.local.ps1
+New-Item -ItemType Directory -Force -Path $env:JY_DRAFT_ROOT | Out-Null
+uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py env
+```
+
+- `HEADLESS_ROOT_REQUIRED` 表示要把 `JIANYING_HEADLESS_ROOT` 指向已授权的组件目录。如果机器用[后台兼容写稿方式](docs/windows-pipeline.md)，设置 `JY_BACKGROUND_DRAFTS_ONLY=1`，去掉显式指定的 `JY_DRAFT_BACKEND=headless`。
+- `VISION_CONFIGURATION_MISSING` 表示需按[视觉服务说明](docs/model-and-vision.md)补齐配置。默认服务的密钥从 `ARK_API_KEY` 或 `JY_VOLC_API_KEY` 读取。
+
+**环境检查返回 `READY` 后，再运行下面这条。** 实际剪辑会把相关画面和文案发给配置的服务，可能产生费用。只用获准的服务，把密钥、素材和任务记录留在本机私有目录。
+
+```powershell
+pwsh -NoProfile -File scripts/run_pipeline.ps1 -WorkRoot ./work -RecordId paper-demo-701
+```
+
+- **批量剪**时，省略 `-RecordId` 会处理清单里本轮符合条件的任务。先加 `-DryRun` 核对范围，再执行。定时运行用同一入口。
+- **正式交付**时，把正式任务的 `delivery_mode` 设为 `formal`，按[交付说明](docs/windows-pipeline.md#查表初稿的正式交付)提交对应版本并重新验收。`preview` 是默认的本地审片模式，改旧稿状态不能代替正式验收。
+
+</details>
+
+<details>
+<summary><strong>草稿、质检记录和报错在哪里找</strong></summary>
+
+| 想查什么 | 默认位置 |
+| --- | --- |
+| 生成的剪映草稿 | 配置里的 `JY_DRAFT_ROOT` |
+| 这次选了哪些任务，哪些被跳过 | `work/pipeline_runs/` |
+| 一条任务的结果和交付状态 | `work/<record_id>/done.json` |
+| 选镜依据、逐句质检和失败原因 | `work/<record_id>/report/` |
+| 正式验收的检查结果 | `work/<record_id>/eval/` |
+
+[单条、批量与定时运行](docs/windows-pipeline.md) · [单独渲染工作预览](docs/programmatic-production.md) · [中断后继续](docs/windows-pipeline.md#状态与恢复) · [验收标准](docs/test.md)
+
+</details>
 
 ## 版本与下载
 
-当前工作树保留维护源码 `packages/video-v1.6.0/`，包内 `VERSION` 当前为 **1.6.0**。旧版本和 1.5.4/1.5.5 索引实验保留在 Git 历史，需要时可恢复到独立目录。下载附件以 GitHub Releases 为准，部署机器上实际启用的版本以 `ACTIVE_VIDEO_RUNTIME.json` 为准。[包内版本](packages/video-v1.6.0/VERSION) · [历史源码恢复](docs/release-process.md#恢复历史源码到独立目录) · [GitHub Releases](https://github.com/starfishwrx/video-editing-automation/releases) · [发布流程](docs/release-process.md)
+[当前源码版本](packages/video-v1.6.0/VERSION) · [下载发布包](https://github.com/starfishwrx/video-editing-automation/releases) · [文档索引](docs/README.md) · [发布和找回历史源码](docs/release-process.md) · [维护指南](AGENTS.md) · [贡献约定](CONTRIBUTING.md)
 
-仓库示例使用虚构数据。真实素材、密钥、模型响应和任务产物放在本机 `work/` 或其他私有目录。模型服务会收到任务相关的抽帧和文案，请在本机配置获准使用的服务。
-
-开发或维护时，从文档索引按模块查找入口，提交前按改动范围运行对应回归。[文档索引](docs/README.md) · [维护指南](AGENTS.md) · [贡献约定](CONTRIBUTING.md)
+上面的命令按 `main` 分支写，下载的发布包可能是较早的版本。仓库更新不会自动替换剪辑电脑上的程序。要确认那台电脑正在用哪一版，查看本机的 `ACTIVE_VIDEO_RUNTIME.json` 和实际安装文件。
