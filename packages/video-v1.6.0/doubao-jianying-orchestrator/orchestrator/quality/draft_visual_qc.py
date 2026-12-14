@@ -251,11 +251,13 @@ def _expected_claims(report_dir: pathlib.Path) -> list[dict[str, Any]]:
     return result
 
 
-def _prompt(claims: list[dict[str, Any]], frame_count: int, *, force_ai: bool = False) -> str:
+def _prompt(claims: list[dict[str, Any]], frame_count: int, *, force_ai: bool = False, frame_labels=()) -> str:
     if force_ai or any(c.get("selection_mode") == "ai_editor" for c in claims):
         from orchestrator.quality import ai_editor_qc
-        return ai_editor_qc.prompt(claims, frame_count)
-    from orchestrator.policy.playback import ABSORPTION_SPEED_GUIDANCE
+        return ai_editor_qc.prompt(claims, frame_count, frame_labels=frame_labels)
+    from orchestrator.policy.playback import ABSORPTION_SPEED_GUIDANCE, WEIPIN_ABSORPTION_GUIDANCE
+    absorption_guidance = (WEIPIN_ABSORPTION_GUIDANCE if all(c.get("category") == "weipin" for c in claims)
+                           else ABSORPTION_SPEED_GUIDANCE)
     mapping = "\n".join(
         f"- S{local_index:02d}: claim={c['claim']}; expected_shot={c['shot_id']}; "
         f"selection={c['selection_mode']}; degraded={c['degraded']}; parts={c.get('slots', 1)}; "
@@ -266,7 +268,7 @@ def _prompt(claims: list[dict[str, Any]], frame_count: int, *, force_ai: bool = 
 每个脚本段的帧依次排列：parts=1 的段有 mid/end 两帧；parts>1 的段是一句话拆成几段连续动作画面，按顺序给每段中点 p1、p2…，再加最后一段的 end，要连起来当一个完整动作判断。共 {len(claims)} 段、{frame_count} 张图。S 编号只在本批次内使用，汇总时必须按批次映射回真实语义段编号。
 {mapping}
 
-{ABSORPTION_SPEED_GUIDANCE}
+{absorption_guidance}
 
 对每个 S 判断画面与文案的匹配等级：
 1. DIRECT：画面直接出现文案要求的对象、动作或结果；
@@ -1112,7 +1114,7 @@ def main() -> int:
                             "timestamp")} for item in items if "output_tick" in item],
                         "prompt_version": response_version,
                     }, ensure_ascii=False, indent=2), encoding="utf-8")
-                    prompt = _prompt(claims, len(items), force_ai=ai_mode)
+                    prompt = _prompt(claims, len(items), force_ai=ai_mode, frame_labels=[item["label"] for item in items])
                     indices = {claim["index"] for claim in claims}
                     windows = [row for claim, cut_rows in claim_rows
                                if claim["index"] in indices for row in cut_rows]
@@ -1155,9 +1157,15 @@ def main() -> int:
                     else:
                         try:
                             ledger = json.loads(response.with_suffix(".call.json").read_text(encoding="utf-8"))
-                            request_errors[batch_no] = {key: ledger.get("last_result", {}).get(key)
-                                for key in ("error_code", "http_status", "request_id", "finish_reason", "usage")}
-                        except (OSError, ValueError, AttributeError):
+                            failed_call = ledger.get("last_result", {})
+                            request_errors[batch_no] = {key: failed_call.get(key)
+                                for key in ("error_code", "http_status", "request_id", "finish_reason", "usage", "retryable")}
+                            provider = (failed_call.get("metadata") or {}).get("provider_error_code")
+                            if (failed_call.get("http_status") == 400 and failed_call.get("retryable") is False
+                                    and isinstance(provider, str)
+                                    and provider.casefold() in {"datainspectionfailed", "data_inspection_failed"}):
+                                request_errors[batch_no]["provider_error_hint"] = "CONTENT_INSPECTION_BLOCKED"
+                        except (OSError, ValueError, AttributeError, TypeError):
                             request_errors[batch_no] = {"error_code": "CALL_FAILED"}
                     return answer
 
@@ -1199,8 +1207,9 @@ def main() -> int:
                             "error": text[-500:],
                             **request_errors.get(batch_no, {}),
                         })
+                        hint = request_errors.get(batch_no, {}).get("provider_error_hint")
                         result["warnings"].append(
-                            f"POST_DRAFT_VISION_CALL_FAILED:B{batch_no:02d}:" + text[-500:])
+                            f"POST_DRAFT_VISION_CALL_FAILED:B{batch_no:02d}:" + (hint or text[-500:]))
                         result["uncertified"] = True
                         continue
                     try:

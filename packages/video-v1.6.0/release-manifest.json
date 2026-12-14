@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 520,
+  "file_count": 522,
   "files": [
     {
       "path": ".gitignore"
@@ -1308,6 +1308,9 @@
       "path": "tests/test_batch_dispatch.py"
     },
     {
+      "path": "tests/test_bgm_preflight_recovery.py"
+    },
+    {
       "path": "tests/test_catalog_cut_qc.py"
     },
     {
@@ -1549,6 +1552,9 @@
     },
     {
       "path": "tools/workflow/__init__.py"
+    },
+    {
+      "path": "tools/workflow/bgm_preflight_recovery.py"
     },
     {
       "path": "tools/workflow/catalog_intake.py"

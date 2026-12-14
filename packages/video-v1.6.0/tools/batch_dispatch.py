@@ -45,6 +45,41 @@ def _read(path: Path) -> dict:
         return {}
 
 
+def _material_error_retryable(error: object) -> bool:
+    """Only retry a material failure when its cause is explicitly transient."""
+    text = str(error or "")
+    prefix = "MATERIAL_PREP_INCOMPLETE:"
+    if text.startswith(prefix):
+        detail = text[len(prefix):].strip()
+        if detail.startswith("{"):
+            try:
+                payload = json.loads(detail)
+                problems = payload.get("problems")
+                if (not isinstance(problems, list) or not problems
+                        or type(payload.get("problem_count")) is not int
+                        or payload["problem_count"] != len(problems)
+                        or not all(isinstance(row, dict) for row in problems)):
+                    return False
+                # Paths and shot IDs are context, not a diagnosis. In
+                # particular, a directory named "timeout" must not imply
+                # a retryable network timeout.
+                text = " ".join(str(row.get("type") or "") + " " + str(row.get("message") or "")
+                                for row in problems)
+            except (ValueError, TypeError, AttributeError):
+                return False
+        else:
+            text = detail
+    text = text.upper()
+    terminal = ("INVALID_REQUEST", "AUTHENTICATION", "BALANCE", "REFUSAL",
+                "HTTP_ERROR", "LEDGER_INVALID", "CACHED_OUTPUT_INVALID",
+                "RETRY_BUDGET_EXHAUSTED", "MATERIAL_PREP_NO_SOURCES",
+                "MATERIAL_DIRECTORY_MISSING", "PERMISSION DENIED")
+    transient = ("HTTP_RATE_LIMIT", "HTTP_SERVER_ERROR", "NETWORK_ERROR",
+                 "CONNECTION RESET", "CONNECTION REFUSED", "TIMED OUT",
+                 "TIMEOUT", "INTERRUPTED_ATTEMPT", "DEADLINE_EXCEEDED")
+    return not any(code in text for code in terminal) and any(code in text for code in transient)
+
+
 def product_key(task: dict) -> str:
     manifest = task.get("manifest") if isinstance(task.get("manifest"), dict) else {}
     sources = task.get("material_sources") or manifest.get("material_sources") or []
@@ -583,7 +618,8 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     elif key in failed:
                         pending.remove((task, stage))
                         record({"record_id": task["record_id"], "stage": "material",
-                                "status": "BLOCKED", "error": failed[key], "formal_deliveries": 0})
+                                "status": "BLOCKED", "error": failed[key],
+                                "retryable": _material_error_retryable(failed[key]), "formal_deliveries": 0})
                         continue
                     elif key not in ready:
                         if key not in preparing and len(preparing) < policy.prep_workers:
@@ -632,7 +668,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                                     "status": "ERROR" if error is not None else "READY",
                                     "elapsed_s": elapsed, "timing_scope": "product_preparation",
                                     "error": error, "analysis_file": str(output) if output else None,
-                                    "retryable": error is not None, "formal_deliveries": 0})
+                                    "retryable": _material_error_retryable(error), "formal_deliveries": 0})
                         else:
                             record(outcome)
                     except Exception as exc:

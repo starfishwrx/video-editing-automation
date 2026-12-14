@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 import sys
@@ -55,6 +56,30 @@ class EvalBootstrapTests(unittest.TestCase):
         second["product"] = "别的产品"
         with self.assertRaisesRegex(ValueError, "PRODUCT_OR_SOURCE_BINDING_DRIFT"):
             eval_bootstrap.resolve_identity(second, self.mapping)
+
+    def test_standard_queue_material_directory_is_frozen(self):
+        del self.task["material_dir_z"]
+        self.task["material_dir"] = str(self.media)
+        self.mapping["records"]["rec-test"]["material_dir"] = str(self.media)
+        self._write()
+        runtime = {"tool_version": "fixture", "visual_policy_version": "fixture",
+                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
+        with mock.patch.object(eval_bootstrap.pe, "runtime_identity", return_value=runtime):
+            result = eval_bootstrap.prepare(self.task_path, ROOT, self.mapping_path)
+        self.assertEqual(result["status"], "FROZEN")
+        frozen = eval_bootstrap.pe.read(self.root / "eval" / "active_contract.json")
+        self.assertEqual([entry["path"] for entry in frozen["inputs"]],
+                         [str((self.media / "clip.mp4").absolute())])
+        self.assertEqual(eval_bootstrap.source_files(
+            {"material_dir": str(self.media), "material_dir_z": "  "}, ROOT, None),
+            [self.media / "clip.mp4"])
+
+    def test_missing_material_directory_never_uses_current_directory(self):
+        old_cwd = Path.cwd()
+        self.addCleanup(os.chdir, old_cwd)
+        os.chdir(self.media)
+        with self.assertRaisesRegex(ValueError, "MATERIAL_DIRECTORY_MISSING"):
+            eval_bootstrap.source_files({}, ROOT, None)
 
     def test_freeze_is_before_generation_and_reuses_only_identical_inputs(self):
         runtime = {"tool_version": "1.5.0", "visual_policy_version": "1.4.1",

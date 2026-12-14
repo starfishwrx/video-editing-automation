@@ -17,9 +17,18 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 
 
 class WeipinVoiceGapTests(unittest.TestCase):
+    def test_product_form_distinguishes_sheet_pads_from_pants_for_mixed_batches(self):
+        pad = {"category": "卫品", "product_form": "片装", "title": "和安心裤对比"}
+        pants = {"category": "卫品", "product": "裤型卫生巾", "script": "片装对比"}
+        for task in (pad, pants, {"category": "纸品", "product": "片装湿巾"}, pad):
+            expected = task == pad
+            self.assertEqual("pad_pack" in rulepack.for_manifest(task)["versions"], expected)
+            self.assertEqual("pad_pack" in rulepack.apply_manifest_defaults(task)["rulepack"]["versions"], expected)
+        self.assertTrue(rulepack.is_sheet_pad({"script": "贴在内裤上的卫生巾"}))
+
     def test_weipin_voice_has_no_tail_pad(self):
         rules = rulepack.load("weipin")
-        self.assertEqual(rules["versions"]["weipin"], "1.5.3-16")
+        self.assertEqual(rules["versions"]["weipin"], rulepack._read_rules("weipin")["version"])
         self.assertEqual(rules["voice"]["tempo"], 1.2)
         self.assertEqual(rules["voice"]["max_gap_frames"], 1)
         self.assertEqual(rulepack.gap_tail_pad_s(1, fps=30), 0.0)
@@ -55,7 +64,7 @@ TEAR = {"shot_id": "tr1", "video": "D:/m/tear.mp4", "source_start": 0.0, "source
             {"start": 3.0, "end": 5.0, "action": "展开巾体", "result": "面层朝上展示"},
             {"start": 6.0, "end": 9.0, "action": "放回桌面", "result": "静置"}]}
 MANIFEST = {"tail_pad_s": 0.0, "fps": 30, "head_trim_s": 0.3, "tail_trim_s": 0.2,
-            "product": "日用卫生巾", "category": "weipin", "delivery_mode": "preview"}
+            "product": "安睡裤", "category": "weipin", "delivery_mode": "preview"}
 
 
 class TearPackKeywordTests(unittest.TestCase):
@@ -116,6 +125,20 @@ class TearPackApplyTests(unittest.TestCase):
             report = scene_rules.apply(manifest or MANIFEST, matched, {"shots": shots}, Path(tmp),
                                        locate=locate)
         return report, matched["manifest"]["segments"], locate
+
+    def test_pad_pack_is_opened_only_for_integrated_peel(self):
+        manifest = dict(MANIFEST, product="天山绒棉")
+        rules = rulepack.for_manifest(manifest)
+        for text in ("每片独立防潮包装", "活动囤货", "打开就能闻到淡淡的清香", "一体式高分子吸水因子"):
+            scene = rulepack.scene_for(rules, text, STATIC)
+            self.assertNotEqual((scene or {}).get("id"), "tear_pack")
+            self.assertIsNone(rulepack.followup_scene(rules, text, STATIC, STATIC))
+        scene = rulepack.scene_for(rules, "采用一体式剥离设计", STATIC)
+        self.assertEqual(scene["id"], "tear_pack")
+        self.assertFalse(rulepack.shot_has_visual(scene, TEAR))
+        self.assertTrue(rulepack.shot_has_visual(scene, {"action": "连同离型纸一次揭离"}))
+        _, segments, _ = self._apply([self._seg("每片独立防潮包装", STATIC, 4 * US)], [STATIC, TEAR], manifest)
+        self.assertEqual(segments[0]["temporary_shot_id"], "pk1")
 
     def test_static_pack_swaps_to_unpack_shot_from_pool(self):
         report, segments, locate = self._apply(

@@ -403,6 +403,26 @@ class CatalogCutQcTests(unittest.TestCase):
                   "supported_selling_points": ["穿到170斤不成问题"], "uncovered_selling_points": []}
         self.assertEqual(qc._rule_adjustment(review, scope)["uncovered_selling_points"], ["170斤未获实测证实"])
 
+    def test_pad_peel_is_distinct_from_sealed_pack_and_paper_quantity(self):
+        cut = {"start": 0, "end": 1_000_000, "source_start": 0, "source_end": 1_000_000,
+               "path": "source", "sha256": "source"}
+        def scope(task, text):
+            current = {"script_sha256": "script", "cuts": [cut],
+                       "sentences": [{"index": 1, "text": text, "start": 0, "end": 1_000_000}]}
+            roles = [{"role": "other", "visual_targets": [{"claim": text, "show": "普通展示"}]}]
+            return qc._scope(task, current, [1], "sentence", roles)
+        pad = {"category": "卫品", "product": "片装卫生巾"}
+        peel = scope(pad, "采用一体式剥离设计")
+        self.assertEqual(peel["pad_peel_policy"], "integrated")
+        self.assertIn("离型纸", peel["visual_targets"][0]["show"])
+        self.assertIn("一次揭离", qc._sentence_prompt(peel))
+        sealed = scope(pad, "每片都是独立密封包装")
+        self.assertIn("包装完好", sealed["visual_targets"][0]["show"])
+        self.assertEqual(sealed["visual_target_protocol"], "weipin-sealed-pack-targets-v1")
+        self.assertEqual(scope(pad, "一体式高分子吸水因子")["pad_peel_policy"], "unrelated")
+        for other in ({"category": "卫品", "product": "裤型卫生巾"}, {"category": "纸品", "product": "湿巾"}):
+            self.assertNotIn("pad_peel_policy", scope(other, "一体式剥离设计"))
+
     def test_waist_copy_overrides_a_generic_suggested_view(self):
         task = {"category": "卫品", "product": "萌睡裤"}
         text = "穿到170斤不成问题"

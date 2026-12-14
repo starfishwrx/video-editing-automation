@@ -91,6 +91,8 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId example-product-a
 读取当前活动镜像。分发只改新副本内的素材／字体路径，源稿不动；原有正式
 四项 PASS 门禁保留。旧加密编辑会话不被该新流程自动接管。明确检测到旋转媒体元数据等无头后端不兼容时，自动尝试一次 legacy writer；缺素材、磁盘、锁或质检失败不触发回退。
 
+只用后台兼容写稿器时，在本机私有配置中设 `$env:JY_BACKGROUND_DRAFTS_ONLY = '1'`，并移除显式的 `JY_DRAFT_BACKEND=headless`。预检和实际写稿都会拒绝冲突的原生设置。保留可写的草稿目录和媒体工具。关掉此开关后，默认仍用原生后端。
+
 ## 注册定时执行
 
 下面的安装脚本把同一个完整入口注册到 Windows 任务计划程序，默认每 5 分钟一轮，可用 `-IntervalMinutes` 修改。运行身份为当前登录用户，使用隐藏窗口，重复触发时忽略并发实例；需要用户保持登录。安装脚本不会立即启动任务。
@@ -140,3 +142,9 @@ Mac 交接、人工 prepare/collect、Gold 对照放行和旧批准文件已退�
 ### 夜间故障恢复补充
 
 已确认静态图与少量不可审计镜头按[ADR0012](adr/0012-bounded-material-recovery.md)有界处理；共享商品交接保留排除输入绑定且累计预算。素材准备错误摘要提供实际缺项与候选报告，任务终态保留时序/语义等阶段代码。局部QC可自动优先补看同镜头遗漏区间，原音轨和独立QC保持不变。已用完预算或没有足够动作证据时仍停止，参见[失败映射与验证边界](plans/20261110-overnight-recovery.md)。
+
+## 恢复同一个任务
+
+- 选镜进程中断后，先用 `-DryRun` 确认 `RESUME_INTERRUPTED_SELECTION`。只有原进程已退出、原合同和进度仍匹配并有剩余次数时才续跑。
+- 缺少指定配乐时，只有原任务停在配乐预检、还没开始制作、业务明确同意改为自动选曲，才可按 `tools/workflow/bgm_preflight_recovery.py` 构造恢复请求。在原任务目录保留原合同和延期回执，补充 `bgm_preflight_recovery_contract.json` 与 `bgm_preflight_recovery_request.json`，并将 `JY_OPERATOR_BGM_AUTO_RECORD` 设为本单记录号。确认计划为 `OPERATOR_BGM_AUTO_AFTER_PREFLIGHT`。其他输入或素材变化不能使用该入口。
+- 少量分类与卖点冲突可用 `JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD` 指定记录，按 `tools/workflow/selection_recovery.py` 核对失败收据、缓存及安装版本。只用原回答，无法核实时停止。三种恢复均沿用原预算，之后仍需完整质检。

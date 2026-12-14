@@ -6,7 +6,8 @@ $env:JY_CONFIG_SOURCE = $PSCommandPath
 $env:JY_DRAFT_ROOT = $exampleDraftRoot
 $env:JY_DRAFTS_ROOT = $exampleDraftRoot
 $env:JY_PROJECTS_ROOT = $exampleDraftRoot
-$env:JY_DRAFT_BACKEND = 'headless'
+# Optional background-only writer. Omit for the default headless backend.
+# $env:JY_BACKGROUND_DRAFTS_ONLY = '1'
 $env:JY_VISION_TRANSPORT = 'volc_glm'
 $env:JY_VISION_MODEL = 'glm-5.3-flash'
 $env:JY_VOLC_BASE_URL = 'https://ark.cn-beijing.volces.com/api/plan/v3'

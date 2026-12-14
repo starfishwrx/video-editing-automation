@@ -51,6 +51,37 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
                 self.assertEqual(decoded[path]["output_tick"], tick)
                 self.assertEqual(path.read_bytes(), single.read_bytes())
 
+    def test_weipin_numeric_absorption_guidance_reaches_selection_and_final_qc(self):
+        from orchestrator.policy.playback import WEIPIN_ABSORPTION_GUIDANCE
+        from orchestrator.selection.experiment_groups import groups
+
+        for claim_text in ("20倍吸水，几秒吸完", "16倍瞬吸技术"):
+            claim = {"index": 1, "category": "weipin", "product": "卫生巾", "claim": claim_text,
+                     "shot_id": "fixture", "selection_mode": "legacy", "degraded": False}
+            self.assertTrue(list(groups([{"index": 1, "text": claim_text}])))
+            for prompt in (contract.policy_prompt(claim), qc._prompt([claim], 2, force_ai=True),
+                           qc._prompt([claim], 2)):
+                self.assertIn(WEIPIN_ABSORPTION_GUIDANCE, prompt)
+        paper = {**claim, "category": "zhipin", "product": "棉柔巾", "claim": "20倍吸水"}
+        self.assertNotIn(WEIPIN_ABSORPTION_GUIDANCE, contract.policy_prompt(paper))
+        self.assertNotIn(WEIPIN_ABSORPTION_GUIDANCE, qc._prompt([paper], 2, force_ai=True))
+        self.assertNotIn(WEIPIN_ABSORPTION_GUIDANCE, qc._prompt([paper], 2))
+
+    def test_weipin_final_prompt_keeps_adjacent_sentence_and_phase_frame_numbers_separate(self):
+        group = {"schema": contract.continuity.EXPERIMENT_SCHEMA, "input": {"members": [
+            {"index": 9, "parts": [{"experiment_phase": "pour"}, {"experiment_phase": "absorb"}]},
+            {"index": 10, "parts": [{"experiment_phase": "lift"}, {"experiment_phase": "result"}]},
+        ]}}
+        claims = [{"index": i, "claim": word, "category": "weipin", "ai_segment": {"continuity_group": group}}
+                  for i, word in [(9, "20倍吸水"), (10, "不反渗")]]
+        labels = ["S01 P1 F01 @1.000s", "S01 P2 F02 @2.000s",
+                  "S02 P1 F01 @4.000s", "S02 P2 F02 @5.000s", "S02 P2 F03 @5.300s"]
+        prompt = qc._prompt(claims, len(labels), force_ai=True, frame_labels=labels)
+        self.assertIn("S01 P1 pour 可用编号：F01", prompt)
+        self.assertIn("S01 P2 absorb 可用编号：F02", prompt)
+        self.assertIn("S02 P1 lift 可用编号：F01", prompt)
+        self.assertIn("S02 P2 result 可用编号：F02 F03", prompt)
+
     def test_pcs_identifies_sheets_of_the_primary_pack_in_selection_and_final_cut(self):
         from orchestrator.policy import paper_claims
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.workflow import scheduled
+from tools.workflow import scheduled, selection_recovery
 from tools.process_liveness import process_created_at
 
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -33,6 +34,97 @@ class ScheduledPipelineTests(unittest.TestCase):
         target = self.work / rid / "done.json"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(payload), encoding="utf-8")
+
+    def interrupted_selection(self):
+        from tools.acceptance import evaluation
+
+        rid = "order"
+        name = "editable"
+        outer = "order-build"
+        inner = "selection-build"
+        directory = self.work / rid
+        report = directory / "report" / name
+        media = self.root / "media.mp4"
+        media.write_bytes(b"frozen source")
+        task = {"record_id": rid, "task_id": rid, "script": "sample", "delivery_mode": "formal", "title": name}
+        runtime = {"package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64,
+                   "tool_version": "test", "visual_policy_version": "test"}
+        prior = {"build_attempts": 1, "last_stage": "build", "retryable": False,
+                 "input_key": scheduled._input_key(task)}
+        scheduled._write(self.work / "pipeline_state.json", {"schema_version": 1, "records": {rid: prior}})
+        scheduled._write(directory / "task.json", task)
+        scheduled._write(directory / "eval" / "active_contract.json", evaluation.freeze(task, outer, [media], runtime))
+        scheduled._write(directory / ".task_run.lock", {"pid": 100, "process_created_at": 10, "run_id": outer})
+        scheduled._write(report / ".task_run.lock", {"pid": 101, "run_id": inner})
+        journal = report / "tasks" / inner / "events.jsonl"
+        journal.parent.mkdir(parents=True)
+        journal.write_text(json.dumps({"event": "task_started", "run_id": inner}) + "\n", encoding="utf8")
+        scheduled._write(report / "selection_resume.json", {"run_id": inner, "audio_files": [{"path": "frozen.wav"}],
+                                                            "input_manifest": {}, "manifest": {}, "timing": {}})
+        scheduled._write(report / "ai_editor" / "plan.json",
+                         {"attempt_run_id": inner, "phase": "selection_edit", "ok": False, "issues": []})
+        scheduled._write(report / "shot_candidates.json", {"ok": True, "shots": [{"shot_id": "cached"}]})
+        self.queue_tasks([task])
+        return task, report, journal
+
+    def test_interrupted_selection_resumes_with_original_parent_and_budget(self):
+        task, _, _ = self.interrupted_selection()
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            plan = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(plan["tasks"][0]["reason"], "RESUME_INTERRUPTED_SELECTION")
+            original = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+            self.assertEqual(original["build_attempts"], 1)
+
+            def resume(tasks, **kwargs):
+                self.assertEqual(len(tasks), 1)
+                submitted = dict(tasks[0])
+                self.assertTrue(submitted.pop("_dispatch_edit_batch"))
+                self.assertEqual(Path(submitted.pop("_dispatch_history_root")), self.work.resolve())
+                self.assertEqual(submitted, dict(task, parent_run_id="order-build"))
+                kwargs["on_task_start"](tasks[0], "build")
+                return [{"record_id": task["record_id"], "status": "ERROR", "retryable": False}]
+
+            with patch.object(scheduled, "_default_dispatcher", side_effect=resume):
+                run = scheduled.run_once(self.queue, self.work)
+            self.assertEqual(run["tasks"][0]["parent_run_id"], "order-build")
+            state = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+            self.assertEqual(state["build_attempts"], 2)
+            self.assertEqual(state["input_key"], original["input_key"])
+            self.assertIsNone(scheduled._plan(task, self.work.resolve(), state)[0])
+
+    def test_interrupted_selection_never_restarts_live_or_completed_sources(self):
+        _, report, journal = self.interrupted_selection()
+
+        def inner_is_live(pid, _creation_time):
+            if pid == 100:
+                raise ProcessLookupError
+
+        with patch("tools.process_liveness.assert_process_alive", side_effect=inner_is_live):
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            started = journal.read_text(encoding="utf8")
+            journal.write_text(started + json.dumps({"event": "task_finished"}) + "\n", encoding="utf8")
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+            journal.write_text(started, encoding="utf8")
+            scheduled._write(report / "selection_recovery_state.json", {"attempts": 1, "status": "RUNNING"})
+            run = scheduled.run_once(self.queue, self.work, dry_run=True)
+            self.assertEqual(run["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+
+    def test_interrupted_selection_refuses_material_restart(self):
+        task, _, _ = self.interrupted_selection()
+
+        def try_material(tasks, **kwargs):
+            kwargs["on_task_start"](tasks[0], "build", phase="material")
+            self.fail("material preparation must not start")
+
+        with patch("tools.process_liveness.assert_process_alive", side_effect=ProcessLookupError):
+            with patch.object(scheduled, "_default_dispatcher", side_effect=try_material):
+                run = scheduled.run_once(self.queue, self.work)
+        self.assertEqual(run["tasks"][0]["error"], "INTERRUPTED_SELECTION_CHANGED")
+        state = scheduled._read(self.work / "pipeline_state.json")["records"][task["record_id"]]
+        self.assertEqual(state["build_attempts"], 1)
 
     def test_revised_copy_runs_in_its_own_root_and_retains_each_original_receipt(self):
         from tools.first_pass import revision
@@ -130,6 +222,29 @@ class ScheduledPipelineTests(unittest.TestCase):
             raise RuntimeError('supervisor interrupted')
         with patch('tools.batch_dispatch.dispatch', side_effect=dispatch):
             scheduled.run_once(self.queue, self.work)
+        result = scheduled.run_once(self.queue, self.work, dry_run=True)
+        self.assertEqual(result['tasks'][0]['reason'], 'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY')
+
+    def test_invalid_material_request_is_not_replayed_by_next_tick(self):
+        from tools import batch_dispatch
+        from orchestrator.runtime_policy import RuntimePolicy
+
+        self.queue_tasks([{'record_id': 'bad', 'material_dir': 'pool'}])
+        actual_dispatch = batch_dispatch.dispatch
+        policy = RuntimePolicy(task_workers=1, prep_workers=1, slot_dir=str(self.root / 'slots'))
+
+        def fail(*args):
+            raise RuntimeError('MATERIAL_PREP_INCOMPLETE: vision request failed [INVALID_REQUEST]')
+
+        def dispatch(tasks, **kwargs):
+            return actual_dispatch(tasks, policy=policy, preparer=fail,
+                runner=lambda *args: self.fail('invalid input must block build'), **kwargs)
+
+        with patch.object(batch_dispatch, '_production_preflight', return_value={'ready': True, 'runtime': {}}), \
+             patch.object(batch_dispatch, 'dispatch', side_effect=dispatch):
+            scheduled.run_once(self.queue, self.work)
+        state = json.loads((self.work / 'pipeline_state.json').read_text())['records']['bad']
+        self.assertFalse(state['retryable'])
         result = scheduled.run_once(self.queue, self.work, dry_run=True)
         self.assertEqual(result['tasks'][0]['reason'], 'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY')
 
@@ -444,6 +559,108 @@ function Register-ScheduledTask { param($TaskName,$Action,$Trigger,$Settings,$Pr
             action = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             self.assertEqual(action.returncode, 0, action.stdout + action.stderr)
             self.assertEqual(json.loads(action.stdout)["tasks"][0]["record_id"], "offline")
+
+
+class ClassificationRepairTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.work = (self.root / 'work').resolve()
+        self.task = self.work / 'record-1'
+        self.report = self.task / 'report' / 'title'
+        self.runtime = self.root / 'runtime'
+        self.commit = 'a' * 40
+        self.issue = [{'type': 'AI_EDITOR_UNCERTIFIED', 'message': 'AI_EDITOR_POINTS_INVALID'}]
+        self.files = {
+            'done': self.task / 'done.json', 'result': self.report / 'last_result.json',
+            'plan': self.report / 'ai_editor/plan.json', 'inventory': self.report / 'ai_editor/inventory.json',
+            'inventory_request': self.report / 'ai_editor/inventory.request.json',
+            'inventory_prompt': self.report / 'ai_editor/inventory.prompt.txt',
+            'selection_resume': self.report / 'selection_resume.json', 'analysis': self.report / 'shot_candidates.json',
+        }
+        self.write(self.files['done'], {'record_id':'record-1','run_id':'worker-1','terminal_state':'BLOCKED',
+                   'status':'ERROR','retryable':False,'failure_class':'semantic','failure_code':'VISUAL_MATCH_BLOCKED',
+                   'failures':[{'stage_retry_exhausted':False}]})
+        self.write(self.files['result'], {'status':'SHOT_MATCH_BLOCKED','retryable':False,
+                   'run_id':'selection-1','pending_items':self.issue})
+        self.write(self.files['plan'], {'phase':'selection_inventory','ok':False,'reviews':{},
+                   'attempt_run_id':'selection-1','issues':self.issue})
+        self.write(self.files['inventory'], {'sentences':[{'index':1,'kind':'product_intro',
+                   'selling_points':[{'id':'p1','text':'thin'}]}]})
+        self.write(self.files['inventory_request'], {'prompt_sha256':'fixture'})
+        self.files['inventory_prompt'].write_text('original prompt',encoding='utf-8')
+        self.write(self.files['selection_resume'], {'run_id':'selection-1','manifest':{'segments':[{'text':'thin'}]}})
+        self.write(self.files['analysis'], {'ok':True,'pending_items':[]})
+        self.fixed = self.runtime / 'doubao-jianying-orchestrator/orchestrator/selection/ai_editor.py'
+        self.fixed.parent.mkdir(parents=True)
+        self.fixed.write_text('reviewed fix',encoding='utf-8')
+        self.write(self.runtime / 'ACTIVE_VIDEO_RUNTIME.json', {'activation_state':'ACTIVE','active_verified':True,
+                   'two_faces_identical':True,'source_change_commit':self.commit})
+        self.request_path = self.task / 'classification_repair_request.json'
+        self.refresh_request()
+        env = patch.dict(os.environ, {'JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD':'record-1',
+                                     'JY_PIPE_ROOT':str(self.runtime)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    @staticmethod
+    def write(path, data):
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(data),encoding='utf-8')
+
+    @staticmethod
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def refresh_request(self):
+        self.write(self.request_path, {'schema':'classification-repair-v1','record_id':'record-1',
+                   'parent_run_id':'worker-1','runtime_commit':self.commit,'fixed_file_sha256':self.sha(self.fixed),
+                   'sha256':{name:self.sha(path) for name,path in self.files.items()}})
+
+    def test_explicit_repair_is_admitted_once_without_changing_input(self):
+        self.assertTrue(selection_recovery.classification_repair_requested(self.report))
+        self.assertTrue(selection_recovery.pending(self.report))
+        task = {'record_id':'record-1','title':'title','count':1,'delivery_mode':'formal'}
+        prior = {'input_key':scheduled._input_key(task),'build_attempts':1}
+        with patch('tools.first_pass.revision_work_root',return_value=self.work):
+            self.assertEqual(scheduled._plan(task,self.work,prior),('build','OPERATOR_CLASSIFICATION_REPAIR'))
+            prior['build_attempts']=0
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY'))
+            prior['build_attempts']=2
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY'))
+            prior['retryable']=True
+            self.assertEqual(scheduled._plan(task,self.work,prior),(None,'BUILD_RETRY_LIMIT'))
+
+    def test_unapproved_changed_or_incomplete_evidence_is_blocked(self):
+        with patch.dict(os.environ, {'JY_OPERATOR_CLASSIFICATION_REPAIR_RECORD':'different'}):
+            self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.files['inventory_prompt'].write_text('changed prompt',encoding='utf-8')
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.refresh_request()
+        self.write(self.files['analysis'], {'ok':False,'pending_items':['failed']})
+        self.refresh_request()
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_previous_stage_retry_or_runtime_drift_is_blocked(self):
+        self.write(self.report/'selection_recovery_state.json', {'attempts':1})
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+        self.write(self.report/'selection_recovery_state.json', {'attempts':0})
+        self.fixed.write_text('different fix',encoding='utf-8')
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_exhausted_stage_in_the_original_receipt_is_blocked(self):
+        done=json.loads(self.files['done'].read_text(encoding='utf-8'))
+        done['failures'][0]['stage_retry_exhausted']=True
+        self.write(self.files['done'],done)
+        self.refresh_request()
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
+
+    def test_other_semantic_failures_cannot_use_the_classification_repair(self):
+        self.write(self.files['plan'], {'phase':'selection_edit','ok':False,'reviews':{},
+                   'attempt_run_id':'selection-1','issues':self.issue})
+        self.refresh_request()
+        self.assertFalse(selection_recovery.classification_repair_requested(self.report))
 
 
 if __name__ == "__main__":

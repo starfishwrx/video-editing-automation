@@ -339,6 +339,8 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
             "indices": indices, "texts": [s["text"] for s in sentences],
             "start": start, "end": end, "windows": windows}
     category = rulepack.detect_category(task)[0]
+    if kind == "sentence" and category == rulepack.CATEGORY_WEIPIN and rulepack.is_sheet_pad(task):
+        scope["pad_peel_policy"] = "integrated" if rulepack.pad_peel_claim(sentences[0]["text"]) else "unrelated"
     # Preserve existing hygiene receipts. Other categories use distinct sentence evidence.
     if kind == "sentence" and category != rulepack.CATEGORY_WEIPIN:
         scope["category"] = category
@@ -355,7 +357,10 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
         if waist and not points - {"waist_elasticity", "breathability", "thinness", "soft_surface"}:
             scope["visual_targets"] = [{"claim": spoken, "show": waist}]
             scope["visual_target_protocol"] = "weipin-waist-targets-v1"
-        elif points == {"individual_seal"} and not package_action:
+        elif scope.get("pad_peel_policy") == "integrated":
+            scope["visual_targets"] = [{"claim": spoken, "show": "手从单片封边起剥，包装与离型纸一次揭离并露出巾体。"}]
+            scope["visual_target_protocol"] = "weipin-integrated-peel-v1"
+        elif points == {"individual_seal"} and (not package_action or scope.get("pad_peel_policy") == "unrelated"):
             scope["visual_targets"] = [{"claim": spoken, "show": "清楚展示单片产品分别装在独立包装内，各小包或封边可辨。"
                                         "包装完好时直接展示即可。"}]
             scope["visual_target_protocol"] = "weipin-sealed-pack-targets-v1"
@@ -1291,7 +1296,12 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
         prompt += ("\n" + paper_claims.QUANTITY_LAYOUT
                    + " 在 JSON 中加 layout，按实际画面填写 full_frame、split 或 uncertain。"
                      "请分清连续硬切和同一帧里同时出现的两个镜头。")
-    if scope.get("packaging_action_protocol"):
+    if scope.get("pad_peel_policy") == "unrelated":
+        prompt += ("\n本句未讲一体式剥离。确见撕开单片袋或剥去离型纸时，记录具体时刻并判为错配。"
+                   "倒整箱货、拿整包、展示封边、翻动裸巾或提起验证纸巾要按各自动作辨认。")
+    elif scope.get("pad_peel_policy") == "integrated":
+        prompt += "\n要看清单片包装连同离型纸一次揭离；普通撕开袋口或取出小包不足以证明此设计。"
+    elif scope.get("packaging_action_protocol"):
         prompt += ("\n如口播指定拆包或取出，核对剪口内能否看到袋口打开或物品离开包装。"
                    "只出现捏住封边、空等或准备拆的画面不能支持该动作。包装卖点可用完整包装或清晰封边的静态展示。")
     if scope.get("visual_targets"):

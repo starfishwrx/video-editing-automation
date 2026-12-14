@@ -39,3 +39,5 @@
 - [0018 历史源码包保留在 Git 历史](0018-historical-package-archive.md)
 
 - [0019 按商品品类选择剪辑技能](0019-editing-skills-by-category.md)
+
+2026-12-14 统一生产入口时更新了 [0005 后台建稿](0005-writing-qc.md)、[0009 冻结输入恢复](0009-frozen-input-recovery.md)、[0010 纸品配音](0010-final-narration-gate.md) 和 [0019 按品类剪辑](0019-editing-skills-by-category.md)。

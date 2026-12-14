@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261214-recovery-history 调度信息不改变原任务预算
+
+- status: OPEN
+- hits: 1
+- 复测恢复时让同一任务分别经过调度和分发。批次号与历史目录只能用于查重，不能把单独修正配乐的请求路由成新任务。参见 `tests/test_bgm_preflight_recovery.py`。
+
 ### L-20261210-qc-category 质检发起和报告回读使用同一个品类判断
 
 - status: OPEN

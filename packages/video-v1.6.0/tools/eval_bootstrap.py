@@ -47,7 +47,11 @@ def source_files(task: dict, runtime_root: Path, index_path: Path | None) -> lis
             raise ValueError("CATALOG_DRAFT_MUST_NOT_USE_POOL_INDEX")
         from tools.workflow.catalog_intake import selected_inputs
         return selected_inputs(task)
-    root = Path(str(task.get("material_dir_z") or ""))
+    override = str(task.get("material_dir_z") or "").strip()
+    root_value = override or str(task.get("material_dir") or "").strip()
+    if not root_value:
+        raise ValueError("MATERIAL_DIRECTORY_MISSING")
+    root = Path(root_value)
     if not root.is_dir() or root.is_symlink():
         raise ValueError("MATERIAL_DIRECTORY_MISSING")
     if index_path is not None:
