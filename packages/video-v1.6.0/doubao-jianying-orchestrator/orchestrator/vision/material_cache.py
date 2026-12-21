@@ -5,7 +5,6 @@ import copy
 import json
 import os
 import shutil
-from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import Callable
@@ -264,37 +263,31 @@ def _prepare_sources(sources, prepare, workers):
     return results
 
 
-def analyze_product(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=None,
-                    ffprobe=None, threshold=.30, min_shot_s=.45, vision=True) -> dict:
+def analyze_source(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=None,
+                   ffprobe=None, threshold=.30, min_shot_s=.45, vision=True) -> dict:
+    """Inspect one explicitly selected file. Never expand or prepare a product pool."""
     from ..selection import shot_analyzer
     from . import evidence_store, vision_analyzer
-    from ..runtime.runtime_policy import load_policy
     sources = shot_analyzer.manifest_sources(manifest, base_dir)
+    if len(sources) != 1 or not sources[0].is_file():
+        raise ValueError("SINGLE_VIDEO_FILE_REQUIRED")
     root = cache_root(report_dir)
     product = product_key(manifest, sources)
     report_dir.mkdir(parents=True, exist_ok=True)
     with file_lock(root / "products" / product, timeout=float(os.environ.get("JY_VISION_CACHE_WAIT_TIMEOUT", "7200"))):
-        shots, issues, inventory, warnings = [], [], [], []
-        hits = 0
-        workers = max(1, min(len(sources), load_policy().source_prep_slots))
         with evidence_store.duration_probe_writer(_duration_protocol(ffprobe)) as record_duration:
-            prepare = partial(_prepare_source, manifest=manifest, base_dir=base_dir, root=root,
-                              ffmpeg=ffmpeg, ffprobe=ffprobe, threshold=threshold, min_shot_s=min_shot_s,
-                              record_duration=record_duration)
-            prepared = _prepare_sources(sources, prepare, workers)
-        for index, (signature, result, reused) in enumerate(prepared, 1):
-            if signature is not None:
-                inventory.append(signature)
-            hits += int(reused)
-            for number, original in enumerate(result.get("shots", []), 1):
-                row = copy.deepcopy(original)
-                row["shot_id"] = f"source_{index:03d}_shot_{number:03d}"
-                if result.get("prepared_source_sha256"):
-                    row["prepared_source_sha256"] = result["prepared_source_sha256"]
-                shots.append(row)
-            issues.extend(result.get("issues", []))
-            warnings.extend(result.get("warnings", []))
-        result = {"version": shot_analyzer._skill_version(), "scope": "shared_product",
+            signature, prepared, reused = _prepare_source(
+                sources[0], manifest=manifest, base_dir=base_dir, root=root, ffmpeg=ffmpeg, ffprobe=ffprobe,
+                threshold=threshold, min_shot_s=min_shot_s, record_duration=record_duration)
+        inventory = [signature] if signature else []
+        hits = int(reused)
+        shots = copy.deepcopy(prepared.get("shots", []))
+        for number, row in enumerate(shots, 1):
+            row["shot_id"] = f"source_001_shot_{number:03d}"
+            if prepared.get("prepared_source_sha256"):
+                row["prepared_source_sha256"] = prepared["prepared_source_sha256"]
+        issues, warnings = prepared.get("issues", []), prepared.get("warnings", [])
+        result = {"version": shot_analyzer._skill_version(), "scope": "selected_source",
                   "sources": [str(p) for p in sources], "shots": shots, "issues": issues,
                   "pending_items": list(issues), "warnings": list(warnings), "library_write": [],
                   "analysis_prompt": shot_analyzer.build_analysis_prompt(manifest, shots),

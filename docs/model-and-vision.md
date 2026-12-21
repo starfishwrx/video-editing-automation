@@ -2,7 +2,11 @@
 
 适用范围：当前维护的 `packages/video-v1.6.0/`（实际版本读 `VERSION`）。实验包和历史发布包以各自代码为准；历史源码可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
 
-## 型号与服务
+## 当前队列
+
+按[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)运行。助手选镜，独立复核读取成稿实际切片，使用 `JY_VISION_TRANSPORT=qwen` 和 `JY_QWEN_MODEL=qwen3.8-flash`。地址与密钥由宿主提供。缺少原片、清单或配置时停止该单。下面的通用客户端默认值用于诊断与历史证据说明。
+
+## 单片诊断的型号与服务
 
 **默认型号是 GLM-5.3-Flash，API ID 为 `glm-5.3-flash`。** GLM-5.3、GLM-5.3-Flash 和 ChatGLM3 是不同型号，文档、注释和验证记录都应保留完整名称。
 

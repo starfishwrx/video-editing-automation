@@ -114,7 +114,8 @@ def spec(task: dict) -> tuple[Path | None, Path, dict]:
     value = task.get("catalog_draft")
     if not isinstance(value, dict):
         raise ValueError("CATALOG_DRAFT_OBJECT_REQUIRED")
-    if str(task.get("delivery_mode") or "").lower() != "formal":
+    mode = str(task.get("delivery_mode") or "preview").lower()
+    if mode != "formal" and not (mode == "preview" and "plan" in value and "draft" not in value):
         raise ValueError("CATALOG_FORMAL_MODE_REQUIRED")
     if int(task.get("count") or 1) != 1 or not str(task.get("script") or "").strip():
         raise ValueError("CATALOG_ONE_DRAFT_AND_SCRIPT_REQUIRED")
@@ -197,6 +198,8 @@ def full_video_source(path: Path, ffprobe: str) -> Path:
 def selected_inputs(task: dict) -> list[Path]:
     _, edl, data = spec(task)
     paths = [edl]
+    paths.extend(_absolute_file(cue["audio"], "TTS") for cue in task["catalog_draft"].get("plan", [])
+                 if "audio" in cue)
     paths.extend(_absolute_file(row.get("source"), "SHOT_SOURCE") for row in data["shots"])
     paths.extend(_absolute_file(data[key].get("file"), key.upper()) for key in ("voice", "music"))
     provenance = data.get("provenance") or {}
@@ -223,12 +226,16 @@ def _audio_identity(task: dict, edl: dict) -> None:
     voice = _absolute_file(edl["voice"].get("file"), "VOICE")
     full_audio = _absolute_file(timing.get("full_audio"), "FULL_NARRATION")
     preset = resolve_voice(task.get("voice"))
+    tempo = preset.speed or 1
+    if "plan" in task.get("catalog_draft", {}):
+        from tools.edit_plan import speech_manifest
+        tempo = speech_manifest(task)["voice_tempo"]
     if (not str(task.get("voice") or "").strip() or provenance.get("voice_request") != task.get("voice")
             or timing.get("voice_original") != task.get("voice")
             or timing.get("voice_id") != provenance.get("voice_sami")
             or timing.get("tempo") != provenance.get("voice_tempo")
             or timing.get("voice_id") != preset.sami
-            or not math.isclose(float(timing.get("tempo") or 0), float(preset.speed or 1), abs_tol=1e-9)
+            or not math.isclose(float(timing.get("tempo") or 0), float(tempo), abs_tol=1e-9)
             or pe.file_hash(voice) != provenance.get("voice_sha256")
             or pe.file_hash(full_audio) != timing.get("full_audio_sha256")):
         raise ValueError("CATALOG_VOICE_IDENTITY_MISMATCH")
@@ -282,7 +289,7 @@ def _audio_identity(task: dict, edl: dict) -> None:
     requested = task.get("bgm")
     if requested:
         from tools.queueing.contracts import meeting_bgm_spec
-        wanted = meeting_bgm_spec(requested)
+        wanted = meeting_bgm_spec(requested, base_dir=Path(__file__).resolve().parents[2])
         if wanted.get("music_id") and str(wanted["music_id"]) != str(bgm["selected"].get("music_id") or ""):
             raise ValueError("CATALOG_BGM_REQUEST_MISMATCH")
         if wanted.get("path") and not _same_file(_absolute_file(wanted["path"], "REQUESTED_BGM"),

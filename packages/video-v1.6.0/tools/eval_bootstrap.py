@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import uuid
 from pathlib import Path
@@ -16,7 +15,7 @@ from pathlib import Path
 if __package__ in {None, ""}:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import material_index, production_eval as pe
+from tools import production_eval as pe
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv"}
 
@@ -41,10 +40,8 @@ def resolve_identity(task: dict, mapping: dict) -> dict:
     return row
 
 
-def source_files(task: dict, runtime_root: Path, index_path: Path | None) -> list[Path]:
+def source_files(task: dict) -> list[Path]:
     if "catalog_draft" in task:
-        if index_path is not None:
-            raise ValueError("CATALOG_DRAFT_MUST_NOT_USE_POOL_INDEX")
         from tools.workflow.catalog_intake import selected_inputs
         return selected_inputs(task)
     override = str(task.get("material_dir_z") or "").strip()
@@ -54,34 +51,23 @@ def source_files(task: dict, runtime_root: Path, index_path: Path | None) -> lis
     root = Path(root_value)
     if not root.is_dir() or root.is_symlink():
         raise ValueError("MATERIAL_DIRECTORY_MISSING")
-    if index_path is not None:
-        index = pe.read(index_path)
-        approved = material_index.select(
-            index.get("materials", []), category=task["category"], sku=task["sku"],
-            tags=task.get("shot_tags") or [],
-            policy_hash=pe.file_hash(runtime_root / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json"),
-            tagger_version=index.get("tagger_version", ""),
-        )
-        if not approved:
-            raise ValueError("MATERIAL_INDEX_NO_APPROVED_SAME_SKU")
-        files = [Path(row["source_path"]) for row in approved]
-        for path in files:
-            if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-                raise ValueError("MATERIAL_INDEX_SOURCE_OUTSIDE_BOUND_DIRECTORY")
-        return sorted(set(files))
+    names = task.get("material_sources")
+    if not isinstance(names, list) or not names:
+        raise ValueError("EDIT_PLAN_REQUIRED")
     files = []
-    for path in root.rglob("*"):
-        if path.is_symlink():
-            raise ValueError("SYMLINK_MATERIAL_REJECTED")
-        if path.is_file() and path.suffix.lower() in VIDEO_SUFFIXES:
-            files.append(path)
-    if not files:
-        raise ValueError("MATERIAL_VIDEO_FILES_MISSING")
-    return sorted(files)
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("MATERIAL_SOURCE_REQUIRED")
+        path = root / name
+        if (path.is_symlink() or not path.resolve().is_relative_to(root.resolve())
+                or not path.is_file() or path.suffix.lower() not in VIDEO_SUFFIXES):
+            raise ValueError("MATERIAL_SOURCE_INVALID")
+        files.append(path)
+    return list(dict.fromkeys(files))
 
 
 def prepare(task_path: Path, runtime_root: Path, identity_path: Path,
-            *, index_path: Path | None = None, mode: str = "enforce") -> dict:
+            *, mode: str = "enforce") -> dict:
     task = pe.read(task_path)
     identity = resolve_identity(task, pe.read(identity_path))
     if task.get("category") != identity["category"] or task.get("sku") != identity["sku"]:
@@ -89,7 +75,7 @@ def prepare(task_path: Path, runtime_root: Path, identity_path: Path,
     if mode not in {"observe", "enforce"}:
         raise ValueError("EVAL_MODE_INVALID")
     runtime = pe.runtime_identity(runtime_root)
-    inputs = source_files(task, runtime_root, index_path)
+    inputs = source_files(task)
     eval_root = task_path.parent / "eval"
     active = eval_root / "active_contract.json"
     if active.exists():
@@ -117,11 +103,10 @@ def main() -> int:
     parser.add_argument("--task-json", required=True, type=Path)
     parser.add_argument("--runtime-root", required=True, type=Path)
     parser.add_argument("--identity-file", required=True, type=Path)
-    parser.add_argument("--material-index", type=Path)
     parser.add_argument("--mode", choices=("observe", "enforce"), default="enforce")
     args = parser.parse_args()
     result = prepare(args.task_json, args.runtime_root, args.identity_file,
-                     index_path=args.material_index, mode=args.mode)
+                     mode=args.mode)
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

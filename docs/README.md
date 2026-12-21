@@ -4,9 +4,10 @@
 
 ## 初次使用
 
+- [逐句选镜清单与局部返修](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)给出新单字段和例子。
 - [Windows 整体脚本与定时运行](windows-pipeline.md)：完整流水线、配置、状态和恢复。
 - [快速开始](quickstart.md)：安装、离线验证、合成抽帧示例与真实任务预览入口。
-- [模型与视觉流程](model-and-vision.md)：默认 GLM-5.3-Flash 的完整型号、图片输入与配置优先级。
+- [模型与视觉流程](model-and-vision.md)：千问成稿复核、单片诊断和服务配置。
 - [环境配置](../packages/video-v1.6.0/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
 - [贡献与分支约定](../CONTRIBUTING.md)：功能分支、PR、CI、tag/Release 的职责。
 - [字幕安全区与居中](subtitle-layout.md)：自动换行、位置保护、无头后端依赖和验证边界。

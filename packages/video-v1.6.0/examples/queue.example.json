@@ -1,13 +1,27 @@
 [
   {
-    "record_id": "example-product-a",
-    "title": "演示预览",
-    "script": "看看这段演示画面。",
-    "product": "演示商品",
-    "category": "generic",
-    "sku": "example-product-a",
-    "material_dir": "C:/video-inputs/product-a",
+    "record_id": "paper-demo-701",
+    "row": 701,
+    "title": "厨房纸擦水演示",
+    "category": "zhipin",
+    "product": "厨房纸",
+    "sku": "140抽",
+    "script": "一包一百四十抽。抽一张，擦掉桌上的水。",
+    "material_dir": "C:/video-inputs/kitchen-paper",
+    "voice": "真人播客女",
+    "bgm": "",
     "count": 1,
-    "delivery_mode": "preview"
+    "delivery_mode": "preview",
+    "catalog_draft": {
+      "plan": [
+        {"text": "一包一百四十抽。", "shots": [
+          {"source": "包装.mp4", "start_s": 1.5}
+        ]},
+        {"text": "抽一张，擦掉桌上的水。", "shots": [
+          {"source": "抽取.mp4", "start_s": 0.6, "weight": 1},
+          {"source": "擦水.mov", "start_s": 2.1, "end_s": 3.8, "weight": 2}
+        ]}
+      ]
+    }
   }
 ]

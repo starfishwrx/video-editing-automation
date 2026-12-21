@@ -29,8 +29,8 @@ def collect_videos(inputs: list[str], limit: int, min_mb: float) -> list[Path]:
     for raw in inputs:
         path = Path(raw)
         if path.is_dir():
-            found.extend(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in VIDEO_EXTS)
-        elif path.is_file():
+            raise ValueError("EXPLICIT_VIDEO_FILES_REQUIRED")
+        if path.is_file() and path.suffix.lower() in VIDEO_EXTS:
             found.append(path)
     seen: set[tuple[str, int]] = set()
     unique: list[Path] = []

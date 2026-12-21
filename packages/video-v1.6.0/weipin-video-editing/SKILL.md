@@ -7,7 +7,8 @@ description: 卫品短视频剪辑与返工。适用于卫品任务表及卫生�
 
 用本单同款实拍剪出有声短视频，让观众在相应口播处看清卫品的部位、动作和结果。按订单交付可播放预览或可继续编辑的剪映工程。
 
-卫品新单在 manifest 写入 `category: weipin`。混合批次按每条记录所属任务表和商品分流。撞名的联名款以订单为准，已有草稿沿用冻结品类和音轨。抽纸、厨房纸、湿厕纸等走[纸品与通用剪辑](../doubao-jianying-orchestrator/SKILL.md)。
+卫品新单在队列写入 `category: weipin`。混合批次按每条记录所属任务表和商品分流。撞名的联名款以订单为准，已有草稿沿用冻结品类和音轨。抽纸、厨房纸、湿厕纸等走[纸品与通用剪辑](../doubao-jianying-orchestrator/SKILL.md)。
+新单执行[逐句选镜与返修](../doubao-jianying-orchestrator/references/edit_plan.md)。剪辑助手先看同款已知片段，按口播填写 `catalog_draft.plan`。相邻句描述同一次实验时，按原片时间核对铺样、倒液、吸收和提纸结果，再交给程序配音、按实测时长放置和写稿。独立质检用 `qwen3.8-flash` 检查实播。失败只补目标句和关联实验，保留已通过的其他镜头和音轨。缺镜停在该条，禁止整库重扫。
 
 ## 成片怎样算过
 
@@ -41,4 +42,4 @@ description: 卫品短视频剪辑与返工。适用于卫品任务表及卫生�
 
 - 选镜读取[卫品机器规则](../doubao-jianying-orchestrator/orchestrator/rules/weipin.json)。已有任务的音色、倍率按其冻结配置。旧场景模式的 1.2 倍配音及动作重新定窗记录见 `scene_rules_report.json` 和包根 `docs/WEIPIN_1.5.2_PITFALLS.md`。
 - 单独复核实验源窗可在包根运行 `uv run --locked python -m tools.weipin_experiment optimize --help`。`phase-template` 可复用审过的动作区间。以输出帧验证实际变速和组内承接。
-- 正常建稿从包根 `scripts/run_pipeline.ps1` 进入，单条 manifest 和中断恢复按[运行合同](../doubao-jianying-orchestrator/references/runtime_contract.md)。按需查阅[批量返工与长素材工程](../doubao-jianying-orchestrator/references/batch_rework.md)、[独立质检](../doubao-jianying-orchestrator/references/production_quality_and_lessons.md)及[分发读回](../doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。
+- 正常建稿从包根 `scripts/run_pipeline.ps1` 进入，已有稿件的中断恢复按[运行合同](../doubao-jianying-orchestrator/references/runtime_contract.md)。按需查阅[批量返工与长素材工程](../doubao-jianying-orchestrator/references/batch_rework.md)、[独立质检](../doubao-jianying-orchestrator/references/production_quality_and_lessons.md)及[分发读回](../doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。

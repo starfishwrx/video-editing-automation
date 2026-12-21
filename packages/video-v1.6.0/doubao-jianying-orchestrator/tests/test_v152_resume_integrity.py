@@ -294,7 +294,7 @@ class UnverifiedTextEvidenceTest(unittest.TestCase):
 
 
 class CliReuseTest(unittest.TestCase):
-    def test_all_ready_candidates_still_go_through_enrich(self):
+    def test_frozen_candidates_are_not_sent_for_reanalysis(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
             candidates = {"ok": True, "shots": [{"shot_id": SHOT_ID,
@@ -307,9 +307,8 @@ class CliReuseTest(unittest.TestCase):
                     mock.patch.object(vision_analyzer, "enrich_with_vision",
                                       return_value={"ok": False}) as enrich:
                 result = cli._run_shot_analysis(manifest, root / "manifest.json", root / "report")
-            enrich.assert_called_once()
-            self.assertFalse(result["ok"])
-            self.assertFalse(result["shots"])
+            enrich.assert_not_called()
+            self.assertEqual(result, candidates)
 
     @offline_host
     def test_vision_disabled_returns_file_as_is(self):

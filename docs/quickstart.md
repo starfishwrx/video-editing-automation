@@ -9,9 +9,9 @@
 ```powershell
 git clone https://github.com/starfishwrx/video-editing-automation.git
 cd video-editing-automation/packages/video-v1.6.0
-uv sync --frozen
+uv sync --locked
 Get-Content VERSION
-uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py --help
+uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py --help
 ```
 
 后续命令都在这个包根执行。不要切到实验包，也不要对系统 Python 安装依赖。
@@ -21,8 +21,8 @@ uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py --help
 ## 2. 离线代码验证
 
 ```powershell
-uv run --frozen python -X utf8 -m unittest discover -s tests -q
-uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
+uv run --locked python -X utf8 -m unittest discover -s tests -q
+uv run --locked python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
 ```
 
 两条命令退出码都应为 0。单测中的模型响应使用模拟；测试成功不代表真实视觉准确率、服务可用或生产已部署。更多验收要求见[测试策略](test.md)。
@@ -41,12 +41,12 @@ if (-not (Test-Path work/config.local.ps1)) {
 Copy-Item examples/manifest.preview.json work/quickstart/manifest.json
 ```
 
-配置模板明确使用 **GLM-5.3-Flash** / `glm-5.3-flash`，不写入或覆盖密钥。运行时只支持 GLM（`volc_glm` / `glm` / `volc`）与 Qwen（`qwen` / `qwen_compatible`）直连，不需要启动额外的编码 Agent。使用 Qwen 时显式提供 `JY_QWEN_BASE_URL`、`JY_QWEN_MODEL` 和 `JY_QWEN_API_KEY`；旧通道及未知值直接报错。当前通用配置读取进程环境变量，`.env` 文件不会自动加载；文字复核、`JY_AI_EDITOR_QWEN` 与完整变量说明见[环境合同](../packages/video-v1.6.0/ENVIRONMENT.md)。
+配置模板使用千问直连 `qwen3.8-flash` 做独立成稿质检。另行提供 `JY_QWEN_BASE_URL` 和 `JY_QWEN_API_KEY`。详见[环境合同](../packages/video-v1.6.0/ENVIRONMENT.md)。
 
 准备 FFmpeg。若已配置 `FFMPEG_BIN` / `FFPROBE_BIN`，会直接复用；否则 Windows 引导器下载便携工具到技能的 `bin/`（需要网络，不运行安装器）。
 
 ```powershell
-$tools = uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py setup-ffmpeg | ConvertFrom-Json
+$tools = uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py setup-ffmpeg | ConvertFrom-Json
 if ($tools.status -notin @('READY', 'ALREADY_READY') -or -not $tools.ffprobe) {
     throw 'FFmpeg/ffprobe 未就绪；检查输出并配置 FFMPEG_BIN/FFPROBE_BIN。'
 }
@@ -58,7 +58,7 @@ $env:FFPROBE_BIN = $tools.ffprobe
   work/quickstart/media/sample.mp4
 if ($LASTEXITCODE -ne 0) { throw '合成视频失败。' }
 
-uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py analyze-shots `
+uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py analyze-shots `
   --input work/quickstart/manifest.json --report-dir work/quickstart/extract-report --no-vision
 if ($LASTEXITCODE -ne 0) { throw '抽帧失败；检查输出中的素材或探测问题。' }
 ```
@@ -69,16 +69,16 @@ if ($LASTEXITCODE -ne 0) { throw '抽帧失败；检查输出中的素材或探�
 
 ## 4. 真实素材的单任务预览
 
-从队列示例创建独立副本，填写真实同 SKU 素材目录、逐句口播、商品信息及需要的音色；完整字段见 [Windows 脚本流水线](windows-pipeline.md)。保留 `delivery_mode=preview`。默认选镜策略为 `ai_editor`，无需额外开关；任务或旧环境变量显式覆盖策略时，以运行报告中的实际来源和警告为准。
+从队列示例创建独立副本，由助手按[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)填写同款原片、逐句原文和时间点，核对音色、商品、规格与 `delivery_mode=preview`。
 
 ```powershell
 if (-not (Test-Path work/quickstart/queue.json)) {
     Copy-Item examples/queue.example.json work/quickstart/queue.json
 }
-# 编辑 queue.json，示例记录的 record_id 为 example-product-a。
+# 编辑 queue.json，示例记录的 record_id 为 paper-demo-701。
 ```
 
-通过本机安全配置为进程提供模型凭据。默认 GLM 优先读取 `ARK_API_KEY`，其次 `JY_VOLC_API_KEY`；使用 Qwen 时提供上文所列 Qwen 配置。本地预检只检查配置是否齐全，不验证云端凭据。后续完整流程会发送实际素材帧和脚本文字，并使用模型与配音服务的额度。
+宿主提供千问地址与密钥。预检只检查配置，真实剪辑会用到配音服务和独立质检额度。
 
 建稿前，按环境合同准备已授权的无头后端，配置 `JIANYING_HEADLESS_ROOT`、匹配的 `JIANYING_INSTALL_DIR` 和静态字体 `JY_HEADLESS_FONT`（或任务的 `subtitle_font_path`）；草稿库放在剪映首页库之外。
 
@@ -88,17 +88,17 @@ if (-not (Test-Path work/quickstart/queue.json)) {
 
 ```powershell
 New-Item -ItemType Directory -Force $env:JY_DRAFT_ROOT | Out-Null
-uv run --frozen python -X utf8 doubao-jianying-orchestrator/run.py env
+uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py env
 if ($LASTEXITCODE -ne 0) { throw '请先处理生产环境报告中的阻断项。' }
 # 查看计划；不调用模型，也不建稿。
 pwsh -NoProfile -File scripts/run_pipeline.ps1 `
-  -QueuePath work/quickstart/queue.json -RecordId example-product-a -DryRun
+  -QueuePath work/quickstart/queue.json -RecordId paper-demo-701 -DryRun
 # 完整执行将调用已配置的模型及配音服务。
 pwsh -NoProfile -File scripts/run_pipeline.ps1 `
-  -QueuePath work/quickstart/queue.json -RecordId example-product-a
+  -QueuePath work/quickstart/queue.json -RecordId paper-demo-701
 ```
 
-入口还会按任务配置在素材分析或配音之前检查建稿环境、媒体工具及模型配置。根据运行结果、`work/pipeline_runs/` 与 `work/<record_id>/done.json` 处理阻断；草稿写出后独立视觉 QC 会读取实际草稿。预览仅保留本地，不会自动变成正式交付。真实剪映打开、编辑保存重开以及人工音画审阅仍需另外验收。
+入口还会按任务配置在建稿或配音之前检查建稿环境、媒体工具及模型配置。根据运行结果、`work/pipeline_runs/` 与 `work/<record_id>/done.json` 处理阻断；草稿写出后独立视觉 QC 会读取实际草稿。预览仅保留本地，不会自动变成正式交付。真实剪映打开、编辑保存重开以及人工音画审阅仍需另外验收。
 
 `run.py analyze-shots` 和 `run.py build` 是诊断与嵌入用的底层命令，不单独构成从任务到独立质检和交付的完整入口。不要把只运行底层命令的结果当作整条流程验收。
 

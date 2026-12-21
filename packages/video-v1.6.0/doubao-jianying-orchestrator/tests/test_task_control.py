@@ -259,8 +259,8 @@ class BatchContinuationTests(unittest.TestCase):
                  mock.patch.object(batch_worker, "PROGRESS", root / "progress.jsonl"), \
                  mock.patch.object(batch_worker, "STATUS_SNAPSHOT", root / "snapshot.json"), \
                  mock.patch.object(batch_worker, "LOG", root / "worker.log"), \
-                 mock.patch.object(batch_worker, "_run_task",
-                                   side_effect=lambda task: selected.append(task["record_id"])), \
+                 mock.patch("tools.batch_dispatch.dispatch",
+                            side_effect=lambda tasks, **kw: selected.extend(t["record_id"] for t in tasks)), \
                  mock.patch.dict(batch_worker.os.environ, {
                      "JY_TASK_SKIP_CURRENT": "", "JY_TASK_RECORD_ID": "",
                      "JY_TASK_FORCE_REBUILD": "",

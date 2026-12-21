@@ -501,6 +501,8 @@ def analyze_manifest(manifest: dict[str, Any], base_dir: Path, report_dir: Path,
     issues: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     sources = manifest_sources(manifest, base_dir)
+    if len(sources) != 1:
+        raise ValueError("SINGLE_VIDEO_FILE_REQUIRED")
     for source_index, video in enumerate(sources, 1):
         if not video.is_file():
             issues.append({"type": "source_missing", "video": str(video)})

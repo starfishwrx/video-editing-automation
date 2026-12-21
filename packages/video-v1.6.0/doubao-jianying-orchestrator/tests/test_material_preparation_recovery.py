@@ -68,17 +68,11 @@ class NonVideoSourceTests(unittest.TestCase):
         self.assertIsNone(shot_analyzer.classify_non_video_source(Path("x.MOV"), ffprobe=None))
 
     def analyze(self, root, classify):
-        good, bad = root / "good.MOV", root / "IMG_1747.MOV"
-        good.write_bytes(b"v"); bad.write_bytes(b"jpeg")
-        def probe(path, **kwargs):
-            if Path(path).name == "good.MOV":
-                return {"duration_us": 3_000_000, "source": "ffprobe_video_stream", "confidence": "HIGH"}
-            return {"duration_us": 0, "source": "probe_failed", "confidence": "LOW"}
-        with mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=probe), \
-                mock.patch.object(shot_analyzer, "detect_scene_boundaries", return_value=[]), \
-                mock.patch.object(shot_analyzer, "extract_frame", return_value=True), \
+        bad = root / "IMG_1747.MOV"
+        bad.write_bytes(b"jpeg")
+        with mock.patch.object(timing_contract, "probe_material_duration_us", return_value={"duration_us": 0}), \
                 mock.patch.object(shot_analyzer, "classify_non_video_source", side_effect=classify):
-            return shot_analyzer.analyze_manifest({"material_sources": [str(good), str(bad)]}, root,
+            return shot_analyzer.analyze_manifest({"material_sources": [str(bad)]}, root,
                                                   root / "report", ffprobe="ffprobe")
 
     def test_still_image_source_is_a_warning_not_an_issue(self):
@@ -88,8 +82,8 @@ class NonVideoSourceTests(unittest.TestCase):
         self.assertEqual([w["type"] for w in result["warnings"]], ["source_skipped_not_video"])
         self.assertFalse(result["warnings"][0]["blocking"])
         self.assertTrue(result["warnings"][0]["video"].endswith("IMG_1747.MOV"))
-        self.assertEqual({Path(s["video"]).name for s in result["shots"]}, {"good.MOV"})
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["shots"])
+        self.assertFalse(result["ok"])
 
     def test_unclassified_probe_failure_still_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,53 +104,18 @@ class _ProductBase(unittest.TestCase):
         self.stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
         self.frame = self.root / "frame.jpg"
         self.frame.write_bytes(b"frame")
-        self.videos = []
-        for name in ("a.MOV", "b.MOV"):
-            path = self.root / name
-            path.write_bytes(name.encode())
-            self.videos.append(path)
-        self.manifest = {"product_id": "p", "product": "prod", "material_sources": [str(v) for v in self.videos]}
+        self.video = self.root / "a.MOV"
+        self.video.write_bytes(b"single video")
+        self.manifest = {"product_id": "p", "product": "prod", "material_sources": [str(self.video)]}
 
     def raw(self, manifest, base, report, **kwargs):
         frame = report / "frame.jpg"
         frame.parent.mkdir(parents=True, exist_ok=True)
         frame.write_bytes(b"frame")
         return {"ok": True, "issues": [], "warnings": [], "shots": [{
-            "shot_id": "source_001_shot_001", "video": manifest["material_sources"][0],
-            "source_start": 0, "source_end": 3.0, "frame_exists": True, "frame_path": str(frame),
-            "frame_paths": [str(frame)], "status": "pending_analysis"}]}
-
-
-class NonVideoProductTests(_ProductBase):
-    def test_product_ready_with_skipped_non_video_source(self):
-        def raw(manifest, base, report, **kwargs):
-            if manifest["material_sources"][0].endswith("b.MOV"):
-                return {"ok": False, "shots": [], "issues": [], "warnings": [{
-                    "type": "source_skipped_not_video", "video": manifest["material_sources"][0],
-                    "blocking": False, "reason": "still_image"}]}
-            return self.raw(manifest, base, report)
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=raw):
-            result = material_cache.analyze_product(self.manifest, self.root, self.root / "r", vision=False)
-        self.assertTrue(result["material_cache"]["ready"])
-        self.assertEqual(result["material_cache"]["sources_skipped_not_video"], 1)
-        self.assertEqual(result["issues"], [])
-        self.assertEqual(len(result["shots"]), 1)
-        self.assertEqual(result["warnings"][0]["type"], "source_skipped_not_video")
-
-    def test_missing_or_unreadable_source_still_blocks(self):
-        def raw(manifest, base, report, **kwargs):
-            if manifest["material_sources"][0].endswith("b.MOV"):
-                return {"ok": False, "shots": [], "issues": [{"type": "source_probe_failed",
-                                                              "video": manifest["material_sources"][0]}]}
-            return self.raw(manifest, base, report)
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=raw):
-            result = material_cache.analyze_product(self.manifest, self.root, self.root / "r", vision=False)
-        self.assertFalse(result["material_cache"]["ready"])
-        self.videos[1].unlink()
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=self.raw):
-            result = material_cache.analyze_product(self.manifest, self.root, self.root / "r2", vision=False)
-        self.assertFalse(result["material_cache"]["ready"])
-        self.assertEqual(result["issues"][0]["type"], "source_missing")
+            "shot_id": f"source_001_shot_{i+1:03d}", "video": manifest["material_sources"][0],
+            "source_start": 3.0*i, "source_end": 3.0*(i+1), "frame_exists": True, "frame_path": str(frame),
+            "frame_paths": [str(frame)], "status": "pending_analysis"} for i in range(2)]}
 
 
 GOOD = {"description": "手拿包装正面朝镜头展示", "visual_tags": ["包装", "手部"], "evidence_tags": ["完整展示包装"],
@@ -167,7 +126,7 @@ GOOD = {"description": "手拿包装正面朝镜头展示", "visual_tags": ["包
         "readable_claims": [], "pointing_to_text": False, "pointing_action": None, "gesture": None}
 BLACK = {**GOOD, "description": "该镜头对应的所有帧均为黑色填充格，未显示任何有效画面内容。",
          "visual_tags": [], "evidence_tags": [], "action_complete": False, "confidence": 1.0}
-BAD_ID = "source_002_shot_001"
+BAD_ID = "source_001_shot_002"
 
 
 class UnauditableReaskTests(_ProductBase):
@@ -193,7 +152,7 @@ class UnauditableReaskTests(_ProductBase):
                 mock.patch.object(vision, "_orientation", return_value="portrait"), \
                 mock.patch.object(vision, "_write_sheet", return_value=True), \
                 mock.patch.object(vision, "_run_vision_with_retry", side_effect=respond):
-            result = material_cache.analyze_product(self.manifest, self.root, self.root / report)
+            result = material_cache.analyze_source(self.manifest, self.root, self.root / report)
         return result, calls
 
     def cache(self):
@@ -254,7 +213,7 @@ class UnauditableReaskTests(_ProductBase):
             if change == "binding":
                 self.bad_row(changed).pop("exclusion_cache_key")
             else:
-                self.videos[1].write_bytes(b"different source bytes")
+                self.video.write_bytes(b"different source bytes")
             with self.subTest(change=change), \
                     mock.patch.object(vision, "_sample_frames", return_value=[{
                         "path": str(self.frame), "timestamp": 1.0, "suffix": "t1"}]), \
@@ -265,28 +224,6 @@ class UnauditableReaskTests(_ProductBase):
             self.assertTrue(ask.called)
             self.assertFalse(failed["ok"])
             self.assertNotIn("excluded_from_pool", self.bad_row(failed))
-
-    def test_handoff_exclusion_consumes_total_product_budget(self):
-        import copy
-        result, _ = self.run_product([BLACK, BLACK, BLACK])
-        source = self.root / "third.MOV"
-        source.write_bytes(b"third source")
-        row = copy.deepcopy(result["shots"][0])
-        row.update(shot_id="third", video=str(source), status="pending_analysis")
-        row.pop("analysis_cache_key", None)
-        result["shots"].append(row)
-        manifest = {**self.manifest, "material_sources": [*self.manifest["material_sources"], str(source)]}
-        with mock.patch.object(vision, "_sample_frames", return_value=[{
-                "path": str(self.frame), "timestamp": 1.0, "suffix": "t1"}]), \
-             mock.patch.object(vision, "_orientation", return_value="portrait"), \
-             mock.patch.object(vision, "_write_sheet", return_value=True), \
-             mock.patch.object(vision, "_run_vision_with_retry", return_value=(True,
-                json.dumps({"shots": [{"shot_id": "third", **BLACK}]}))) as ask:
-            failed = vision.enrich_with_vision(manifest, result, self.root / "budget")
-        self.assertFalse(failed["ok"])
-        self.assertEqual(vision.logged_pool_exclusions(failed), {BAD_ID})
-        self.assertEqual(ask.call_count, 1)
-        self.assertNotIn("excluded_from_pool", next(r for r in failed["shots"] if r["shot_id"] == "third"))
 
     def test_reask_transport_failure_keeps_blocking(self):
         result, calls = self.run_product([BLACK, "FAIL"])
