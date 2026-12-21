@@ -8,9 +8,7 @@ from tools import first_pass
 
 class FirstPassTests(unittest.TestCase):
     def setUp(self):
-        self.temp = TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.task = {"task_id": "order", "record_id": "record", "category": "paper", "script": "five packs"}
         self.task["first_pass_cohort_id"] = "this-admission"
         self.token = first_pass.revision(self.task["script"])

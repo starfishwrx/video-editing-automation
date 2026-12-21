@@ -11,9 +11,7 @@ from tools import delivery_runtime as runtime
 
 class DeliveryRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.package = self.base / "candidate"
         self.pipeline = self.base / "pipeline"
         self.skills = self.base / "skills"

@@ -17,11 +17,8 @@ from orchestrator import ai_editor_qc, semantic_gate, shot_analyzer, visual_qc_c
 class AIEditorTests(unittest.TestCase):
     def setUp(self):
         prepare = mock.patch.object(editor, "_review_media")
-        prepare.start()
-        self.addCleanup(prepare.stop)
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.enterContext(prepare)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.video = self.root / "synthetic.mp4"
         self.video.write_bytes(b"synthetic source identity")
         self.manifest = {"selection_mode": "ai_editor", "product": "合成商品", "head_trim_s": 0,
@@ -986,12 +983,17 @@ class AIEditorTests(unittest.TestCase):
         legacy = {"selection_mode": "legacy", "evidence_intervals": [{"start": 1.363687, "end": 2.300917}]}
         self.assertEqual(shot_analyzer.candidate_evidence_interval(legacy)[:2], (1.364, 2.301))
 
-    def test_natural_speed_and_complete_start_evidence_remain_eligible(self):
+    def test_natural_speed_preserves_early_and_late_evidence(self):
+        for start, end in ((0, 1_000_000), (2_000_000, 2_200_000)):
+            with self.subTest(start=start):
+                self.review["evidence_intervals_us"] = [{"start": start, "end": end}]
+                segment = self.result()["segments"][0]
+                self.assertEqual(segment["video_speed"], 1.0)
+                self.assertAlmostEqual(segment["source_start"], start / 1_000_000)
+                self.assertGreaterEqual(segment["source_end"], end / 1_000_000)
+        self.shot.update(source_end=2, material_duration_us=2_000_000)
         self.review["evidence_intervals_us"] = [{"start": 0, "end": 1_000_000}]
-        segment = self.result()["segments"][0]
-        self.assertEqual(segment["video_speed"], 1.0)
-        self.assertEqual(segment["source_start"], 0)
-        self.assertGreaterEqual(segment["source_end"], 1)
+        self.assertTrue(self.result()["ok"])
 
     def test_continuation_applies_head_guard_to_original_scene(self):
         self.manifest["head_trim_s"] = 0.3
@@ -1065,15 +1067,6 @@ class AIEditorTests(unittest.TestCase):
         self.assertTrue(plan["ok"])
         self.assertEqual(call.call_count, 3)
         self.assertIn("duplicate=[1]", call.call_args.args[0])
-
-    def test_mid_late_preference_preserves_correct_evidence_and_short_sources(self):
-        self.review["evidence_intervals_us"] = [{"start": 2_000_000, "end": 2_200_000}]
-        segment = self.result()["segments"][0]
-        self.assertEqual(segment["video_speed"], 1)
-        self.assertAlmostEqual(segment["source_start"], 2)
-        self.shot.update(source_end=2, material_duration_us=2_000_000)
-        self.review["evidence_intervals_us"] = [{"start": 0, "end": 1_000_000}]
-        self.assertTrue(self.result()["ok"])
 
     def test_long_required_evidence_is_blocked_without_cutting_it(self):
         self.shot.update(source_end=12, material_duration_us=12_000_000)

@@ -13,12 +13,9 @@ from orchestrator import shot_analyzer, ai_editor, material_cache, platform_env
 
 class BoundedBatchTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = mock.patch.dict(os.environ, {"JY_FRAME_BATCH": "1", "JY_GPU_DISABLE": "1"})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.enterContext(self.env)
 
     def test_late_seek_restores_source_time_and_reuses_duplicate(self):
         requests = [(90.2, self.root / 'a.jpg'), (90.8, self.root / 'b.jpg'),

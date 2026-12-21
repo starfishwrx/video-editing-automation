@@ -18,9 +18,7 @@ def rows():
 
 class CatalogRetrievalPageTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def call(self, model):
         with mock.patch.object(ai_editor, "_call", side_effect=model):

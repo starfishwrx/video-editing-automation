@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261221-test-patch-lifetime 预检测试要能提前恢复真实调用
+
+- status: OPEN
+- hits: 1
+- 精简测试环境时检查用例是否会在中途调用 `stop()`。这类模拟保留配套的 `start()` 和 `addCleanup()`，否则真实预检可能被跳过。参见 `tests/test_batch_dispatch.py`。
+
 ### L-20261221-fractional-cuts 多镜头复核按同一时间轴换算帧数
 
 - status: OPEN

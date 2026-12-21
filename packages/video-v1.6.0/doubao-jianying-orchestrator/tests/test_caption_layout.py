@@ -1,13 +1,39 @@
-from dataclasses import replace
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from offline_host import offline_host
+from orchestrator.subtitle_units import text_units
 from orchestrator.media.caption_layout import layout_subtitle
 from orchestrator.media.timeline_render import subtitle_ass
 from orchestrator.domain.timeline import Canvas, EditTimeline, SubtitleEvent
 
+
+class SubtitleUnitTests(unittest.TestCase):
+    def test_kept_words_and_plain_characters(self):
+        for text, units in (("HelloKitty", 1), ("hellokitty", 1), ("心相印", 1), ("七度空间", 1),
+                            ("与HelloKitty联名的云感抽纸", 6), ("还是心相印和hellokitty联名的湿厕纸", 8),
+                            ("心相印和七度空间都是品牌", 7), ("不会像其他的一擦就抠破了弄一手", 15)):
+            with self.subTest(text=text):
+                self.assertEqual(text_units(text), units)
+
+    @offline_host
+    def test_length_gate_uses_units_not_raw_chars(self):
+        from orchestrator.engine import Clip, OrchestrationEngine
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        eng = OrchestrationEngine({}, root, root / "report", capacity_guard=False)
+        for text in ("一" * 29 + "HelloKitty", "一" * 31):
+            with self.subTest(text=text):
+                clip = Clip(video="a.mov", source_start=0.0, duration=2.0, text=text)
+                result = eng._script_segment_length_gate([clip])
+                if text.endswith("HelloKitty"):
+                    self.assertIsNone(result)
+                else:
+                    self.assertEqual(result["status"], "SCRIPT_SEGMENT_TOO_LONG")
+                    self.assertEqual(result["max_chars"], 30)
 
 class CaptionLayoutTests(unittest.TestCase):
     def assert_safe(self, layout):
@@ -21,7 +47,7 @@ class CaptionLayoutTests(unittest.TestCase):
     def test_long_chinese_caption_wraps_balanced_and_centered_without_text_loss(self):
         text = '但心相印的新品东方纸上抽纸真的很难不爱啊'
         row = layout_subtitle(text, 1080, 1920)
-        self.assertGreater(len(row['lines']), 1)
+        self.assertEqual(row['lines'], ['但心相印的新品东方纸上抽纸', '真的很难不爱啊'])
         self.assertEqual(row['text'].replace('\n', ''), text)
         self.assertEqual(row['alignment'], 1)
         self.assertAlmostEqual(row['x'], 0)
@@ -33,11 +59,6 @@ class CaptionLayoutTests(unittest.TestCase):
         wide = layout_subtitle('W' * 28, 1080, 1920)
         self.assertLess(len(narrow['lines']), len(wide['lines']))
         self.assert_safe(wide)
-
-    def test_complete_subject_and_predicate_beat_balanced_widths(self):
-        row = layout_subtitle('但心相印的新品东方纸上抽纸真的很难不爱啊', 1080, 1920)
-        self.assertEqual(row['lines'], ['但心相印的新品东方纸上抽纸', '真的很难不爱啊'])
-        self.assert_safe(row)
 
     def test_unseen_product_names_are_not_a_one_example_exception(self):
         for name in ('晨曦柔云', '星河竹韵'):
@@ -122,7 +143,6 @@ class CaptionLayoutTests(unittest.TestCase):
             layout_subtitle('字' * 80, 300, 100, font_size_px=12)
 
 
-
 class LegacyCaptionLayoutTests(unittest.TestCase):
     def test_layout_outer_whitespace_matches_reader_without_hiding_text_or_wrap_changes(self):
         import json
@@ -139,7 +159,6 @@ class LegacyCaptionLayoutTests(unittest.TestCase):
             self.assertIn("字幕第 1 条排版文本不符", _subtitle_style_issues(material, segment, 1, expected))
 
     def test_long_plain_and_large_rich_captions_roundtrip_inside_safe_bounds(self):
-        import tempfile
         import json
         from copy import deepcopy
         editor = str(Path(__file__).resolve().parents[2] / 'jianying-editor/scripts')

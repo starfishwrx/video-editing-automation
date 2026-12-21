@@ -1,5 +1,4 @@
 from copy import deepcopy
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
@@ -51,26 +50,29 @@ class DenseOverlapTests(TestCase):
         self.assertEqual(updated["calls"], ["video-review", "dense-review", *names])
         self.assertEqual(updated["status"], "UNCERTIFIED")
 
-    def test_cached_valid_old_answer_is_preserved_and_rechecked_once(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp); scope = {"kind": "group", "texts": ["不会反渗"]}
-            directory = root / qc._digest(scope); directory.mkdir()
-            initial = dense([12, 13, 14, 15, 16], [12, 13, 14, 15, 16])
-            saved = {"scope": scope, "key": qc._digest(scope), "review": review(),
-                     "frame_review": initial, "dense_mapping": {"phases": {}}, "video_file": "actual-cut.mp4",
-                     "calls": ["video-review", "dense-review"], "status": "PASS"}
-            qc._write(directory / "unit.json", saved)
-            corrected = dense([12, 13], [14, 15, 16, 17, 18])
-            names = [f"overlap-stage-{kind}" for kind in qc.PHASES]
-            with mock.patch.object(qc, "_ensure_render", return_value={}), \
-                 mock.patch.object(qc, "_verify_unit", return_value=True), \
-                 mock.patch.object(qc, "_overlap_stage_review", return_value=(corrected, names)) as staged:
-                first = qc._review_locked(scope, root)
-                second = qc._review_locked(scope, root)
-            staged.assert_called_once()
-            self.assertEqual(first["status"], "PASS")
-            self.assertEqual(second["initial_frame_review"], initial)
-            self.assertEqual(qc._read(directory / "pre-overlap.unit.json"), saved)
+    def test_cached_overlap_is_rechecked_once_and_original_is_preserved(self):
+        scope = {"kind": "group", "texts": ["不会反渗"]}
+        for status, previous in (("PASS", []), ("UNCERTIFIED", [f"stage-{k}" for k in qc.PHASES])):
+            with self.subTest(status=status), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directory = root / qc._digest(scope)
+                directory.mkdir()
+                initial = dense([12, 13, 14, 15, 16], [12, 13, 14, 15, 16])
+                saved = {"scope": scope, "key": qc._digest(scope), "review": review(),
+                         "frame_review": initial, "dense_mapping": {"phases": {}}, "video_file": "actual-cut.mp4",
+                         "calls": ["video-review", "dense-review", *previous], "status": status}
+                qc._write(directory / "unit.json", saved)
+                corrected = dense([12, 13], [14, 15, 16, 17, 18])
+                names = [f"overlap-stage-{kind}" for kind in qc.PHASES]
+                with mock.patch.object(qc, "_ensure_render", return_value={}), \
+                     mock.patch.object(qc, "_verify_unit", return_value=True), \
+                     mock.patch.object(qc, "_overlap_stage_review", return_value=(corrected, names)) as staged:
+                    first = qc._review_locked(scope, root)
+                    second = qc._review_locked(scope, root)
+                staged.assert_called_once()
+                self.assertEqual(first["status"], "PASS")
+                self.assertEqual(second["initial_frame_review"], initial)
+                self.assertEqual(qc._read(directory / "pre-overlap.unit.json"), saved)
 
     def test_cached_staged_answer_changes_status_without_new_calls(self):
         with TemporaryDirectory() as tmp:
@@ -93,28 +95,6 @@ class DenseOverlapTests(TestCase):
             old_files = list(directory.glob("prior-status-*.unit.json"))
             self.assertEqual(len(old_files), 1)
             self.assertEqual(qc._read(old_files[0]), saved)
-
-    def test_cached_fallback_stages_with_overlap_get_one_bounded_rereview(self):
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp); scope = {"kind": "group", "texts": ["不会反渗"]}
-            directory = root / qc._digest(scope); directory.mkdir()
-            initial = dense([12, 13, 14, 15, 16], [12, 13, 14, 15, 16])
-            saved = {"scope": scope, "key": qc._digest(scope), "review": review(),
-                     "frame_review": initial, "dense_mapping": {"phases": {}}, "video_file": "actual-cut.mp4",
-                     "calls": ["video-review", "dense-review", *[f"stage-{k}" for k in qc.PHASES]],
-                     "status": "UNCERTIFIED"}
-            qc._write(directory / "unit.json", saved)
-            corrected = dense([12, 13], [14, 15, 16, 17, 18])
-            names = [f"overlap-stage-{kind}" for kind in qc.PHASES]
-            with mock.patch.object(qc, "_ensure_render", return_value={}), \
-                 mock.patch.object(qc, "_verify_unit", return_value=True), \
-                 mock.patch.object(qc, "_overlap_stage_review", return_value=(corrected, names)) as staged:
-                first = qc._review_locked(scope, root)
-                second = qc._review_locked(scope, root)
-            staged.assert_called_once()
-            self.assertEqual(first["status"], "PASS")
-            self.assertEqual(second["initial_frame_review"], initial)
-            self.assertEqual(qc._read(directory / "pre-overlap.unit.json"), saved)
 
     def test_readback_verifies_original_and_all_rereview_requests(self):
         with TemporaryDirectory() as tmp:

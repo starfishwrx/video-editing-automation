@@ -18,14 +18,11 @@ from orchestrator.vision import evidence_store as store, evidence_import, vision
 
 class EvidenceTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = patch.dict(os.environ, {"JY_MATERIAL_EVIDENCE_DB":str(self.root/"db"),
                                           "JY_VISION_TRANSPORT":"qwen","JY_QWEN_MODEL":"mock",
                                           "JY_QWEN_BASE_URL":"https://unused.invalid"})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.enterContext(self.env)
         self.path=self.root/"a.mov"
         self.path.write_bytes(b"test-content")
         self.proof=self.root/"qc.json"

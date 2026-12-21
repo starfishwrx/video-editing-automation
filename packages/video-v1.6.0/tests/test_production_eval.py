@@ -9,9 +9,7 @@ from acceptance_fixtures import make_acceptance, write
 
 class WindowsCoreEvaluationTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="windows-core-")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="windows-core-")))
         self.task_dir = self.root / "task"
         self.draft_root = self.root / "drafts"
         self.draft = self.draft_root / "draft-a"

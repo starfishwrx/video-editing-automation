@@ -16,9 +16,7 @@ US = 1_000_000
 
 class PaperSelectionTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="paper selection ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="paper selection ")))
         self.directory = self.root / "replay"
         self.manifest = {"category": "纸品", "product": "synthetic paper", "fps": 30}
         self.shots = {}

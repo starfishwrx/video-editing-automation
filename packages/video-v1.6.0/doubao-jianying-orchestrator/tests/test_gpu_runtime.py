@@ -221,8 +221,7 @@ class EncodeRoutingTests(unittest.TestCase):
         isolate_gpu_runtime(self)
         probe = mock.patch.object(video_encode, "probe_video_encoders",
                                   return_value={"h264_nvenc", "libx264"})
-        probe.start()
-        self.addCleanup(probe.stop)
+        self.enterContext(probe)
         self.addCleanup(video_encode.clear_encoder_cache)
         self.encoders = []
 
@@ -307,15 +306,14 @@ class DecodeRouteTests(unittest.TestCase):
         with mock.patch.object(gpu_runtime, "probe_video_codec", return_value=codec):
             return gpu_runtime.decode_route(cmd)
 
-    def test_hevc_may_use_gpu(self):
-        self.assertIsNone(self._route(["ffmpeg", "-i", "a.mov", "-f", "null", "-"], "hevc"))
+    def test_hevc_and_unknown_codecs_keep_gpu_attempt(self):
+        for codec in ("hevc", None):
+            with self.subTest(codec=codec):
+                self.assertIsNone(self._route(["ffmpeg", "-i", "a.mov", "-f", "null", "-"], codec))
 
     def test_h264_goes_to_cpu_when_codecs_narrowed(self):
         self.assertEqual(self._route(["ffmpeg", "-i", "a.mp4", "-f", "null", "-"], "h264"),
                          "codec_cpu")
-
-    def test_unknown_codec_keeps_gpu_attempt(self):
-        self.assertIsNone(self._route(["ffmpeg", "-i", "a.mov", "-f", "null", "-"], None))
 
     def test_single_frame_defaults_to_gpu_unless_disabled(self):
         cmd = ["ffmpeg", "-ss", "1", "-i", "a.mov", "-frames:v", "1", "o.jpg"]
@@ -361,22 +359,13 @@ class SlotPoolTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items()
                     if k not in {"JY_GPU_SLOTS", "JY_GPU_DECODE_SLOTS", "JY_GPU_ENCODE_SLOTS"}}
 
-    def test_default_pools(self):
-        with mock.patch.dict(os.environ, self.env, clear=True):
-            self.assertEqual(gpu_runtime.slot_capacity("decode"), 6)
-            self.assertEqual(gpu_runtime.slot_capacity("encode"), 6)
-
-    def test_legacy_variable_sets_decode_pool(self):
-        with mock.patch.dict(os.environ, {**self.env, "JY_GPU_SLOTS": "5"}, clear=True):
-            self.assertEqual(gpu_runtime.slot_capacity("decode"), 5)
-        with mock.patch.dict(os.environ, {**self.env, "JY_GPU_SLOTS": "5",
-                                          "JY_GPU_DECODE_SLOTS": "10"}, clear=True):
-            self.assertEqual(gpu_runtime.slot_capacity("decode"), 10)
-
-    def test_encode_pool_is_independent(self):
-        with mock.patch.dict(os.environ, {**self.env, "JY_GPU_ENCODE_SLOTS": "2"}, clear=True):
-            self.assertEqual(gpu_runtime.slot_capacity("encode"), 2)
-            self.assertEqual(gpu_runtime.slot_capacity("decode"), 6)
+    def test_decode_precedence_and_independent_encode_pool(self):
+        for overrides, decode, encode in (({}, 6, 6), ({"JY_GPU_SLOTS": "5"}, 5, 6),
+                                          ({"JY_GPU_SLOTS": "5", "JY_GPU_DECODE_SLOTS": "10"}, 10, 6),
+                                          ({"JY_GPU_ENCODE_SLOTS": "2"}, 6, 2)):
+            with self.subTest(overrides=overrides), mock.patch.dict(os.environ, {**self.env, **overrides}, clear=True):
+                self.assertEqual(gpu_runtime.slot_capacity("decode"), decode)
+                self.assertEqual(gpu_runtime.slot_capacity("encode"), encode)
 
 
 if __name__ == "__main__":

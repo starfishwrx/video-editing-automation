@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,14 +20,13 @@ import batch_worker as worker
 from tools.workflow import selection_recovery, scheduled
 from tools.queueing import contracts
 from orchestrator.application import recovery_audio
+from orchestrator.runtime.file_safety import content_identity
 from orchestrator.selection import timing_contract
 
 
 class WorkerSelectionRecoveryTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.report = self.root / "report"
         self.report.mkdir()
         self.drafts = self.root / "drafts"
@@ -88,7 +88,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         return SimpleNamespace(returncode=0, stdout=json.dumps({"stage": stage}), stderr="")
 
     def test_qc_refill_freezes_original_sentences_and_audio(self):
-        from orchestrator.runtime.file_safety import content_identity
         self.snapshot['audio_files'] = [content_identity(self.audio)]
         self.write('selection_resume.json', self.snapshot)
         request = {**self.manifest, 'ai_refill_indices': [1], 'qc_rejected_shots': {}}
@@ -103,7 +102,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
             selection_recovery.freeze_refill_input(request, self.report)
 
     def test_explicit_force_build_refill_reuses_frozen_audio_and_feedback(self):
-        from orchestrator.runtime.file_safety import content_identity
         self.snapshot['audio_files'] = [content_identity(self.audio)]
         self.snapshot['manifest']['force_overwrite'] = True
         self.snapshot['manifest']['_selection_attempt'] = 'old-run'
@@ -198,8 +196,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         self.assertFalse(json.loads(result['stdout'])['retryable'])
 
     def test_same_metadata_changed_audio_cannot_resume_when_snapshot_has_hash(self):
-        import os
-        from orchestrator.runtime.file_safety import content_identity
         self.snapshot["audio_files"] = [content_identity(self.audio)]
         self.write("selection_resume.json", self.snapshot)
         before = self.audio.stat()
@@ -213,8 +209,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_audio_changed_during_recovered_draft_write_cannot_succeed(self):
-        import os
-        from orchestrator.runtime.file_safety import content_identity
         self.snapshot["audio_files"] = [content_identity(self.audio)]
         self.write("selection_resume.json", self.snapshot)
 
@@ -232,14 +226,16 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(result["rc"], 1)
         self.assertIn("SELECTION_RECOVERY_AUDIO_CHANGED", result["stdout"])
 
-    def test_fixed_bgm_must_be_frozen_and_unchanged_through_recovery(self):
-        import os
-        from orchestrator.runtime.file_safety import content_identity
-        music = self.root / "music.wav"
+    def _attach_music(self, name):
+        music = self.root / name
         music.write_bytes(b"original-music-fixture")
         self.manifest["bgm"] = {"path": str(music)}
         self.snapshot["input_manifest"] = copy.deepcopy(self.manifest)
         self.snapshot["manifest"]["bgm"] = {"path": str(music)}
+        return music
+
+    def test_fixed_bgm_must_be_frozen_and_unchanged_through_recovery(self):
+        music = self._attach_music("music.wav")
         self.write("selection_resume.json", self.snapshot)
         run = Mock()
         self.assertIn("SELECTION_RECOVERY_BGM_IDENTITY_REQUIRED", self.recover(run=run)["stdout"])
@@ -262,15 +258,9 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
         self.assertIn("SELECTION_RECOVERY_BGM_CHANGED", result["stdout"])
 
     def test_audio_or_bgm_changed_during_preflight_is_not_a_retryable_preflight(self):
-        import os
-        from orchestrator.runtime.file_safety import content_identity
         for changed in ("audio", "bgm"):
             with self.subTest(changed=changed):
-                music = self.root / (changed + "-music.wav")
-                music.write_bytes(b"original-music-fixture")
-                self.manifest["bgm"] = {"path": str(music)}
-                self.snapshot["input_manifest"] = copy.deepcopy(self.manifest)
-                self.snapshot["manifest"]["bgm"] = {"path": str(music)}
+                music = self._attach_music(changed + "-music.wav")
                 self.snapshot["audio_files"] = [content_identity(self.audio)]
                 self.snapshot["bgm_file"] = content_identity(music)
                 self.write("selection_resume.json", self.snapshot)
@@ -295,43 +285,23 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
                 if state.exists():
                     state.unlink()
 
-    def test_bgm_changed_when_preflight_child_fails_is_not_retryable(self):
-        from orchestrator.runtime.file_safety import content_identity
-        music = self.root / "music-preflight-failure.wav"
-        music.write_bytes(b"original-music-fixture")
-        self.manifest["bgm"] = {"path": str(music)}
-        self.snapshot["input_manifest"] = copy.deepcopy(self.manifest)
-        self.snapshot["manifest"]["bgm"] = {"path": str(music)}
-        self.snapshot["bgm_file"] = content_identity(music)
-        self.write("selection_resume.json", self.snapshot)
+    def test_changed_bgm_prevents_retry_after_preflight_failure_or_timeout(self):
+        for outcome in ("failure", "timeout"):
+            with self.subTest(outcome=outcome):
+                music = self._attach_music(outcome + ".wav")
+                self.snapshot["bgm_file"] = content_identity(music)
+                self.write("selection_resume.json", self.snapshot)
 
-        def failed_preflight(command, **kwargs):
-            music.write_bytes(b"changed-music-fixture!")
-            return SimpleNamespace(returncode=1, stdout="preflight failed", stderr="")
+                def failed_preflight(command, **kwargs):
+                    music.write_bytes(b"changed-music-fixture!")
+                    if outcome == "timeout":
+                        raise subprocess.TimeoutExpired(command, 1)
+                    return SimpleNamespace(returncode=1, stdout="preflight failed", stderr="")
 
-        result = self.recover(run=Mock(side_effect=failed_preflight))
-        self.assertIn("SELECTION_RECOVERY_BGM_CHANGED", result["stdout"])
-        self.assertFalse(result["preflight_only"])
-        self.assertFalse(json.loads(result["stdout"])["retryable"])
-
-    def test_bgm_changed_during_preflight_timeout_is_not_retryable(self):
-        from orchestrator.runtime.file_safety import content_identity
-        music = self.root / "music-preflight-timeout.wav"
-        music.write_bytes(b"original-music-fixture")
-        self.manifest["bgm"] = {"path": str(music)}
-        self.snapshot["input_manifest"] = copy.deepcopy(self.manifest)
-        self.snapshot["manifest"]["bgm"] = {"path": str(music)}
-        self.snapshot["bgm_file"] = content_identity(music)
-        self.write("selection_resume.json", self.snapshot)
-
-        def timeout(command, **kwargs):
-            music.write_bytes(b"changed-music-fixture!")
-            raise subprocess.TimeoutExpired(command, 1)
-
-        result = self.recover(run=Mock(side_effect=timeout))
-        self.assertIn("SELECTION_RECOVERY_BGM_CHANGED", result["stdout"])
-        self.assertFalse(result["preflight_only"])
-        self.assertFalse(json.loads(result["stdout"])["retryable"])
+                result = self.recover(run=Mock(side_effect=failed_preflight))
+                self.assertIn("SELECTION_RECOVERY_BGM_CHANGED", result["stdout"])
+                self.assertFalse(result["preflight_only"])
+                self.assertFalse(json.loads(result["stdout"])["retryable"])
 
     def test_changed_task_input_never_launches_cli_or_falls_back_to_build(self):
         run = Mock()
@@ -469,7 +439,6 @@ class WorkerSelectionRecoveryTests(unittest.TestCase):
 
     def test_frozen_refill_timeout_reaches_cli_writer_with_current_name(self):
         from orchestrator.application import cli
-        from orchestrator.runtime.file_safety import content_identity
         texts = [f'句子{i}' for i in range(1, 12)]
         self.manifest = {'task_id': 'offline', 'full_script': '，'.join(texts), 'delivery_mode': 'formal',
                          'draft_name': 'first', 'material_sources': [str(self.root / 'source.mp4')]}

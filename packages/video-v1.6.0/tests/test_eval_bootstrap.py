@@ -13,9 +13,7 @@ from tools import eval_bootstrap  # noqa: E402
 
 class EvalBootstrapTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.media = self.root / "media"
         self.media.mkdir()
         (self.media / "clip.mp4").write_bytes(b"visible source")

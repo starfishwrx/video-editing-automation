@@ -251,9 +251,7 @@ class CatalogReviewTest(unittest.TestCase):
                          [["stretch", "release", "hold"]])
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         video = self.root / "source.mp4"
         video.write_bytes(b"fixture")
         raw = {"sources": [str(video)],
@@ -269,7 +267,7 @@ class CatalogReviewTest(unittest.TestCase):
         self.manifest = {"product": "test", "delivery_mode": "preview", "tail_pad_s": 0,
             "segments": [{"text": "抬起包装并展示标识", "audio_duration_us": 1200000}]}
 
-    def run_selection(self, relation, indices, omit_duration=False, reviewed_supports=None):
+    def run_selection(self, relation, indices, omit_duration=False, reviewed_supports=None, output=None):
         def model(prompt, path):
             if path.name == "script.json":
                 return {"lines": [{"index": 1, "kind": "selling_point",
@@ -286,22 +284,26 @@ class CatalogReviewTest(unittest.TestCase):
                 mock.patch.object(ai_editor, "_call", side_effect=model), \
                 mock.patch.object(catalog_review, "evaluate", return_value={
                     1: {"supports": supports, "reason": "对照当前选中的画面"}}):
-            return catalog_editor.match(self.manifest, self.table, self.root / "result")
+            return catalog_editor.match(self.manifest, self.table, output or self.root / "result")
 
-    def test_one_supported_claim_keeps_partial_match_success(self):
-        result = self.run_selection("partial", [1])
-        self.assertTrue(result["ok"], result["pending_items"])
-        row = result["review_rows"][0]
-        self.assertEqual(row["status"], "partial")
-        self.assertEqual(row["missing"], ["展示标识"])
-        self.assertEqual([p["text"] for p in row["segment"]["uncovered_selling_points"]], ["展示标识"])
-        self.assertTrue(contract.validate_segment_receipt(row["segment"], index=1,
-                                                         manifest=result["manifest"])["ok"])
-
-    def test_single_full_sentence_uses_audio_duration_when_omitted(self):
-        result = self.run_selection("partial", [1], omit_duration=True)
-        self.assertTrue(result["ok"], result["pending_items"])
-        self.assertEqual(result["review_rows"][0]["segment"]["audio_duration_us"], 1200000)
+    def test_partial_selection_covers_only_claims_proposed_and_supported(self):
+        for kind, proposed, options in (
+            ("partial", [1], {}),
+            ("partial", [1], {"omit_duration": True}),
+            ("direct", [1, 2], {"reviewed_supports": ["抬起包装"]}),
+            ("partial", [1], {"reviewed_supports": ["抬起包装", "展示标识"]}),
+        ):
+            with self.subTest(kind=kind, options=options), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                result = self.run_selection(kind, proposed, output=Path(tmp) / "result", **options)
+                self.assertTrue(result["ok"], result["pending_items"])
+                row = result["review_rows"][0]
+                segment = row["segment"]
+                self.assertEqual(row["status"], "partial")
+                self.assertEqual(row["missing"], ["展示标识"])
+                self.assertEqual(segment["ai_selection"]["supported_point_ids"], ["p1"])
+                self.assertEqual([p["text"] for p in segment["uncovered_selling_points"]], ["展示标识"])
+                self.assertEqual(segment["audio_duration_us"], 1_200_000)
+                self.assertTrue(contract.validate_segment_receipt(segment, index=1, manifest=result["manifest"])["ok"])
 
     def test_context_display_with_no_claim_keeps_the_picture_without_claim_evidence(self):
         self.manifest["segments"][0]["text"] = "干净卫生"
@@ -362,19 +364,6 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(row["missing"], ["抬起包装", "展示标识"])
         self.assertTrue(row["segment"]["preview_only"])
         self.assertIn("独立文字复核", row["reason"])
-
-    def test_review_reduces_two_proposed_claims_without_losing_supported_one(self):
-        result = self.run_selection("direct", [1, 2], reviewed_supports=["抬起包装"])
-        self.assertTrue(result["ok"], result["pending_items"])
-        row = result["review_rows"][0]
-        self.assertEqual(row["status"], "partial")
-        self.assertEqual(row["missing"], ["展示标识"])
-        self.assertEqual(row["segment"]["ai_selection"]["supported_point_ids"], ["p1"])
-
-    def test_review_cannot_add_an_unproposed_claim(self):
-        result = self.run_selection("partial", [1], reviewed_supports=["抬起包装", "展示标识"])
-        self.assertTrue(result["ok"], result["pending_items"])
-        self.assertEqual(result["review_rows"][0]["missing"], ["展示标识"])
 
     def test_opt_in_preview_can_build_bound_illustration_with_evidence_gap(self):
         self.manifest["allow_partial_selling_points"] = True
@@ -671,19 +660,14 @@ class CatalogReviewTest(unittest.TestCase):
         self.assertEqual(sum(name == "whole-film-displays.json" for _, name in calls), 2)
         self.assertIn(("after-replacement", "whole-film-displays.json"), calls)
 
-    def test_bad_replacement_cannot_clear_original_repetition(self):
-        result, calls = self._run_repetition_selection(replacement="unknown")
-        self.assertFalse(result["ok"])
-        self.assertIn("CATALOG_REPEATED_VISUAL_ACTION", [item["type"] for item in result["pending_items"]])
-        self.assertEqual([row["segment"]["shot_id"] for row in result["review_rows"]], ["s", "t"])
-        self.assertNotIn(("after-replacement", "whole-film-displays.json"), calls)
-
-    def test_reselecting_the_identical_cut_cannot_clear_repetition(self):
-        result, calls = self._run_repetition_selection(replacement="t")
-        self.assertFalse(result["ok"])
-        self.assertIn("CATALOG_REPEATED_VISUAL_ACTION", [item["type"] for item in result["pending_items"]])
-        self.assertEqual([row["segment"]["shot_id"] for row in result["review_rows"]], ["s", "t"])
-        self.assertNotIn(("after-replacement", "whole-film-displays.json"), calls)
+    def test_invalid_or_identical_replacement_cannot_clear_repetition(self):
+        for replacement in ("unknown", "t"):
+            with self.subTest(replacement=replacement):
+                result, calls = self._run_repetition_selection(replacement=replacement)
+                self.assertFalse(result["ok"])
+                self.assertIn("CATALOG_REPEATED_VISUAL_ACTION", [item["type"] for item in result["pending_items"]])
+                self.assertEqual([row["segment"]["shot_id"] for row in result["review_rows"]], ["s", "t"])
+                self.assertNotIn(("after-replacement", "whole-film-displays.json"), calls)
 
     def test_invalid_first_and_second_reviews_block_selection(self):
         for kwargs in ({"first_review": {"pairs": None}}, {"second_review": {"pairs": None}}):
@@ -787,9 +771,7 @@ class CatalogReviewTest(unittest.TestCase):
 
 class CatalogWholeFilmReviewTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.directory = Path(self.tmp.name)
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     @staticmethod
     def part(shot, action, before="原状", after="动作结束"):

@@ -18,6 +18,12 @@ def facts(part):
             'observed':'actual visible event'} for k,a,b in stages],'limitations':'sampled event boundaries'}
 
 
+class ExperimentFormatTests(unittest.TestCase):
+    def test_event_chain_format_errors_are_reaskable(self):
+        self.assertTrue(reviewer.chain_format_error(ValueError("EXPERIMENT_EVENTS_COVERAGE_INVALID")))
+        self.assertTrue(reviewer.chain_format_error(ValueError("EXPERIMENT_EVENTS_CONTACT_RELEASE_MARKER_REQUIRED")))
+        self.assertFalse(reviewer.chain_format_error(ValueError("EXPERIMENT_RESULT_WINDOW_TOO_SHORT")))
+
 class ExperimentEventsTests(unittest.TestCase):
     def setUp(self):
         self.fixture=fixture.ExperimentRetimingTests();self.fixture.setUp();self.addCleanup(self.fixture.doCleanups)
@@ -52,27 +58,18 @@ class ExperimentEventsTests(unittest.TestCase):
             row=facts('A');mutate(row)
             with self.assertRaisesRegex(ValueError,'EVENTS_'):compile_events(row,self.pair['members'][0])
 
-    def test_pour_context_before_selected_window_requires_reobservation(self):
-        row=facts('A')
-        row['effective_window_frame_ids']=[5,40]
-        row['events'][0]['first_frame']=5
-        row['events'].insert(0,{'kind':'context','first_frame':0,'last_frame':4,
-                                'observed':'product before pouring'})
-        original=deepcopy(row)
-        with self.assertRaisesRegex(ValueError,'EXPERIMENT_EVENTS_CHAIN_REQUIRED'):
-            compile_events(row,self.pair['members'][0])
-        self.assertEqual(row,original)
-
-    def test_pour_context_overlapping_or_disconnected_from_window_remains_blocked(self):
-        for first,last in ((0,5),(0,3),(-1,4)):
+    def test_pour_context_before_or_overlapping_selected_window_requires_reobservation(self):
+        for first,last in ((0,4),(0,5),(0,3),(-1,4)):
             with self.subTest(context=(first,last)):
                 row=facts('A')
                 row['effective_window_frame_ids']=[5,40]
                 row['events'][0]['first_frame']=5
                 row['events'].insert(0,{'kind':'context','first_frame':first,'last_frame':last,
                                         'observed':'product before pouring'})
+                original=deepcopy(row)
                 with self.assertRaisesRegex(ValueError,'EXPERIMENT_EVENTS_CHAIN_REQUIRED'):
                     compile_events(row,self.pair['members'][0])
+                self.assertEqual(row,original)
 
     def test_pour_prefix_relook_covers_full_lead_in_with_bounded_actual_frames(self):
         row=facts('A');row['effective_window_frame_ids']=[5,40]

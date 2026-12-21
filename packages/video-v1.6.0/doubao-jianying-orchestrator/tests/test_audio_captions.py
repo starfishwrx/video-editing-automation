@@ -11,9 +11,7 @@ from orchestrator.audio_captions import build_captions
 
 class AudioCaptionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.audio = self.root / 'voice.wav'
         self.wav(self.audio, 2)
 
@@ -32,20 +30,15 @@ class AudioCaptionTests(unittest.TestCase):
     def build(self, clips, **kwargs):
         return build_captions({}, clips, self.root / 'report', **kwargs)
 
-    def test_script_text_uses_final_tts_duration(self):
-        result = self.build([self.clip()])
-        self.assertTrue(result['ok'], result)
-        self.assertEqual(result['cues'], [{'text': 'Original brand 140',
-                                         'start_us': 0, 'end_us': 2_000_000}])
-        self.assertEqual(result['identity']['source'], 'tts-sentence-timing-v1')
-
-    def test_one_sentence_spanning_two_shots_has_one_continuous_cue(self):
-        result = self.build([self.clip(duration=1, multi_shot=True, audio_clip_start_us=0),
-                             self.clip(start_us=1_000_000, duration=1,
-                                       multi_shot=True, audio_clip_start_us=0)])
-        self.assertTrue(result['ok'], result)
-        self.assertEqual(len(result['cues']), 1)
-        self.assertEqual(result['cues'][0]['end_us'], 2_000_000)
+    def test_one_continuous_cue_per_tts_sentence_regardless_of_shot_count(self):
+        pair = [self.clip(start_us=start, duration=1, multi_shot=True, audio_clip_start_us=0)
+                for start in (0, 1_000_000)]
+        for clips in ([self.clip()], pair):
+            with self.subTest(shots=len(clips)):
+                result = self.build(clips)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['cues'], [{'text': 'Original brand 140', 'start_us': 0, 'end_us': 2_000_000}])
+                self.assertEqual(result['identity']['source'], 'tts-sentence-timing-v1')
 
     def test_two_distinct_sentences_do_not_merge_even_when_text_is_repeated(self):
         result = self.build([self.clip(), self.clip(parent_index=1, start_us=2_000_000)])

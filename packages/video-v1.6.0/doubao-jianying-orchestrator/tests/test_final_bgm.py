@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from dataclasses import replace
 from contextlib import redirect_stderr
 import io
 import math

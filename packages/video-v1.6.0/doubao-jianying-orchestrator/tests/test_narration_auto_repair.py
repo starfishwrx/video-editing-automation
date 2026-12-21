@@ -29,12 +29,9 @@ def make_audio(path, head, speech, tail):
 
 class NarrationAutoRepairTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = patch.dict(os.environ, {"JY_TTS_VERIFIED_CACHE": str(self.root / "cache")})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.enterContext(self.env)
         self.ffmpeg, self.ffprobe = map(str, find_ffmpeg())
         self.unsafe = self.root / "unsafe.wav"
         self.valid = self.root / "valid.wav"

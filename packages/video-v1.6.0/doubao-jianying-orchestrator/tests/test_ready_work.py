@@ -49,10 +49,10 @@ class ReadyWorkTests(unittest.TestCase):
             with lock:
                 state['api'] -= 1
                 state['done'] += 1
-            return job
+            return job * 10
         result = dict(iter_ready(jobs(), prepare, consume, prep_workers=2, api_workers=3,
                                 on_error=lambda j, e: self.fail(str(e))))
-        self.assertEqual(len(result), 40)
+        self.assertEqual(result, {j: j * 10 for j in range(40)})
         self.assertGreater(state['peak'], 1)
 
     def test_preparation_failure_never_consumes_or_becomes_pass(self):
@@ -266,11 +266,6 @@ class ReadyWorkTests(unittest.TestCase):
                 review.reset_mock()
                 self.assertEqual(run("different normalized input"), resumed)
                 self.assertEqual({call.args[2]["shot_id"] for call in review.call_args_list}, {"a", "b"})
-
-    def test_completion_order_preserves_job_identity(self):
-        result = dict(iter_ready([3, 2, 1], lambda j: None, lambda j: j * 10,
-                                prep_workers=2, api_workers=2, on_error=lambda j, e: None))
-        self.assertEqual(result, {1: 10, 2: 20, 3: 30})
 
     def test_invalid_workers_fail_and_empty_input_finishes(self):
         with self.assertRaises(ValueError):

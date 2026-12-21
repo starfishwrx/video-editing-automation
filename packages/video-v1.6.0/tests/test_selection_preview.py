@@ -12,9 +12,7 @@ from tools import selection_preview as preview
 
 class SelectionPreviewTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="selection preview ")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="selection preview ")))
         self.media = self.root / "media"
         self.media.mkdir()
         self.video, self.voice = self.media / "video.mp4", self.media / "voice.wav"

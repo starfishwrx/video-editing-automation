@@ -85,11 +85,10 @@ Write-Output 'RETIRED_RUNNER_SYNTAX_OK'
                     if not existing:
                         self.assertFalse(runtime.exists())
 
-    def test_refuses_without_creating_runtime_directories(self):
-        self._run_and_check(existing=False)
-
-    def test_refuses_without_mutating_existing_task_or_lock(self):
-        self._run_and_check(existing=True)
+    def test_retired_runners_leave_new_and_existing_runtime_untouched(self):
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self._run_and_check(existing=existing)
 
 
 if __name__ == "__main__":

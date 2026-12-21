@@ -11,9 +11,7 @@ from tools.workflow import closed_loop as m
 
 class TableReadbackTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.task = self.root / 'task.json'
         self.done = self.root / 'done.json'
         self.policy = self.root / 'policy.json'
@@ -27,8 +25,7 @@ class TableReadbackTests(unittest.TestCase):
                   patch.object(m, 'lark_cli_executable', return_value='fake-lark'),
                   patch('tools.native_drafts.bgm_title', return_value='Track'),
                   patch.object(m.time, 'sleep')):
-            p.start()
-            self.addCleanup(p.stop)
+            self.enterContext(p)
 
     @staticmethod
     def write(path, obj):
@@ -50,6 +47,43 @@ class TableReadbackTests(unittest.TestCase):
             result = m.table_update(self.task, self.done, self.policy)
         return result, run
 
+    def test_failure_with_bom_saves_local_receipt_without_token(self):
+        self.task.write_text(json.dumps({"record_id": "rec-fail", "task_id": "task-fail",
+                                         "issue": "视觉匹配失败", "delivery_mode": "formal"}), encoding="utf-8-sig")
+        self.done.write_text(json.dumps({"status": "ERROR", "failures": [
+            {"phase": "visual", "message": "SHOT_MATCH_BLOCKED"}]}), encoding="utf-8-sig")
+        with patch.dict(os.environ, {}, clear=True), patch.object(m.subprocess, "run") as run:
+            result = m.failure_update(self.task, self.done, self.policy)
+        run.assert_not_called()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "LARK_BASE_TOKEN_MISSING")
+        self.assertEqual((result["record_id"], result["task_id"]), ("rec-fail", "task-fail"))
+        receipt = json.loads((self.root / "failure_notification_receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["patch"]["任务状态"], ["生成失败"])
+        self.assertIn("[自动化失败回执]", receipt["patch"]["问题反馈"])
+        self.assertNotIn("草稿文件", receipt["patch"])
+
+    def test_formal_failure_only_updates_status_and_feedback(self):
+        self.write(self.done, {"status": "PARTIAL", "error": "timeout"})
+        with patch.object(m.subprocess, "run", return_value=self.response({"ok": True})) as run:
+            result = m.failure_update(self.task, self.done, self.policy)
+        self.assertTrue(result["ok"])
+        sent = json.loads(run.call_args.args[0][-1])["update_records"]["rec-test"]
+        self.assertEqual(sent["任务状态"], ["生成失败"])
+        self.assertEqual(set(sent), {"任务状态", "问题反馈"})
+
+    def test_preview_failure_never_writes_business_table(self):
+        self.write(self.done, {"status": "ERROR"})
+        for mode in ("preview", None, "invalid"):
+            with self.subTest(mode=mode), patch.object(m.subprocess, "run") as run:
+                task = {"record_id": "preview"}
+                if mode is not None:
+                    task["delivery_mode"] = mode
+                self.write(self.task, task)
+                result = m.failure_update(self.task, self.done, self.policy)
+                self.assertEqual(result["reason"], "PREVIEW_OR_INVALID_MODE_NO_WRITEBACK")
+                run.assert_not_called()
+
     def test_full_success_verifies_all_requested_fields(self):
         result, run = self.run_update([self.response({'ok': True}), self.response(self.cells())])
         self.assertTrue(result['ok'])
@@ -58,14 +92,17 @@ class TableReadbackTests(unittest.TestCase):
         self.assertIn('+record-get', run.call_args.args[0])
         self.assertEqual(result['patch']['成片状态'], ['custom-first'])
 
-    def test_ack_with_omitted_bgm_is_not_success(self):
-        cells = self.cells()
-        cells['data']['fields'].pop()
-        cells['data']['data'][0].pop()
-        result, _ = self.run_update([self.response({'ok': True})] + [self.response(cells)] * 3)
-        self.assertFalse(result['ok'])
-        self.assertEqual(result['mismatched_fields'], ['BGM名称'])
-        self.assertTrue(result['write_acknowledged'])
+    def test_ack_requires_matching_fields_on_readback(self):
+        missing = self.cells()
+        missing["data"]["fields"].pop()
+        missing["data"]["data"][0].pop()
+        for field, cells in (("BGM名称", missing), ("成片状态", self.cells(成片状态=["wrong"]))):
+            with self.subTest(field=field):
+                result, _ = self.run_update([self.response({"ok": True})] + [self.response(cells)] * 3)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "TABLE_READBACK_MISMATCH")
+                self.assertEqual(result["mismatched_fields"], [field])
+                self.assertTrue(result["write_acknowledged"])
 
     def test_catalog_only_writes_an_unchanged_order_with_no_competing_link(self):
         task = {"record_id": "rec-test", "delivery_mode": "formal", "script": "原文",
@@ -113,12 +150,6 @@ class TableReadbackTests(unittest.TestCase):
         for host, matches in (("nas", True), ("wrong", False)):
             cell = f"[{expected}](http://{host}/%E6%A0%B7%E5%93%81/a%20b)"
             self.assertEqual(m._table_cell_matches("草稿文件", cell, expected), matches)
-
-    def test_wrong_status_is_not_success(self):
-        result, _ = self.run_update([self.response({'ok': True})] +
-                                   [self.response(self.cells(**{'成片状态': ['wrong']}))] * 3)
-        self.assertEqual(result['status'], 'TABLE_READBACK_MISMATCH')
-        self.assertFalse(result['ok'])
 
     def test_failed_readback_resumes_only_read_without_rewriting(self):
         result, _ = self.run_update([self.response({'ok': True})] +

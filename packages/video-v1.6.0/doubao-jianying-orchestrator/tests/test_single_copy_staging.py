@@ -16,9 +16,7 @@ from orchestrator.engine import OrchestrationEngine, Clip
 class SingleCopyTests(unittest.TestCase):
     @offline_host
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.root / 'source.mov'
         self.source.write_bytes(b'original synthetic media')
         self.engine = OrchestrationEngine({}, self.root, self.root / 'report', capacity_guard=False)
@@ -72,17 +70,6 @@ class SingleCopyTests(unittest.TestCase):
         self.assertEqual(list(self.media.iterdir()), [])
 
     @offline_host
-    def test_same_named_sources_remain_distinct_and_original_not_linked(self):
-        other = self.root / 'other' / self.source.name
-        other.parent.mkdir()
-        other.write_bytes(b'other source')
-        one = Path(self.engine._stage(self.source, self.media))
-        two = Path(self.engine._stage(other, self.media))
-        self.assertNotEqual(one, two)
-        one.write_bytes(b'edited draft media')
-        self.assertEqual(self.source.read_bytes(), b'original synthetic media')
-        self.assertEqual(two.read_bytes(), b'other source')
-
     @offline_host
     def test_concurrent_same_names_cannot_alias(self):
         other = self.root / 'other' / self.source.name
@@ -100,6 +87,9 @@ class SingleCopyTests(unittest.TestCase):
         self.assertNotEqual(paths[0], paths[1])
         self.assertEqual(paths[0].read_bytes(), self.source.read_bytes())
         self.assertEqual(paths[1].read_bytes(), other.read_bytes())
+        paths[0].write_bytes(b"edited draft media")
+        self.assertEqual(self.source.read_bytes(), b"original synthetic media")
+        self.assertEqual(paths[1].read_bytes(), b"other source")
 
     @offline_host
     def test_same_size_modified_cached_copy_is_not_reused(self):

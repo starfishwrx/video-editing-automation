@@ -41,32 +41,19 @@ class ChooseProfileTests(unittest.TestCase):
         self.assertEqual(profile.name, "background_friendly")
         self.assertEqual(profile.analysis_workers, 1)
 
-    def test_jianying_running_with_cuda_selects_gpu_balanced(self):
-        with _env(), mock.patch.object(resource_profile, "is_jianying_running", return_value=True), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=True):
-            profile = choose_profile({})
-        self.assertEqual((profile.name, profile.analysis_workers, profile.tts_concurrency,
-                          profile.staging_workers), ("gpu_balanced", 4, 3, 1))
-
-    def test_jianying_running_without_cuda_stays_friendly(self):
-        with _env(), mock.patch.object(resource_profile, "is_jianying_running", return_value=True), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=False):
-            profile = choose_profile({})
-        self.assertEqual((profile.name, profile.analysis_workers, profile.tts_concurrency),
-                         ("background_friendly", 1, 3))
-
-    def test_idle_editor_selects_performance(self):
-        with _env(), mock.patch.object(resource_profile, "is_jianying_running", return_value=False), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=False):
-            profile = choose_profile({})
-        self.assertEqual((profile.name, profile.analysis_workers, profile.tts_concurrency,
-                          profile.staging_workers, profile.process_priority),
-                         ("performance", 2, 3, 2, "normal"))
-
-    def test_idle_editor_with_cuda_widens_analysis(self):
-        with _env(), mock.patch.object(resource_profile, "is_jianying_running", return_value=False), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=True):
-            self.assertEqual(choose_profile({}).analysis_workers, 4)
+    def test_profile_depends_on_editor_and_cuda_availability(self):
+        for running, cuda, expected in (
+            (True, True, ("gpu_balanced", 4, 3, 1, "below_normal")),
+            (True, False, ("background_friendly", 1, 3, 1, "below_normal")),
+            (False, False, ("performance", 2, 3, 2, "normal")),
+            (False, True, ("performance", 4, 3, 2, "normal")),
+        ):
+            with self.subTest(running=running, cuda=cuda), _env(), \
+                 mock.patch.object(resource_profile, "is_jianying_running", return_value=running), \
+                 mock.patch.object(resource_profile, "gpu_decode_available", return_value=cuda):
+                profile = choose_profile({})
+                self.assertEqual((profile.name, profile.analysis_workers, profile.tts_concurrency,
+                                  profile.staging_workers, profile.process_priority), expected)
 
     def test_env_overrides_tts_and_analysis_workers(self):
         with _env(JY_TTS_CONCURRENCY="5", JY_ANALYSIS_WORKERS="6"), \

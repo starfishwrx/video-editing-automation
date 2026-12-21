@@ -18,9 +18,7 @@ from tools.acceptance import evaluation
 
 class BgmPreflightRecoveryTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.work = Path(self.temp.name) / "work"
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory())) / "work"
         self.task_dir = self.work / "record"
         self.task_dir.mkdir(parents=True)
         self.original = {"record_id": "record", "task_id": "record", "script": "script", "bgm": "unavailable",

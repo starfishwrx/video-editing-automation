@@ -17,9 +17,7 @@ from orchestrator.selection import shot_analyzer
 
 class MediaBoundaryTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="media_boundary_")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="media_boundary_")))
 
     def test_adapter_import_does_not_load_selection_vision_or_application(self):
         result = subprocess.run(

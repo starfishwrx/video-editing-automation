@@ -22,9 +22,7 @@ PACKAGE = Path(__file__).resolve().parents[2]
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg/ffprobe required")
 class ProductionTimelineTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.video, long_voice, _ = make_media(self.root)
         self.voice = self.root / "short.wav"
         with wave.open(str(long_voice), "rb") as source, wave.open(str(self.voice), "wb") as target:

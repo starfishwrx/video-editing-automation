@@ -17,20 +17,13 @@ from orchestrator.json_extract import (EmptyResponseError, extract_json,  # noqa
 
 class _RequestEnv(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix="vision_retry_")
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="vision_retry_")))
         clean = {k: v for k, v in os.environ.items() if not k.startswith("JY_VISION_")}
-        clean["JY_SLOT_DIR"] = self._tmp.name
+        clean["JY_SLOT_DIR"] = str(self.root)
         clean.update(ARK_API_KEY="synthetic-key", JY_STAGE_DEADLINE_TS="",
                      JY_TASK_DEADLINE_TS="", JY_CONCURRENCY_POLICY_FILE="")
-        self._env = mock.patch.dict(os.environ, clean, clear=True)
-        self._env.start()
-        self._sleep = mock.patch.object(vision_analyzer.time, "sleep")
-        self.sleep = self._sleep.start()
-
-    def tearDown(self):
-        self._sleep.stop()
-        self._env.stop()
-        self._tmp.cleanup()
+        self.enterContext(mock.patch.dict(os.environ, clean, clear=True))
+        self.sleep = self.enterContext(mock.patch.object(vision_analyzer.time, "sleep"))
 
     def _call(self, side_effect, **kwargs):
         with mock.patch.object(vision_analyzer, "_run_vision", side_effect=side_effect) as call:
@@ -41,23 +34,20 @@ class _RequestEnv(unittest.TestCase):
 
 
 class VisionRetryTests(_RequestEnv):
-    def test_http_wrapper_does_not_multiply_transport_attempts(self):
-        (ok, text), call = self._call([(False, "HTTP 429 Too Many Requests"), (True, "[]")])
-        self.assertFalse(ok)
-        self.assertEqual(call.call_count, 1)
-        self.assertEqual(call.call_args.kwargs["max_attempts"], 2)
-        self.sleep.assert_not_called()
-
-    def test_explicit_no_retry_reaches_the_transport(self):
-        (ok, _), call = self._call([(False, "502")], max_retries=0)
-        self.assertFalse(ok)
-        self.assertEqual(call.call_args.kwargs["max_attempts"], 1)
-
-    def test_legacy_retry_env_cannot_expand_attempt_budget(self):
-        os.environ["JY_VISION_RETRIES"] = "6"
-        (_, _), call = self._call([(False, "503")])
-        self.assertEqual(call.call_count, 1)
-        self.assertEqual(call.call_args.kwargs["max_attempts"], 2)
+    def test_only_transport_retries_within_the_attempt_budget(self):
+        for message, kwargs, env, attempts in (
+            ("HTTP 429 Too Many Requests", {}, {}, 2),
+            ("502", {"max_retries": 0}, {}, 1),
+            ("502", {"max_retries": 1}, {}, 2),
+            ("503", {}, {"JY_VISION_RETRIES": "6"}, 2),
+        ):
+            with self.subTest(message=message, options=kwargs), mock.patch.dict(os.environ, env):
+                (ok, text), call = self._call([(False, message), (True, "unexpected retry")], **kwargs)
+                self.assertFalse(ok)
+                self.assertEqual(text, message)
+                self.assertEqual(call.call_count, 1)
+                self.assertEqual(call.call_args.kwargs["max_attempts"], attempts)
+                self.sleep.assert_not_called()
 
     def test_empty_final_answer_never_succeeds(self):
         (ok, text), call = self._call([(True, "  ")])
@@ -84,7 +74,7 @@ class VisionRetryTests(_RequestEnv):
             acquisitions.append(timeout)
             yield SimpleNamespace(acquired=True, waited=0.0)
 
-        output = Path(self._tmp.name) / "response.json"
+        output = self.root / "response.json"
         with LocalHTTP({"status": 503}, {"payload": answer("[]")}) as server, \
              mock.patch.object(vision_client, "vision_slot", client_slot), \
              mock.patch.object(vision_client.random, "uniform", return_value=0), \
@@ -104,7 +94,7 @@ class VisionRetryTests(_RequestEnv):
 
     def test_authentication_failure_has_one_http_attempt_and_no_outer_retry(self):
         from test_vision_client import LocalHTTP, available_slot
-        output = Path(self._tmp.name) / "authentication.json"
+        output = self.root / "authentication.json"
         with LocalHTTP({"status": 401}) as server, \
              mock.patch.object(vision_client, "vision_slot", available_slot):
             os.environ["JY_VOLC_BASE_URL"] = server.url.rsplit("/chat/completions", 1)[0]
