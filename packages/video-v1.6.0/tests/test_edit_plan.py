@@ -94,6 +94,7 @@ class PlanTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires real media tools")
     def test_real_preview_revises_windows_without_new_audio_or_distribution(self):
+        from tools.acceptance import catalog_cut_qc as qc
         from tools.native_drafts import timeline
         audio, music = self.root / "cue.wav", self.root / "music.wav"
         for source, target, options in [
@@ -103,7 +104,7 @@ class PlanTests(unittest.TestCase):
         self.task.update(bgm=str(music), voice_tempo=1.1)
         for cue in self.cues:
             cue["audio"] = str(audio)
-        self.cues[0]["shots"].append(dict(source=self.source.name, start_s=1.1, end_s=1.8, weight=3))
+        self.cues[0]["shots"].append(dict(source=self.source.name, start_s=1.45, end_s=1.95))
         runtime = dict(tool_version="test", visual_policy_version="test",
                        package_sha256="a"*64, visual_policy_sha256="b"*64)
         drafts = self.root / "drafts"
@@ -121,7 +122,13 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(first["status"], "PARTIAL", first.get("error"))
             self.assertEqual(first["qc_reports"][0]["status"], "FAIL")
             edl = pe.read(Path(first_task["catalog_draft"]["edl"]))
-            self.assertEqual([s["duration_us"] for s in edl["shots"]], [250000, 750000, 1000000])
+            self.assertEqual([s["duration_us"] for s in edl["shots"]], [500000, 500000, 1000000])
+            current = qc._load_current(drafts / first["drafts"][0], first_task)
+            scope = qc._scope(first_task, current, [1], "sentence")
+            proof = qc._ensure_render(scope, self.root, self.root / "first.mp4")
+            self.assertEqual(proof["window_frames"], [15, 15])
+            self.assertEqual(proof["output"]["frames"], 30)
+            self.assertTrue(qc._render_proof_valid(scope, self.root / "first.mp4", proof))
             self.assertEqual(edl["provenance"]["voice_tempo"], 1.1)
             self.cues[1]["shots"][0]["start_s"] = 4.9
             with self.assertRaisesRegex(ValueError, "WINDOW_OUT_OF_RANGE:2.1"):

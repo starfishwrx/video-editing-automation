@@ -151,6 +151,8 @@ def _default_visual(segment: dict, material: dict, speeds: dict) -> None:
 
 
 def _load_current(draft: Path, task: dict) -> dict:
+    from tools.edit_plan import planned
+
     script = task.get("script")
     if not isinstance(script, str) or not _norm(script):
         raise ValueError("TASK_SCRIPT_MISSING")
@@ -183,7 +185,10 @@ def _load_current(draft: Path, task: dict) -> dict:
         source_start, source_end = _interval(segment, "source_timerange")
         cuts.append({"start": start, "end": end, "source_start": source_start,
                      "source_end": source_end, "path": p, "sha256": sources[p]})
-        if _source_timing(p, sources[p]).frames:
+        clock = _source_timing(p, sources[p])
+        if planned(task):
+            cuts[-1]["source_clock"] = "planned-presentation-times-v1"
+        elif clock.frames:
             cuts[-1]["source_clock"] = "presentation-times-v1"
     cuts.sort(key=lambda x: (x["start"], x["end"]))
     for left, right in zip(cuts, cuts[1:]):
@@ -410,6 +415,16 @@ def _cut_filters(item: dict, factor: float, shift: float, fps: int) -> tuple[str
     return timing, sampling
 
 
+def _window_trim(scope: dict, item: dict, fps: float) -> str:
+    if item.get("source_clock") == "planned-presentation-times-v1":
+        # Round cumulative cut positions once. Rounding each duration separately
+        # can add or drop a frame at every cut in a multi-shot sentence.
+        def frame(key):
+            return round((item[key] - scope["start"]) * fps / 1e6)
+        return f'trim=end_frame={max(1, frame("target_end") - frame("target_start"))}'
+    return f'trim=duration={(item["target_end"] - item["target_start"]) / 1e6:.9f}'
+
+
 def _render(scope: dict, output: Path) -> None:
     ffmpeg = os.environ.get("JY_FFMPEG") or shutil.which("ffmpeg")
     ffprobe = os.environ.get("JY_FFPROBE") or shutil.which("ffprobe")
@@ -429,7 +444,7 @@ def _render(scope: dict, output: Path) -> None:
         command += ["-ss", f"{seek:.9f}", "-t", f"{read_duration:.9f}", "-i", item["path"]]
         factor = target_duration / source_duration
         timing, sampling = _cut_filters(item, factor, shift, RENDER_FPS)
-        tail = (f"trim=duration={target_duration:.9f},setpts=PTS-STARTPTS,"
+        tail = (f"{_window_trim(scope, item, RENDER_FPS)},setpts=PTS-STARTPTS,"
                 f"scale=540:960:force_original_aspect_ratio=decrease,"
                 f"pad=540:960:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]")
         filters.append(f"[{i}:v]{timing},{sampling},{tail}")
@@ -542,6 +557,8 @@ def _source_seek(item: dict, factor: float) -> tuple[float, float, float]:
         raise ValueError("SOURCE_WINDOW_OUTSIDE_MEDIA")
     if not clock.frames:
         seek = math.floor(start * clock.rate + 1e-7) / clock.rate
+        if item.get("source_clock") == "planned-presentation-times-v1":
+            end = min(clock.duration, math.ceil(end * clock.rate) / clock.rate)
         return seek, (start - seek) * factor, end - seek
     frame = clock.frames[bisect_right(clock.frames, item["source_start"]) - 1] / 1e6
     following = bisect_left(clock.frames, item["source_end"])
@@ -576,7 +593,7 @@ def _validate_render(scope: dict, video: Path) -> dict:
         timing, sampling = _cut_filters(item, factor, shift, render_fps)
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{seek:.9f}",
                "-t", f"{read_duration:.9f}", "-i", item["path"], "-vf",
-               f"{timing},{sampling},trim=duration={target_duration:.9f}",
+               f"{timing},{sampling},{_window_trim(scope, item, render_fps)}",
                "-an", "-progress", "pipe:1", "-f", "null", "-"]
         proc = subprocess.run(cmd, capture_output=True, timeout=120)
         frames = re.findall(rb"(?:^|\n)frame=\s*(\d+)", proc.stdout)
