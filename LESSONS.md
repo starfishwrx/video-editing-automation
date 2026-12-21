@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261221-test-receipt-isolation 合并验收测试时隔离回执目录
+
+- status: OPEN
+- hits: 1
+- 使用已验收草稿测试另一种校验结果时，给复验分配独立任务目录。同一运行、同一输出的包验收回执只能写一次，共用目录会先撞上写入保护，测不到预期的校验失败。参见 `tests/test_production_eval.py`。
+
 ### L-20261221-test-patch-lifetime 预检测试要能提前恢复真实调用
 
 - status: OPEN

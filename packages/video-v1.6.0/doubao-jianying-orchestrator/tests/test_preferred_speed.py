@@ -16,17 +16,14 @@ class PreferredSpeedTests(unittest.TestCase):
         values.update(changes)
         return tc.WindowRequest(**values)
 
-    def test_feasible_preference_including_original_speed_is_selected(self):
-        for speed in (1.0, 1.3):
-            with self.subTest(speed=speed):
-                got = tc.solve_window(self.request(preferred_speed=speed))
+    def test_solver_honors_preference_within_speed_limits(self):
+        for overrides, expected in (({"preferred_speed": 1.0}, 1.0), ({"preferred_speed": 1.3}, 1.3),
+                                    ({"speed_max": 1.2}, 1.2)):
+            with self.subTest(options=overrides):
+                params = self.request(**overrides)
+                got = tc.solve_window(params)
                 self.assertTrue(got.ok, got.to_dict())
-                self.assertAlmostEqual(got.speed, tc.frame_speed(speed), places=8)
-
-    def test_unavailable_preference_uses_nearest_feasible_speed(self):
-        got = tc.solve_window(self.request(speed_max=1.2))
-        self.assertTrue(got.ok, got.to_dict())
-        self.assertAlmostEqual(got.speed, tc.frame_speed(1.2, 0.8, 1.2), places=8)
+                self.assertAlmostEqual(got.speed, tc.frame_speed(expected, params.speed_min, params.speed_max))
 
     def test_evidence_remains_fully_covered(self):
         got = tc.solve_window(self.request(evidence_start_us=3_000_000,

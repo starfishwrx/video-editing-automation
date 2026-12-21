@@ -414,21 +414,17 @@ class SentenceContinuityTests(unittest.TestCase):
         self.assertEqual(result['segments'][0]['source_end'], result['segments'][1]['source_start'])
         self.assertTrue(all(p['video_speed'] == 1 for p in result['segments']))
 
-    def test_presentation_group_passes_standalone_scheduled_worker_gate(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        import batch_worker as worker
+    def test_presentation_group_produces_bound_sentence_receipts(self):
         from tools.acceptance import evaluation
         group = self.presentation_bridge()
         sharing.install(self.plan, contract.digest(group['input'])[:24], group)
         result = editor._assemble(self.manifest, self.analysis, self.plan, narration_timing=None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(result["segments"]), len(self.manifest["segments"]))
         for row in result['segments']:
             self.assertTrue(evaluation.ai_editor_contract.validate_segment_receipt(
                 row, index=row['ai_selection']['index'], verify_source=True,
                 manifest=self.manifest)['ok'])
-        (self.root / 'shot_candidates.json').write_text(json.dumps(self.analysis), encoding='utf-8')
-        (self.root / 'shot_match_report.json').write_text(json.dumps(result), encoding='utf-8')
-        self.assertEqual(worker.validate_visual_match(self.root),
-                         (True, 'ai_visual_match_valid_independent_qc_required'))
 
     def test_presentation_bridge_cannot_bypass_tissue_press_evidence_gate(self):
         group = self.presentation_bridge()
@@ -823,11 +819,13 @@ class SentenceContinuityTests(unittest.TestCase):
         self.assertTrue(result['ok'], result)
         self.assertEqual([s['audio_duration_us'] for s in result['segments']], [2_000_000] * 8)
 
-    def test_four_groups_do_not_spend_editor_retry_rounds(self):
-        self.assert_four_group_repair(empty=False)
-
-    def test_four_groups_from_empty_model_rows_all_complete(self):
-        self.assert_four_group_repair(empty=True)
+    def test_all_four_groups_repair_in_one_edit_round(self):
+        initial = copy.deepcopy(self.plan)
+        for empty in (False, True):
+            with self.subTest(empty=empty), patch.object(self, "plan", copy.deepcopy(initial)), \
+                    patch.object(self, "root", self.root / ("empty" if empty else "filled")):
+                self.root.mkdir()
+                self.assert_four_group_repair(empty)
 
     def test_uncertain_fourth_group_keeps_first_three_but_blocks_final_plan(self):
         self.four_groups()

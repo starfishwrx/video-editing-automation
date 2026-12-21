@@ -12,26 +12,15 @@ from orchestrator.voice_catalog import VoiceResolutionError
 
 
 class MeetingVoiceRequestTests(unittest.TestCase):
-    def test_combined_name_is_split_before_catalog_match(self):
-        req = voice_request.resolve_voice_request("甜美年轻女声1.3倍速")
-        self.assertEqual(req.original_voice, "甜美年轻女声1.3倍速")
-        self.assertEqual(req.preset.sami, "zh_female_xiaopengyou")
-        self.assertEqual(req.tempo, 1.3)
-        self.assertEqual(req.tempo_source, "voice_name")
-
-    def test_live_table_bare_decimal_suffix_uses_shared_parser(self):
-        req = voice_request.resolve_voice_request("甜美年轻女声1.2")
-        self.assertEqual(req.original_voice, "甜美年轻女声1.2")
-        self.assertEqual(req.preset.sami, "zh_female_xiaopengyou")
-        self.assertEqual(req.tempo, 1.2)
-        self.assertEqual(rulepack.voice_name_speed("甜美年轻女声1.2"), 1.2)
-        out = rulepack.apply_manifest_defaults({"voice":"甜美年轻女声1.2"})
-        preset, blocker = cli._lock_voice_once(out)
-        self.assertIsNone(blocker)
-        self.assertEqual(preset.sami, req.preset.sami)
-        self.assertEqual(out["voice_tempo"], 1.2)
-        self.assertEqual(voice_request.resolve_voice_request(
-            "甜美年轻女声1.2", voice_tempo=1.0).tempo, 1.0)
+    def test_table_tempo_suffixes_lock_the_same_voice(self):
+        for spec, tempo in (("甜美年轻女声1.2", 1.2), ("甜美年轻女声1.3倍速", 1.3),
+                            ("female_sweet1.6倍", 1.6), ("female_sweet1.6倍数", 1.6)):
+            with self.subTest(voice=spec):
+                out = rulepack.apply_manifest_defaults({"voice": spec})
+                preset, blocker = cli._lock_voice_once(out)
+                self.assertIsNone(blocker)
+                self.assertEqual(preset.sami, "zh_female_xiaopengyou")
+                self.assertEqual(out["voice_tempo"], tempo)
 
     def test_integer_voice_name_is_not_treated_as_bare_tempo(self):
         from orchestrator.voice_catalog import _split_speed
@@ -39,16 +28,6 @@ class MeetingVoiceRequestTests(unittest.TestCase):
         self.assertEqual(_split_speed("female_sweet2倍速"), ("female_sweet", 2.0))
         with self.assertRaises(ValueError):
             voice_request.resolve_voice_request("female_sweet9.0")
-
-    def test_table_tempo_suffix_variants_use_same_locked_voice(self):
-        for suffix in ("1.6倍", "1.6倍数", "1.6倍速", "1.6"):
-            with self.subTest(suffix=suffix):
-                req = voice_request.resolve_voice_request("female_sweet" + suffix)
-                self.assertEqual(req.preset.sami, "zh_female_xiaopengyou")
-                self.assertEqual(req.tempo, 1.6)
-                self.assertEqual(rulepack.voice_name_speed("female_sweet" + suffix), 1.6)
-        self.assertEqual(voice_request.resolve_voice_request(
-            "female_sweet1.6倍", voice_tempo=1.0).tempo, 1.0)
 
     def test_explicit_tempo_overrides_suffix_without_mutating_voice(self):
         spec = "甜美年轻女声1.3倍速"
@@ -76,8 +55,8 @@ class MeetingVoiceRequestTests(unittest.TestCase):
                                                          "voice_tempo": 1.0})
         self.assertEqual(explicit_one["voice_tempo"], 1.0)
 
-    def test_invalid_tempo_is_not_defaulted(self):
-        for value in ("fast", "nan", 0, -1):
+    def test_invalid_tempo_cannot_default_through_a_voice_request(self):
+        for value in ("fast", "nan", 0, -1, 9, 0.1, True):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 voice_request.resolve_voice_request("female_sweet", voice_tempo=value)
 
@@ -95,13 +74,6 @@ class MeetingVoiceRequestTests(unittest.TestCase):
         with patch("orchestrator.voice_library.find_exact_name", return_value=duplicate_rows):
             with self.assertRaisesRegex(VoiceResolutionError, "对应多个 speaker_id"):
                 voice_request.resolve_voice_request("重复显示名1.2倍速")
-
-    def test_tempo_validation_keeps_range_and_rejects_bad_values(self):
-        self.assertEqual(voice_tts.normalize_tempo(None), 1.0)
-        self.assertEqual(voice_tts.normalize_tempo("1.2"), 1.2)
-        for invalid in (9, 0.1, True, "not-a-number"):
-            with self.subTest(value=invalid), self.assertRaises(ValueError):
-                voice_tts.normalize_tempo(invalid)
 
     def test_processed_path_requires_original_cache_for_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

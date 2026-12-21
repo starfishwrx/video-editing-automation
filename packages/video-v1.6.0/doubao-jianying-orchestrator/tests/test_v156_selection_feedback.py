@@ -249,7 +249,6 @@ class MatchPromptFeedbackTests(unittest.TestCase):
         self.assertIn("1. 荧光检测", prompts[0])
         self.assertIn("2. 这样就放心了", prompts[0])
         self.assertNotIn("3. ", prompts[0])
-        self.assertIn("先通读完整口播", prompts[0])
 
 
 if __name__ == "__main__":

@@ -145,11 +145,13 @@ class TableReadbackTests(unittest.TestCase):
         self.assertTrue(result["readback_verified"])
         self.assertEqual(result["patch"]["BGM名称"], "已选配乐")
 
-    def test_unc_link_must_match_both_label_and_encoded_target(self):
-        expected = r"\\nas\样品\a b"
-        for host, matches in (("nas", True), ("wrong", False)):
-            cell = f"[{expected}](http://{host}/%E6%A0%B7%E5%93%81/a%20b)"
-            self.assertEqual(m._table_cell_matches("草稿文件", cell, expected), matches)
+    def test_unc_link_must_match_label_and_destination(self):
+        for path, target in ((r"\\nas\样品\a b", "nas/%E6%A0%B7%E5%93%81/a%20b"),
+                             (r"\\server\share\draft", r"\\server\share\draft")):
+            with self.subTest(path=path):
+                for dest, expected in ((target, True), ("wrong", False)):
+                    cell = f"[{path}](http://{dest})"
+                    self.assertEqual(m._table_cell_matches("草稿文件", cell, path), expected)
 
     def test_failed_readback_resumes_only_read_without_rewriting(self):
         result, _ = self.run_update([self.response({'ok': True})] +
@@ -270,11 +272,6 @@ class TableReadbackTests(unittest.TestCase):
                 else:
                     cells['data']['fields'][-1] = '任务状态'
                 self.assertEqual(m._table_readback_cells(cells, 'rec-test'), {})
-
-    def test_markdown_unc_requires_matching_target(self):
-        path = r'\\server\share\draft'
-        self.assertTrue(m._table_cell_matches('草稿文件', f'[{path}](http://{path})', path))
-        self.assertFalse(m._table_cell_matches('草稿文件', f'[{path}](http://wrong)', path))
 
     def test_revision_and_packaged_default(self):
         self.write(self.task, {'record_id': 'rec-test', 'rev': True})

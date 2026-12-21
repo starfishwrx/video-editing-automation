@@ -17,15 +17,6 @@ def _claim(claim_id: str):
 
 
 class RelatedProductCloseupTests(unittest.TestCase):
-    def test_intent_is_classified_before_role_tiebreak(self):
-        intents = demo_actions.infer_intents("整整六大卷，送定制支架，数量很划算")
-
-        self.assertEqual(intents[0], "cta")
-        self.assertIn("quantity", intents)
-        self.assertEqual(
-            demo_actions.intent_role_score({"role": "context"}, intents), 6,
-        )
-
     def test_only_related_closeups_cover_a_softness_gap_as_degraded_evidence(self):
         claim = _claim("C-SOFT")
         cases = (

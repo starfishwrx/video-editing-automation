@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 520,
+  "file_count": 518,
   "files": [
     {
       "path": ".gitignore"
@@ -879,9 +879,6 @@
       "path": "doubao-jianying-orchestrator/tests/test_paper_selection.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/tests/test_paper_visual_cases.py"
-    },
-    {
       "path": "doubao-jianying-orchestrator/tests/test_preferred_speed.py"
     },
     {
@@ -1390,9 +1387,6 @@
     },
     {
       "path": "tests/test_table_readback.py"
-    },
-    {
-      "path": "tests/test_task_review_boundary.py"
     },
     {
       "path": "tests/test_throughput_calibration.py"

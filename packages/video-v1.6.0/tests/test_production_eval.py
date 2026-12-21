@@ -1,7 +1,9 @@
 import copy
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.acceptance import evaluation as pe, task_review
 from acceptance_fixtures import make_acceptance, write
@@ -35,13 +37,6 @@ class WindowsCoreEvaluationTests(unittest.TestCase):
         self.assertNotIn("gold_reference", self.contract)
         self.assertNotIn("human_gates", self.contract["eval_contract"])
 
-    def test_retired_optional_gold_argument_does_not_change_contract(self):
-        inputs = [Path(row["path"]) for row in self.contract["inputs"]]
-        plain = pe.freeze(self.data["task"], "same-run", inputs, self.data["runtime"])
-        compatible = pe.freeze(self.data["task"], "same-run", inputs, self.data["runtime"],
-                               gold={"retired": "ignored"})
-        self.assertEqual(compatible, plain)
-
     def test_old_contract_schema_and_old_acceptance_set_are_rejected(self):
         for schema, criteria in ((1, list(pe.CRITERIA)), (2, list(pe.CRITERIA) + ["MAC-REVIEW", "GOLD-QUALITY"])):
             with self.subTest(schema=schema, criteria=criteria):
@@ -73,6 +68,25 @@ class WindowsCoreEvaluationTests(unittest.TestCase):
                               if row["id"] == "INPUT-IDENTITY"), "UNCERTIFIED")
         self.assertEqual(result["status"], "UNCERTIFIED")
 
+    def test_worker_uses_the_current_package_validator_and_runtime(self):
+        import batch_worker as worker
+
+        self.assertTrue(worker.validate_draft_package(self.draft)["ok"])
+        write(Path(self.data["qc_reports"][0]["report"]), {"status": "PASS"})
+        runtime_root = Path(self.data["runtime_root"])
+        with patch.object(worker, "DRAFTS", self.draft_root), \
+                patch.object(worker, "VIDEO_EXTS", (".mov",)), \
+                patch.object(pe, "runtime_identity", return_value=self.data["runtime"]) as read_runtime, \
+                patch.dict(os.environ, {"JY_EVAL_RUNTIME_ROOT": str(runtime_root)}):
+            self.assertIn("VIDEO_MEDIA_RESOLVED_ZERO", worker.validate_draft_package(self.draft)["issues"])
+            result = worker.evaluate_task(self.root / "recheck", self.data["task"], [self.draft.name],
+                                          self.data["qc_reports"], self.contract)
+        read_runtime.assert_called_once_with(runtime_root)
+        statuses = {row["id"]: row["status"] for row in result["criteria"]}
+        self.assertEqual(statuses["DRAFT-PACKAGE"], "FAIL")
+        self.assertEqual(statuses["VISUAL-QC"], "UNCERTIFIED")
+        self.assertEqual(result["status"], "FAIL")
+
     def test_preview_and_status_only_qc_never_pass(self):
         report_path = Path(self.data["qc_reports"][0]["report"])
         original = pe.read(report_path)
@@ -92,12 +106,6 @@ class WindowsCoreEvaluationTests(unittest.TestCase):
         info = pe.read(self.draft / "draft_info.json")
         write(self.draft / "draft_info.json", {**info, "duration": 2000000})
         self.assertEqual(self.evaluate()["status"], "UNCERTIFIED")
-
-    def test_task_validation_never_reads_retired_selection(self):
-        path = self.task_dir / "eval" / self.contract["run_id"] / "review-selection-retired.json"
-        path.write_bytes(b"invalid retired selection artifact")
-        self.assertEqual(self.evaluate()["status"], "PASS")
-        self.assertEqual(path.read_bytes(), b"invalid retired selection artifact")
 
     def test_unsafe_or_duplicate_draft_names_are_rejected(self):
         for names in ([".."], [str(self.draft)], [self.draft.name, self.draft.name], [{}]):

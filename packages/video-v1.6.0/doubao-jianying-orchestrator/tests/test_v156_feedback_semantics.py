@@ -112,12 +112,6 @@ class PackagingBoundaryTests(unittest.TestCase):
 
 
 class FeedbackTopicTests(unittest.TestCase):
-    def test_lint_and_layers_are_functional_topics(self):
-        for text, topic in (("怎么揉搓也不掉絮", "lint_free"), ("四层", "layers")):
-            c = contract(text)
-            self.assertEqual(c["kind"], "functional")
-            self.assertIn(topic, [row["id"] for row in c["topics"]])
-
     def test_known_action_and_print_topics_cannot_be_rescued_by_ai_score(self):
         for topic in ("lint_free", "texture", "layers", "count", "cotton", "surface"):
             self.assertIn(topic, da.KEYWORD_LOCKED_TOPICS)
@@ -130,18 +124,6 @@ class FeedbackTopicTests(unittest.TestCase):
         self.assertIn("C-BREATHABLE", ids)
         self.assertNotIn("C-SOFT", ids)
         self.assertNotIn("C-NO-CHAFE", ids)
-
-    def test_display_opening_and_topic_helpers(self):
-        c = contract("生理期贴身用品选不好", "weipin")
-        self.assertEqual(c["kind"], "display")
-        self.assertIn("opening", c["intents"])
-        hand = {"description": "手持产品入画并举起"}
-        static = {"description": "未拆封展示完整展示包装"}
-        self.assertGreater(da.opening_display_rank(hand), da.opening_display_rank(static))
-        self.assertGreater(da.lint_action_rank({"action": "揉搓"}),
-                           da.lint_action_rank({"action": "托展翻转"}))
-        self.assertGreater(da.surface_action_rank({"action": "抚摸面层"}),
-                           da.surface_action_rank({"action": "撕开包装"}))
 
     def test_breath_absorb_and_side_leak_remain_distinct(self):
         for text, expected, forbidden in (("透气不闷", "breath", "absorb"),
@@ -170,23 +152,6 @@ class FluorescenceAndContinuityTests(unittest.TestCase):
         self.assertEqual(shot["shot_label_sources"]["读数"], "derived:fluorescence")
         unverified = {"description": shot["description"], "text_pass": "pending"}
         self.assertNotIn("读数", rulepack.annotate_shot_labels(unverified, rulepack.load("weipin")))
-
-    def test_group_contracts_preserve_whole_actions_without_fixed_sentence_cap(self):
-        rules = rulepack.load("weipin")
-        for sid in ("fluorescence", "ultra_thin"):
-            scene = next(s for s in rules["scenes"] if s["id"] == sid)
-            self.assertEqual(scene["kind"], "full_window")
-            self.assertEqual(scene["group_max"], 0)
-            self.assertIn("开始", scene["phases"][0]["describe"])
-            self.assertIn("完整", scene["phases"][0]["describe"])
-        absorb = next(s for s in rules["scenes"] if s["id"] == "absorb_test")
-        self.assertFalse(set(absorb["follow_keywords"]) & {"侧漏", "防漏", "不漏"})
-
-    def test_pack_in_background_does_not_force_another_unpack(self):
-        scene = next(s for s in rulepack.load("weipin")["scenes"] if s["id"] == "tear_pack")
-        shot = {"description": "背景有包装，手掌抚摸面层",
-                "action": "抚摸面层", "evidence_tags": ["完整展示包装", "面层卖点"]}
-        self.assertFalse(rulepack.static_pack_shot(scene, shot))
 
 
 if __name__ == "__main__":

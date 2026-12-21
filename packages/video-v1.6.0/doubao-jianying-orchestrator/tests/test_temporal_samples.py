@@ -14,11 +14,9 @@ FONT=next((Path(p)for p in ('C:/Windows/Fonts/arial.ttf','/usr/share/fonts/truet
 
 
 class ActionSourcePtsTests(unittest.TestCase):
-    def test_rounding_ties_and_one_frame_reversals_are_repaired(self):
+    def test_pts_repairs_rounding_noise_but_rejects_real_reversals(self):
         self.assertEqual(monotonic_pts([0, 33333, 33333, 66667]), [0, 33333, 33334, 66667])
         self.assertEqual(monotonic_pts([0, 16667, 16666]), [0, 16667, 16668])
-
-    def test_large_reversal_stays_an_error(self):
         with self.assertRaisesRegex(ValueError, "ACTION_SOURCE_PTS_NOT_STRICTLY_INCREASING"):
             monotonic_pts([0, 100_000, 50_000])
 

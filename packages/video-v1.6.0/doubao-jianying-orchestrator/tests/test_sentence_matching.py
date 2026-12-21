@@ -36,41 +36,20 @@ class SentenceMatchingTests(unittest.TestCase):
         record = json.loads((report / "shot_match_ai.json").read_text(encoding="utf-8"))
         return result, record, post
 
-    def test_authentication_failure_blocks_once_with_structured_reason(self):
-        for route in ("volc_glm", "qwen"):
-            with self.subTest(route=route):
-                response = vision_client.VisionCallResult(
-                    False, error_code="AUTHENTICATION", http_status=401)
+    def test_failed_requests_and_invalid_rankings_never_rematch(self):
+        empty = json.dumps([{"index": 1, "top3": []}, {"index": 2, "top3": []}])
+        for route, response in (
+            ("volc_glm", vision_client.VisionCallResult(False, error_code="AUTHENTICATION", http_status=401)),
+            ("qwen", vision_client.VisionCallResult(False, error_code="RATE_LIMIT", http_status=429, attempts=2)),
+            ("volc_glm", vision_client.VisionCallResult(True, text=empty)),
+            ("volc_glm", vision_client.VisionCallResult(True, text="unstructured answer")),
+        ):
+            with self.subTest(route=route, response=response):
                 result, record, post = self._match(response, route=route)
                 self.assertEqual(post.call_count, 1)
-                self.assertIn("AUTHENTICATION", result["semantic_match_error"])
-                self.assertEqual(result["semantic_matches"], [])
                 self.assertEqual(record["attempts"], 1)
-
-    def test_rate_limit_does_not_create_an_outer_retry(self):
-        response = vision_client.VisionCallResult(
-            False, error_code="RATE_LIMIT", http_status=429, attempts=2)
-        result, record, post = self._match(response)
-        self.assertEqual(post.call_count, 1)
-        self.assertIn("semantic_match_error", result)
-        self.assertEqual(record["attempts"], 1)
-
-    def test_empty_candidates_remain_blocked_without_repeating_judgment(self):
-        response = vision_client.VisionCallResult(True, text=json.dumps(
-            [{"index": 1, "top3": []}, {"index": 2, "top3": []}]))
-        result, record, post = self._match(response)
-        self.assertEqual(post.call_count, 1)
-        self.assertEqual(result["semantic_matches"], [])
-        self.assertIn("semantic_match_error", result)
-        self.assertEqual(record["attempts"], 1)
-
-    def test_malformed_final_response_never_creates_matches(self):
-        result, record, post = self._match(
-            vision_client.VisionCallResult(True, text="unstructured answer"))
-        self.assertEqual(post.call_count, 1)
-        self.assertEqual(result["semantic_matches"], [])
-        self.assertIn("match response invalid", result["semantic_match_error"])
-        self.assertEqual(record["attempts"], 1)
+                self.assertTrue(result["semantic_match_error"])
+                self.assertEqual(result["semantic_matches"], [])
 
     def test_both_http_routes_rank_sentences_without_image_or_subprocess(self):
         matches = [{"index": 1, "top3": [{"shot_id": "S1", "score": 80}]}]

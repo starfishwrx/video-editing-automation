@@ -92,13 +92,6 @@ class SinglePassTests(unittest.TestCase):
         self.assertTrue(any("blackdetect" in " ".join(c) and "-filter_complex" not in c
                             for c in self.calls))
 
-    def test_switch_off_keeps_legacy_path(self):
-        with mock.patch.dict(os.environ, {"JY_STABILITY_SINGLE_PASS": "0"}), \
-                self._fake(_stderr(self._points(2.2, 3.6))):
-            stability.find_stable_window("a.mov", 2.0, requested_start=3.0,
-                                         video_duration=10.0, ffmpeg="ffmpeg")
-        self.assertFalse(any("-filter_complex" in c for c in self.calls))
-
 
 if __name__ == "__main__":
     unittest.main()

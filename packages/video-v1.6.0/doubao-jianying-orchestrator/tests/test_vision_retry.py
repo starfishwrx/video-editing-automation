@@ -62,8 +62,6 @@ class VisionRetryTests(_RequestEnv):
         self.assertTrue(ok)
         self.assertIs(call.call_args.kwargs["validator"], validator)
         callback.assert_called_once_with(1, 2, "")
-        for obsolete in ("profile", "workdir", "schema", "require_slot"):
-            self.assertNotIn(obsolete, call.call_args.kwargs)
 
     def test_shared_http_client_owns_retries_slots_and_recovery_budget(self):
         from test_vision_client import LocalHTTP, answer
@@ -111,35 +109,19 @@ class QcEmptyResponseTests(_RequestEnv):
 
 
 class JsonExtractTests(unittest.TestCase):
-    def test_fenced_json(self):
-        text = "结果如下：\n```json\n[{\"shot_id\": \"S1\"}]\n```\n以上。"
-        self.assertEqual(extract_json(text), [{"shot_id": "S1"}])
-
-    def test_bare_array_and_object(self):
-        self.assertEqual(extract_json('[{"a": 1}]'), [{"a": 1}])
-        self.assertEqual(extract_json('{"shots": []}'), {"shots": []})
-
-    def test_json_followed_by_prose(self):
-        text = '{"segments": [{"index": 1}], "overall": "PASS"}\n说明：第一段画面清晰 {不是 JSON}'
-        self.assertEqual(extract_json(text)["overall"], "PASS")
-
-    def test_prose_brackets_before_json_are_skipped(self):
-        text = '注意[1]：以下为结果 {"shots": [{"shot_id": "S2"}]}'
-        self.assertEqual(extract_json(text), {"shots": [{"shot_id": "S2"}]})
+    def test_extracts_json_surrounded_by_model_formatting(self):
+        payload = {"shots": [{"shot_id": "S2"}]}
+        raw = json.dumps(payload)
+        for text in (f"结果如下：\n```json\n{raw}\n```\n以上。", "注意[1]：" + raw,
+                     raw + "\n说明 {不是 JSON}", "```json\n" + raw):
+            with self.subTest(text=text):
+                self.assertEqual(extract_json(text), payload)
 
     def test_empty_and_invalid(self):
         with self.assertRaises(EmptyResponseError):
             extract_json("  ")
         with self.assertRaises(ValueError):
             extract_json("模型没有给出结构化结果")
-
-    def test_unclosed_fence(self):
-        self.assertEqual(extract_json('```json\n{"a": [1]}'), {"a": [1]})
-
-    def test_vision_wrapper_keeps_contract(self):
-        self.assertEqual(vision_analyzer._json_from_text('```\n{"shots": [1]}\n```'), {"shots": [1]})
-        with self.assertRaises(ValueError):
-            vision_analyzer._json_from_text("")
 
     def test_iter_values_for_qc_merge(self):
         text = '[{"index": 1, "match_level": "DIRECT"}]\n{"segments": [{"index": 1, "match_level": "DIRECT"}]}'

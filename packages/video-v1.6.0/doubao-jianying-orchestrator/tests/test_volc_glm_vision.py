@@ -27,18 +27,14 @@ class VolcDirectTests(unittest.TestCase):
         self._env.stop()
         self._tmp.cleanup()
 
-    def test_unset_transport_defaults_to_volc_glm(self):
+    def test_default_and_explicit_vision_routes(self):
         self.assertEqual(vision_analyzer._vision_transport(), "volc_glm")
-        self.assertEqual(vision_analyzer._requested_batch_workers(), 20)
-
-    def test_supported_transport_aliases_resolve_explicitly(self):
         for value, expected in (("", "volc_glm"), ("volc_glm", "volc_glm"),
                                 ("glm", "volc_glm"), ("volc", "volc_glm"),
                                 ("qwen", "qwen"), ("qwen_compatible", "qwen")):
             with self.subTest(value=value):
                 os.environ["JY_VISION_TRANSPORT"] = value
                 self.assertEqual(vision_analyzer._vision_transport(), expected)
-                self.assertEqual(vision_analyzer._requested_batch_workers(), 20)
 
     def test_unsupported_transport_fails_before_http_or_process(self):
         for value in ("codex", "anthropic", "ccswitch", "typo-provider"):
@@ -176,17 +172,3 @@ class VolcDirectTests(unittest.TestCase):
         os.environ["JY_QWEN_BASE_URL"] = "https://other.invalid/v1"
         c = vision_analyzer._vision_cache_key({"product": "test"}, shot)
         self.assertEqual(len({a, b, c}), 3)
-
-    def test_obsolete_profile_environment_does_not_invalidate_observation_keys(self):
-        from orchestrator import phase_timing
-        video = self.root / "video.mp4"
-        video.write_bytes(b"source")
-        shot = {"video": str(video), "source_start": 0, "source_end": 1}
-        scene = {"id": "action", "phases": [{"name": "result", "describe": "visible result"}]}
-        manifest = {"product": "test"}
-        first = (vision_analyzer._vision_cache_key(manifest, shot),
-                 phase_timing._cache_key(shot, scene))
-        with mock.patch.dict(os.environ, {"JY_VISION_PROFILE": "obsolete-local-profile"}):
-            second = (vision_analyzer._vision_cache_key(manifest, shot),
-                      phase_timing._cache_key(shot, scene))
-        self.assertEqual(second, first)

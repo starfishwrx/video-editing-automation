@@ -61,11 +61,6 @@ def samples(n, fps=10):
 
 
 class PairSamplingTests(unittest.TestCase):
-    def test_short_window_unchanged(self):
-        s = samples(300)
-        self.assertEqual(experiment_contract.pair_sample_ids(s, 10, 250),
-                         sorted({round(10 + i * 240 / 7) for i in range(8)}))
-
     def test_long_window_denser_and_bounded(self):
         s = samples(700)
         ids = experiment_contract.pair_sample_ids(s, 0, 680)
@@ -81,24 +76,12 @@ class PairSamplingTests(unittest.TestCase):
         self.assertTrue(set(focus) <= set(ids)); self.assertLessEqual(len(ids), 20)
 
 
-class PairPoolTests(unittest.TestCase):
-    def test_limit_raised_modestly(self):
-        self.assertEqual(experiment_groups.PAIR_LIMIT, 6)
-
-    def test_adjacent_files(self):
-        hint = experiment_contract.adjacency_hint(r"\\nas\a\IMG_0218.MOV", r"\\nas\a\IMG_0219.MOV")
-        self.assertTrue(hint["adjacent"])
-        self.assertFalse(experiment_contract.adjacency_hint(r"\\nas\a\IMG_0218.MOV", r"\\nas\b\IMG_0219.MOV")["adjacent"])
-
-
 class FeedbackScopeTests(unittest.TestCase):
     sentence = {"index": 4, "text": "t", "qc_feedback": {"claim": "t", "observed": "old", "reason": "r",
                 "prior_shot_ids": ["s1"], "same_shot_recut": {"shot_id": "s1", "start": 3.765, "end": 5.4}}}
 
-    def test_same_shot_keeps_recut(self):
+    def test_recut_window_applies_only_to_the_original_shot(self):
         self.assertIs(ai_editor._feedback_for_shot(self.sentence, "s1"), self.sentence)
-
-    def test_other_shot_drops_recut_window(self):
         scoped = ai_editor._feedback_for_shot(self.sentence, "s2")
         self.assertNotIn("same_shot_recut", scoped["qc_feedback"])
         self.assertIn("applies_to", scoped["qc_feedback"])

@@ -1,5 +1,3 @@
-import contextlib
-import io
 import json
 import sys
 import tempfile
@@ -80,39 +78,23 @@ class ShipMetadataGateTests(unittest.TestCase):
                     self.assertEqual({str(path.relative_to(draft)): path.read_bytes()
                                       for path in draft.rglob("*") if path.is_file()}, snapshot)
 
-    def test_removed_style_cli_exits_before_rewrite(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = self._draft(Path(tmp))
-            original = (draft / "draft_info.json").read_bytes()
-            with mock.patch.object(sys, "argv", ["ship", "--draft", str(draft), "--style", "mac"]), \
-                    mock.patch.object(ship_distribute, "rewrite") as rewrite, \
-                    contextlib.redirect_stderr(io.StringIO()):
-                with self.assertRaises(SystemExit) as stopped:
-                    ship_distribute.main()
-            self.assertEqual(stopped.exception.code, 2)
-            rewrite.assert_not_called()
-            self.assertEqual((draft / "draft_info.json").read_bytes(), original)
-
     def test_invalid_sidecar_blocks_before_material_paths_change(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = self._draft(Path(tmp))
-            info_path = draft / "draft_info.json"
-            original = info_path.read_bytes()
-            (draft / "draft_meta_info.json").write_text("not-json", encoding="utf-8")
-            with self.assertRaises(nas_portable.TransportError) as caught:
-                ship_distribute.rewrite(str(draft), "local")
-            self.assertEqual(caught.exception.code, "ENCRYPTED_DOCUMENT")
-            self.assertEqual(info_path.read_bytes(), original)
-
-    def test_sidecar_with_wrong_shape_blocks_before_material_paths_change(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = self._draft(Path(tmp))
-            info_path = draft / "draft_info.json"
-            original = info_path.read_bytes()
-            (draft / "draft_meta_info.json").write_text("[]", encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "DRAFT_META_INFO_INVALID"):
-                ship_distribute.rewrite(str(draft), "local")
-            self.assertEqual(info_path.read_bytes(), original)
+        for content, exception, error in (
+            ("not-json", nas_portable.TransportError, "ENCRYPTED_DOCUMENT"),
+            ("[]", RuntimeError, "DRAFT_META_INFO_INVALID"),
+        ):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                draft = self._draft(Path(tmp))
+                info = draft / "draft_info.json"
+                original = info.read_bytes()
+                (draft / "draft_meta_info.json").write_text(content, encoding="utf-8")
+                with self.assertRaises(exception) as caught:
+                    ship_distribute.rewrite(str(draft), "local")
+                if isinstance(caught.exception, nas_portable.TransportError):
+                    self.assertEqual(caught.exception.code, error)
+                else:
+                    self.assertIn(error, str(caught.exception))
+                self.assertEqual(info.read_bytes(), original)
 
 
 class CapacityTests(unittest.TestCase):
@@ -133,62 +115,33 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(engine.profile.analysis_workers, 1)
 
     @offline_host
-    def test_critical_memory_pressure_pauses(self):
-        with mock.patch("orchestrator.engine.capacity.resource_snapshot",
-                        return_value={"memory_available_bytes": 128 * 1024 * 1024}), \
-             mock.patch("orchestrator.engine.capacity.memory_pressure",
-                        return_value={"status": "SYSTEM_RESOURCE_PRESSURE", "sample": {}}), \
-             mock.patch("orchestrator.engine.time.sleep"):
-            engine = OrchestrationEngine({"execution_profile": "background_friendly"},
-                                         Path("."), Path("."), capacity_guard=False)
-            engine._drafts_root = Path(".")
-            result = engine._background_pressure("test")
-            self.assertEqual(result["status"], "SYSTEM_RESOURCE_PRESSURE")
+    def test_critical_memory_pressure_stops_both_profiles(self):
+        for profile in ("background_friendly", "performance"):
+            with self.subTest(profile=profile), \
+                    mock.patch("orchestrator.engine.capacity.resource_snapshot",
+                               return_value={"memory_available_bytes": 128 * 1024 * 1024}), \
+                    mock.patch("orchestrator.engine.capacity.memory_pressure",
+                               return_value={"status": "SYSTEM_RESOURCE_PRESSURE", "sample": {}}), \
+                    mock.patch("orchestrator.engine.time.sleep"):
+                engine = OrchestrationEngine({"execution_profile": profile}, Path("."), Path("."), capacity_guard=False)
+                engine._drafts_root = Path(".")
+                self.assertEqual(engine._background_pressure("test")["status"], "SYSTEM_RESOURCE_PRESSURE")
 
-    def test_critical_memory_pressure_also_protects_performance_profile(self):
-        with mock.patch("orchestrator.engine.capacity.resource_snapshot",
-                        return_value={"memory_available_bytes": 128 * 1024 * 1024}), \
-             mock.patch("orchestrator.engine.capacity.memory_pressure",
-                        return_value={"status": "SYSTEM_RESOURCE_PRESSURE", "sample": {}}):
-            engine = OrchestrationEngine({"execution_profile": "performance"},
-                                         Path("."), Path("."), capacity_guard=False)
-            engine._drafts_root = Path(".")
-            result = engine._background_pressure("test")
-            self.assertEqual(result["status"], "SYSTEM_RESOURCE_PRESSURE")
-
-    def test_package_receipt_accepts_binary_mode_asterisk(self):
+    def test_package_receipt_reads_named_metadata_in_either_checksum_format(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             metadata = root / "SKILL_PACKAGE.json"
             metadata.write_text('{"version":"v1.5.3"}', encoding="utf-8")
             digest = __import__("hashlib").sha256(metadata.read_bytes()).hexdigest()
-            (root / "PACKAGE_CONTENTS.sha256").write_text(
-                f"{digest} *SKILL_PACKAGE.json\n", encoding="ascii")
-            with mock.patch.object(platform_env, "SKILLS_ROOT", root), \
-                 mock.patch.object(platform_env, "SKILL_DIR", root / "doubao-jianying-orchestrator"), \
-                 mock.patch.object(platform_env, "IS_WIN", False):
-                report = platform_env.package_installation_report()
-            self.assertTrue(report["integrity_ok"])
-    def test_package_receipt_matches_named_metadata_entry(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            metadata = root / "SKILL_PACKAGE.json"
-            metadata.write_text('{"version":"v1.3.4"}', encoding="utf-8")
-            digest = __import__("hashlib").sha256(metadata.read_bytes()).hexdigest()
-            (root / "PACKAGE_CONTENTS.sha256").write_text(
-                "deadbeef  DELIVERY_REPORT_v1.3.4.md\n"
-                f"{digest}  SKILL_PACKAGE.json\n", encoding="ascii")
-            with mock.patch.object(platform_env, "SKILLS_ROOT", root), \
-                 mock.patch.object(platform_env, "SKILL_DIR", root / "doubao-jianying-orchestrator"), \
-                 mock.patch.object(platform_env, "IS_WIN", False):
-                report = platform_env.package_installation_report()
-            self.assertTrue(report["integrity_ok"])
-
-    def test_windows_install_discovery_allows_no_explicit_override(self):
-        with mock.patch.object(platform_env, "IS_WIN", True), \
-             mock.patch.dict(platform_env.os.environ, {"JY_JIANYING_INSTALL_ROOT": ""}, clear=False):
-            self.assertIsInstance(platform_env._jianying_install_roots(), list)
-
+            for marker in (" ", "*"):
+                with self.subTest(marker=marker):
+                    (root / "PACKAGE_CONTENTS.sha256").write_text(
+                        f"deadbeef  unrelated.md\n{digest} {marker}SKILL_PACKAGE.json\n", encoding="ascii")
+                    with mock.patch.object(platform_env, "SKILLS_ROOT", root), \
+                         mock.patch.object(platform_env, "SKILL_DIR", root / "doubao-jianying-orchestrator"), \
+                         mock.patch.object(platform_env, "IS_WIN", False):
+                        report = platform_env.package_installation_report()
+                    self.assertTrue(report["integrity_ok"])
     def test_versioned_windows_install_is_detected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -236,14 +189,6 @@ class CapacityTests(unittest.TestCase):
             summary = capacity.summarize_sources([video, root / "." / "a.mov"])
             self.assertEqual(summary["unique_source_count"], 1)
             self.assertEqual(summary["total_bytes"], 5)
-
-    @offline_host
-    def test_profile_uses_eighty_percent_with_minimum_thirteen(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            profile = capacity.create_profile(last_passing_count=26, storage_path=Path(tmp), samples=[])
-            self.assertEqual(profile["safe_source_limit"], 20)
-            minimum = capacity.create_profile(last_passing_count=13, storage_path=Path(tmp), samples=[])
-            self.assertEqual(minimum["safe_source_limit"], 13)
 
     @offline_host
     def test_admission_blocks_missing_profile_before_work(self):

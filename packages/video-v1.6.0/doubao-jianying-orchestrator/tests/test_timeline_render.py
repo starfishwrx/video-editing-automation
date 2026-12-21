@@ -191,16 +191,15 @@ class TimelineRenderTests(unittest.TestCase):
         rows = [r.split(",") for r in subtitle_ass(t, 160, 240).splitlines() if r.startswith("Dialogue:")]
         self.assertEqual(rows[0][2], rows[1][1])
 
-    def test_literal_ass_control_sequences_are_explicitly_unsupported(self):
-        for text in (r"A\NB", "A{B}"):
-            t = replace(self.t, subtitles=(SubtitleEvent("c", "s", text, 0, 100_000),))
-            with self.subTest(text=text), self.assertRaisesRegex(TimelineError, "LITERAL_ESCAPE_UNSUPPORTED"):
+    def test_ass_rejects_unrepresentable_text_or_duration(self):
+        for text, length, reason in (
+            (r"A\NB", 100_000, "LITERAL_ESCAPE_UNSUPPORTED"),
+            ("A{B}", 100_000, "LITERAL_ESCAPE_UNSUPPORTED"),
+            ("tiny", 800, "BELOW_ASS_TIME_QUANTUM"),
+        ):
+            t = replace(self.t, subtitles=(SubtitleEvent("c", "s", text, 101, length),))
+            with self.subTest(text=text), self.assertRaisesRegex(TimelineError, reason):
                 subtitle_ass(t, 160, 240)
-
-    def test_subtitle_below_ass_time_quantum_is_explicitly_unsupported(self):
-        t = replace(self.t, subtitles=(SubtitleEvent("c", "s", "tiny", 101, 800),))
-        with self.assertRaisesRegex(TimelineError, "BELOW_ASS_TIME_QUANTUM"):
-            subtitle_ass(t, 160, 240)
 
     def test_between_frame_source_start_uses_first_real_frame_inside_window(self):
         frames = [{"pts_us": round(n * 1_000_000 / 60)} for n in range(150)]

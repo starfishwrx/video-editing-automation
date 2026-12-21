@@ -575,14 +575,6 @@ class ProductionPlaybackTests(unittest.TestCase):
         self.assertFalse(solution.ok)
         self.assertEqual(solution.detail['speed_max'], 3)
 
-    def test_old_receipt_at_realtime_remains_usable_without_changing_visual_identity(self):
-        self.plan['rows'][0]['parts'][0]['shot_id'] = 'short'
-        item = editor.match_manifest(self.manifest, {**self.analysis, 'ai_editor_plan': self.plan})['segments'][0]
-        item['speed_range_override'] = [.85, 20]
-        item['ai_selection']['speed_range_override'] = [.85, 20]
-        item['ai_selection'].pop('playback_policy_version')
-        self.assertTrue(contract.validate_segment_receipt(item)['ok'])
-
     def test_actual_duration_cannot_hide_high_speed_with_a_forged_number(self):
         issues = playback.conflicts(start_us=0, end_us=10_000_000, target_us=1_000_000,
                                     speed=1, observation=process())

@@ -1,4 +1,3 @@
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -59,17 +58,6 @@ class VisualGovernanceRulesTest(unittest.TestCase):
         ok, reason = demo_actions.cta_quantity_eligible(multi, "便宜又大碗值得囤")
         self.assertTrue(ok)
         self.assertEqual(reason, "VISIBLE_MULTI_PACK_OR_QUANTITY")
-
-    def test_policy_records_24_as_cap_not_fixed_count(self):
-        policy = json.loads(
-            (ROOT / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        matching = policy["matching"]
-        self.assertEqual(matching["max_final_materials"], 24)
-        self.assertTrue(matching["max_is_not_fixed_count"])
-        self.assertTrue(matching["degraded_never_steals_direct"])
 
     def test_variant_rotation_only_applies_within_near_tied_same_tier(self):
         rows = [

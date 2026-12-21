@@ -72,14 +72,6 @@ class CatalogRetrievalPageTest(unittest.TestCase):
         self.assertEqual(receipt["ids"], ["s0/1", "s1/1"])
         self.assertEqual(len(receipt["attempts"]), 2)
 
-    def test_prior_wrapper_native_ids_remain_compatible(self):
-        def model(prompt, path):
-            page = json.loads(prompt.rsplit("\n", 1)[-1])
-            return {"ids": [page[-1]["fact"]["id"]]}
-
-        selected = self.call(model)
-        self.assertEqual([e["fact"]["id"] for e in selected], ["s1/1", "s3/1", "s5/1"])
-
     def test_provider_failure_does_not_become_fallback(self):
         model = mock.Mock(side_effect=RuntimeError("vision request failed [BALANCE]"))
         with self.assertRaisesRegex(RuntimeError, "BALANCE"):

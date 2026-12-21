@@ -26,29 +26,6 @@ class WeipinVoiceGapTests(unittest.TestCase):
             self.assertEqual("pad_pack" in rulepack.apply_manifest_defaults(task)["rulepack"]["versions"], expected)
         self.assertTrue(rulepack.is_sheet_pad({"script": "贴在内裤上的卫生巾"}))
 
-    def test_weipin_voice_has_no_tail_pad(self):
-        rules = rulepack.load("weipin")
-        self.assertEqual(rules["versions"]["weipin"], rulepack._read_rules("weipin")["version"])
-        self.assertEqual(rules["voice"]["tempo"], 1.2)
-        self.assertEqual(rules["voice"]["max_gap_frames"], 1)
-        self.assertEqual(rulepack.gap_tail_pad_s(1, fps=30), 0.0)
-        out = rulepack.apply_manifest_defaults({"product": "夜用卫生巾"})
-        self.assertEqual(out["tail_pad_s"], 0.0)
-        self.assertEqual(out["voice_tempo"], 1.2)
-        self.assertEqual(out["rulepack"]["voice_max_gap_frames"], 1)
-
-    def test_other_categories_use_global_no_gap(self):
-        out = rulepack.apply_manifest_defaults({"product": "湿厕纸"})
-        self.assertEqual(out["tail_pad_s"], 0.0)
-        self.assertEqual(out["rulepack"]["voice_max_gap_frames"], 1)
-        general = rulepack.apply_manifest_defaults({"product": "未知商品"})
-        self.assertEqual(general["tail_pad_s"], 0.0)
-        self.assertEqual(general["rulepack"]["voice_max_gap_frames"], 1)
-
-    def test_explicit_tail_pad_still_wins(self):
-        out = rulepack.apply_manifest_defaults({"product": "夜用卫生巾", "tail_pad_s": 0.1})
-        self.assertEqual(out["tail_pad_s"], 0.1)
-
 
 STATIC = {"shot_id": "pk1", "video": "D:/m/pack.mp4", "source_start": 0.0, "source_end": 10.0,
           "material_duration_us": 20 * US, "duration": 10.0, "status": "ready_for_matching",
@@ -91,21 +68,6 @@ class TearPackKeywordTests(unittest.TestCase):
     def test_product_name_is_not_a_hygiene_claim(self):
         self.assertIsNone(rulepack.scene_for(self.RULES, "这款卫生巾真的好用", STATIC))
         self.assertFalse(rulepack.text_hits_scene(self.SCENE, "姐妹们囤卫生巾"))
-
-    def test_sealed_pack_is_static_not_tear(self):
-        self.assertFalse(rulepack.shot_has_visual(self.SCENE, STATIC))
-        self.assertTrue(rulepack.static_pack_shot(self.SCENE, STATIC))
-        self.assertTrue(rulepack.shot_has_visual(self.SCENE, TEAR))
-        self.assertTrue(rulepack.shot_extends(self.SCENE, TEAR))
-        self.assertFalse(rulepack.static_pack_shot(self.SCENE, TEAR))
-
-    def test_followup_after_static_pack(self):
-        self.assertIs(rulepack.followup_scene(self.RULES, "每包都是密封的", STATIC), self.SCENE)
-        self.assertIsNone(rulepack.followup_scene(self.RULES, "每包都是密封的", TEAR))
-        self.assertIsNone(rulepack.followup_scene(self.RULES, "真的很好用", STATIC))
-        self.assertIs(rulepack.followup_scene(self.RULES, "真的很好用", STATIC, STATIC), self.SCENE)
-        self.assertIs(rulepack.followup_scene(self.RULES, "不含荧光剂甲醛", STATIC, STATIC),
-                      self.SCENE)
 
 
 class TearPackApplyTests(unittest.TestCase):
@@ -246,13 +208,6 @@ class TearPackGroupTests(unittest.TestCase):
         return [{"text": t, "video": "D:/m/a.mp4", "temporary_shot_id": "s1",
                  "audio_duration_us": int(s * US)} for t, s in lines]
 
-    def test_tear_pack_rule_has_group_config(self):
-        scene = next(s for s in self.RULES["scenes"] if s["id"] == "tear_pack")
-        self.assertEqual(scene["group_bridge"], 1)
-        self.assertEqual(scene["group_min_s"], 2.5)
-        self.assertEqual(scene["group_extend_max"], 2)
-        self.assertEqual(scene["group_max"], 3)
-
     def test_consecutive_unpack_sentences_form_one_group(self):
         segments = self._script([("独立包装更方便", 1.5), ("撕开就能取出", 1.4),
                                  ("百分百的纯棉面层", 1.3)])
@@ -320,11 +275,6 @@ class TearPackGroupTests(unittest.TestCase):
 
 class ShotLabelRecognitionTests(unittest.TestCase):
     RULES = rulepack.load("weipin")
-
-    def test_analysis_rules_cover_human_sellpoints(self):
-        texts = " ".join(rulepack.prompt_rules({"category": "weipin"}, "analysis"))
-        for needle in ("抚摸面层", "弹力腰围", "立体护边", "超薄", "多片展开", "荧光测试"):
-            self.assertIn(needle, texts, needle)
 
     def test_annotate_from_description_not_path(self):
         waist = {
@@ -406,16 +356,6 @@ class ShotLabelRecognitionTests(unittest.TestCase):
         rulepack.annotate_shot_labels(shot, self.RULES)
         self.assertNotIn("腰腹卖点", shot.get("evidence_tags") or [])
         self.assertNotIn("腰腹卖点", (shot.get("shot_label_sources") or {}))
-
-    def test_scene_rules_force_waist_and_sheet_count(self):
-        pack = {"description": "手持包装", "action": "举起"}
-        waist_shot = {"description": "拉伸弹力腰围", "evidence_tags": ["腰腹卖点", "弹力腰围"]}
-        self.assertEqual(rulepack.scene_for(self.RULES, "加高加宽的弹力腰围", pack)["id"],
-                         "waist_band")
-        self.assertTrue(rulepack.shot_has_visual(
-            next(s for s in self.RULES["scenes"] if s["id"] == "waist_band"), waist_shot))
-        self.assertEqual(rulepack.scene_for(self.RULES, "每包里面有4片", pack)["id"],
-                         "sheet_count")
 
 
 class SubtitleDefaultTests(unittest.TestCase):

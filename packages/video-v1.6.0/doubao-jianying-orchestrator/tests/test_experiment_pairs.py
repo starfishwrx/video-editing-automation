@@ -41,15 +41,17 @@ class PairHintTests(unittest.TestCase):
             self.assertFalse(pairs[0]['hint']['acceptance_evidence'])
             self.assertIsNone(result['rows'][0]['selected'])
 
-    def test_adjacent31and32_are_only_retrieval_hints(self):
-        for a,b in [('material31.mp4','material32.mp4'),('31.MOV','32.MOV'),
-                    ('2026_10_21_16_46_IMG_3431.MOV','2026_10_21_16_49_IMG_3432.MOV')]:
-            hint=adjacency_hint(a,b);self.assertTrue(hint['adjacent']);self.assertFalse(hint['acceptance_evidence'])
-
-    def test_ranking_keeps_nonadjacent_candidates_and_prefers_adjacent(self):
-        rows=rank_pairs(['IMG_0031.MOV'],['IMG_0100.MOV','IMG_0033.MOV','IMG_0032.MOV'])
-        self.assertEqual([r['verification']for r in rows],['IMG_0032.MOV','IMG_0033.MOV','IMG_0100.MOV'])
-        self.assertFalse(adjacency_hint('dirA/31.mp4','dirB/32.mp4')['adjacent'])
+    def test_adjacent_filenames_rank_candidates_but_do_not_certify_them(self):
+        for a, b in (("material31.mp4", "material32.mp4"),
+                     ("2026_10_21_16_46_IMG_3431.MOV", "2026_10_21_16_49_IMG_3432.MOV"),
+                     (r"\\nas\a\IMG_0218.MOV", r"\\nas\a\IMG_0219.MOV")):
+            with self.subTest(a=a):
+                hint = adjacency_hint(a, b)
+                self.assertTrue(hint["adjacent"])
+                self.assertFalse(hint["acceptance_evidence"])
+        self.assertFalse(adjacency_hint(r"\\nas\a\31.MOV", r"\\nas\b\32.MOV")["adjacent"])
+        rows = rank_pairs(["IMG_0031.MOV"], ["IMG_0100.MOV", "IMG_0033.MOV", "IMG_0032.MOV"])
+        self.assertEqual([r["verification"] for r in rows], ["IMG_0032.MOV", "IMG_0033.MOV", "IMG_0100.MOV"])
 
     def test_adjacent_files_with_conflicting_experiments_cannot_pass(self):
         row=observation();row['comparisons']['setup']['status']='conflict'
@@ -132,14 +134,16 @@ class PairApplicationTests(unittest.TestCase):
         self.base.origins=[]
         with self.assertRaisesRegex(ValueError,'ORIGIN_UNKNOWN'):self.apply()
 
-    def test_swapped_members_cannot_reuse_original_review(self):
-        a,b=self.evidence['members']
-        a['samples'],b['samples']=b['samples'],a['samples']
-        with self.assertRaisesRegex(ValueError,'REVIEW_INPUT_CHANGED'):self.apply()
-
-    def test_consistently_shifted_window_and_visible_frames_need_new_review(self):
-        self.evidence['members'][0].update(window_frame_ids=[3,23],visible_frame_ids=[3,6,9,12,14,17,20,23])
-        with self.assertRaisesRegex(ValueError,'REVIEW_INPUT_CHANGED'):self.apply()
+    def test_changed_sample_or_window_invalidates_the_pair_review(self):
+        for change in ("swapped samples", "shifted window"):
+            with self.subTest(change=change), patch.object(self, "evidence", deepcopy(self.evidence)):
+                a, b = self.evidence["members"]
+                if change == "swapped samples":
+                    a["samples"], b["samples"] = b["samples"], a["samples"]
+                else:
+                    a.update(window_frame_ids=[3, 23], visible_frame_ids=[3, 6, 9, 12, 14, 17, 20, 23])
+                with self.assertRaisesRegex(ValueError, "REVIEW_INPUT_CHANGED"):
+                    self.apply()
 
 
 if __name__=='__main__':unittest.main()

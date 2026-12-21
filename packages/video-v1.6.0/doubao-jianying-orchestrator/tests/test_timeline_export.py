@@ -56,15 +56,13 @@ class HeadlessPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(TimelineError, "FORMAL_EXPORT_NOT_IMPLEMENTED"):
             headless_plan(self.t, "review", self.font)
 
-    def test_layout_is_not_silently_dropped(self):
-        t = replace(self.t, videos=(replace(self.t.videos[0], layout=VideoLayout(scale=1.1)),))
-        with self.assertRaisesRegex(TimelineError, "LAYOUT"):
-            self.plan(t)
-
-    def test_unsupported_audio_processing_is_not_silently_dropped(self):
-        t = replace(self.t, audios=(replace(self.t.audios[0], fade_in_us=10000), *self.t.audios[1:]))
-        with self.assertRaisesRegex(TimelineError, "AUDIO_CAPABILITY"):
-            self.plan(t)
+    def test_export_refuses_unsupported_picture_or_sound_effects(self):
+        for timeline, reason in (
+            (replace(self.t, videos=(replace(self.t.videos[0], layout=VideoLayout(scale=1.1)),)), "LAYOUT"),
+            (replace(self.t, audios=(replace(self.t.audios[0], fade_in_us=10000), *self.t.audios[1:])), "AUDIO_CAPABILITY"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(TimelineError, reason):
+                self.plan(timeline)
 
     def test_empty_subtitles_do_not_create_an_unexpected_track(self):
         self.assertEqual([t["name"] for t in self.plan(replace(self.t, subtitles=()))["tracks"]],

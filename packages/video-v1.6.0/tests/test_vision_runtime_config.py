@@ -5,7 +5,6 @@ import io
 import json
 import os
 import sys
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -61,22 +60,6 @@ class VisionRuntimeConfigTests(unittest.TestCase):
             diagnosis.assert_called_once()
             saved = json.loads((root / "report/last_result.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["status"], "UI_ACCEPTANCE_PENDING")
-
-    def test_build_does_not_choose_a_model_from_a_retired_profile(self):
-        for route, expected in (("volc_glm", "glm-5.3-flash"), ("qwen", "explicit-qwen")):
-            with self.subTest(route=route), tempfile.TemporaryDirectory() as directory, \
-                 patch.dict(os.environ, {
-                     "JY_VISION_TRANSPORT": route, "JY_VISION_MODEL": "",
-                     "JY_VISION_PROFILE": "aijws", "JY_QWEN_MODEL": "explicit-qwen",
-                     "JY_TASK_DEADLINE_TS": "", "JY_TASK_DEADLINE_EPOCH": "",
-                 }), patch.object(worker, "log"), \
-                 patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as build:
-                result = worker.run_build({}, Path(directory) / "report", "fixture", timeout=10)
-                self.assertEqual(result["rc"], 0)
-                child_env = build.call_args.kwargs["env"]
-                self.assertEqual(child_env["JY_VISION_MODEL"], "")
-                with patch.dict(os.environ, child_env, clear=True):
-                    self.assertEqual(vision_config.model(), expected)
 
     def test_default_and_qwen_identity_ignore_obsolete_profile(self):
         for transport, model in (("volc", "glm-5.3-flash"), ("qwen_compatible", "test-qwen")):

@@ -758,42 +758,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         self.fixture.video.write_bytes(b"original changed")
         self.assertFalse(ai_editor_qc.source_matches_receipt(str(staged), expected))
 
-    def test_worker_accepts_new_receipts_without_legacy_fields(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        import batch_worker
-        ok, message = batch_worker.validate_visual_match(self.report)
-        self.assertTrue(ok, message)
-        self.match["segments"][0]["ai_selection"]["observation"] = ""
-        (self.report / "shot_match_report.json").write_text(json.dumps(self.match), encoding="utf-8")
-        ok, message = batch_worker.validate_visual_match(self.report)
-        self.assertFalse(ok, message)
-
-    def test_worker_validates_both_rule_and_ai_parts_of_mixed_preview(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        import batch_worker
-        rule_video = self.root / "rule.mp4"
-        rule_video.write_bytes(b"rule source")
-        rule_shot = {**self.fixture.shot, "shot_id": "rule", "video": str(rule_video),
-                     "status": "ready_for_matching", "description": "产品展示"}
-        rule = {"text": "产品展示", "claim_text": "产品展示", "selection_mode": "auto_top1",
-                "temporary_shot_id": "rule", "video": str(rule_video), "source_start": 0.0,
-                "duration": 2.0, "visual_description": "产品展示", "degraded_no_match": True}
-        self.match["selection_mode"] = "rule_then_ai"
-        self.match["manifest"].update(selection_mode="rule_then_ai", delivery_mode="preview")
-        self.match["segments"].append(rule)
-        self.match["manifest"]["segments"] = self.match["segments"]
-        self.match["accepted_shots"] = [self.segment["temporary_shot_id"], "rule"]
-        self.write_reports()
-        ai_shot = {**self.fixture.shot, "description": "已复核的产品展示"}
-        (self.report / "shot_candidates.json").write_text(json.dumps({"shots": [ai_shot, rule_shot],
-                                                                      "vision_analysis": {"errors": []}}), encoding="utf-8")
-        ok, message = batch_worker.validate_visual_match(self.report)
-        self.assertTrue(ok, message)
-        self.match["segments"][0]["ai_selection"]["observation"] = ""
-        (self.report / "shot_match_report.json").write_text(json.dumps(self.match), encoding="utf-8")
-        ok, message = batch_worker.validate_visual_match(self.report)
-        self.assertFalse(ok, message)
-
 
 if __name__ == "__main__":
     unittest.main()

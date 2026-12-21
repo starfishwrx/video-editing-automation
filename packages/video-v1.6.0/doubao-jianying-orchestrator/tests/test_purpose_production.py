@@ -100,13 +100,13 @@ class PurposeEvidenceTests(unittest.TestCase):
         timeline,event,metadata=self.tail_fixture(count=7)
         with self.assertRaisesRegex(TimelineError,"REPEATED"):
             _frame_plan(timeline,event,metadata,allow_real_tail=True)
-    def test_real_time_display_uses_actual_frame_without_changing_duration(self):
-        self.assertEqual(display_start(17001,850952,[0,16667,33333,50000],1000000),16667)
-        self.assertEqual(display_start(10001,850952,[0,16667,33333,50000],1000000),16667)
+    def test_display_snaps_to_real_frame_only_when_duration_fits(self):
+        frames = [0, 16667, 33333, 50000]
+        for start in (17001, 10001):
+            self.assertEqual(display_start(start, 850952, frames, 1000000), 16667)
+        with self.assertRaisesRegex(ValueError, "INFEASIBLE"):
+            display_start(50000, 1000000, frames, 1000000)
 
-    def test_display_alignment_cannot_jump_or_run_past_source_end(self):
-        with self.assertRaisesRegex(ValueError,"INFEASIBLE"):
-            display_start(50000,1000000,[0,16667,33333,50000],1000000)
     def binding_fixture(self, raw):
         voice=Path(raw)/"voice.wav";voice.write_bytes(b"original audio")
         manifest={"task_id":"fixture","product":"fixture","category":"fixture","full_script":"原文",
@@ -187,15 +187,13 @@ class PurposeEvidenceTests(unittest.TestCase):
                 app.repair_selection({}, {},{}, {},None,root)
             self.assertEqual((root/"selection.json").read_text(encoding="utf-8"),"original")
 
-    def test_unverifiable_claim_never_becomes_supported(self):
-        with self.assertRaisesRegex(ValueError,"UNVERIFIABLE"):
-            vision.check_results([{"id":"c1","status":"supported","observed":"all day"}],
-                [{"id":"c1","type":"unverifiable"}])
-
-    def test_unknown_check_id_is_rejected(self):
-        with self.assertRaisesRegex(ValueError,"IDENTITY"):
-            vision.check_results([{"id":"another","status":"uncertain","observed":"unknown"}],
-                [{"id":"c1","type":"display"}])
+    def test_review_rejects_unsupported_claim_or_unknown_identity(self):
+        for item, kind, error in (
+            ({"id": "c1", "status": "supported", "observed": "all day"}, "unverifiable", "UNVERIFIABLE"),
+            ({"id": "another", "status": "uncertain", "observed": "unknown"}, "display", "IDENTITY"),
+        ):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, error):
+                vision.check_results([item], [{"id": "c1", "type": kind}])
 
     def test_partial_support_is_not_complete_coverage(self):
         self.assertEqual(vision.check_results([
@@ -203,23 +201,15 @@ class PurposeEvidenceTests(unittest.TestCase):
             {"id":"c2","status":"uncertain","observed":"no breathing test"}],
             [{"id":"c1","type":"display"},{"id":"c2","type":"action_result"}]),["c1"])
 
-    def test_phase_fit_keeps_action_and_result_original_speed(self):
-        request={"segment_us":3_000_000,"require_action":True,"require_result":True}
-        result=selection.fit(observed(),{"source_start":0,"source_end":5},request)
-        self.assertTrue(result["ok"])
-        self.assertEqual([p["speed"] for p in result["parts"]],[1,2,1])
-
-    def test_speed_ceiling_cannot_hide_conflict(self):
-        result=selection.fit(observed(),{"source_start":0,"source_end":5},
-            {"segment_us":2_100_000,"require_action":True,"require_result":True})
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["reason"],"DURATION_FIT_CONFLICT")
-
-    def test_time_sensitive_process_is_not_accelerated(self):
-        row=observed();row["time_sensitive"]=True
-        result=selection.fit(row,{"source_start":0,"source_end":5},
-            {"segment_us":3_000_000,"require_action":True,"require_result":True})
-        self.assertFalse(result["ok"])
+    def test_fit_respects_protected_phases_and_speed_cap(self):
+        source = {"source_start": 0, "source_end": 5}
+        request = {"segment_us": 3_000_000, "require_action": True, "require_result": True}
+        result = selection.fit(observed(), source, request)
+        self.assertEqual([p["speed"] for p in result["parts"]], [1, 2, 1])
+        shorter = selection.fit(observed(), source, {**request, "segment_us": 2_100_000})
+        self.assertEqual(shorter["reason"], "DURATION_FIT_CONFLICT")
+        sensitive = {**observed(), "time_sensitive": True}
+        self.assertFalse(selection.fit(sensitive, source, request)["ok"])
 
     def test_accelerated_key_action_is_rejected(self):
         row=observed();row["phases"][0]["can_speed"]=True

@@ -175,6 +175,7 @@ class PaperSelectionTests(unittest.TestCase):
         for ids, reason in ((["unknown"], "PAPER_CANDIDATE_NOT_READY"),
                             (["preferred", "preferred"], "PAPER_REPLAY_REQUEST_INVALID"),
                             ([], "PAPER_REPLAY_REQUEST_INVALID"),
+                             ([["preferred"]], "PAPER_REPLAY_REQUEST_INVALID"),
                             (["a", "b", "c", "d"], "PAPER_REPLAY_REQUEST_INVALID")):
             with self.subTest(ids=ids):
                 self.request["candidate_ids"] = ids
@@ -198,24 +199,10 @@ class PaperSelectionTests(unittest.TestCase):
             self.replay(analysis={"shots": [self.shots["preferred"], duplicate]},
                         reviewer=lambda *args: self.fail("Ambiguous shot identity reached review"))
 
-    def test_unhashable_candidate_identifier_is_a_request_error(self):
-        self.request["candidate_ids"] = [["preferred"]]
-        with self.assertRaisesRegex(ValueError, "PAPER_REPLAY_REQUEST_INVALID"):
-            self.replay(reviewer=lambda *args: self.fail("Malformed ID reached review"))
-
-    def test_status_only_or_incomplete_responses_cannot_create_selection(self):
-        values = [{"status": "PASS"}, {"verdict": "matched"},
-                  {"verdict": "uncertain"}, {"verdict": "mismatch"}]
-        for value in values:
+    def test_incomplete_or_malformed_review_never_certifies_a_shot(self):
+        for value in ({"status": "PASS"}, {"verdict": "matched"}, {"verdict": "uncertain"}, None, [], "PASS"):
             with self.subTest(value=value):
                 self.assert_unresolved(self.replay(reviewer=lambda *args: copy.deepcopy(value)))
-
-    def test_nondictionary_review_response_is_isolated_as_uncertified(self):
-        for value in (None, [], "PASS", True):
-            with self.subTest(value=value):
-                result = self.replay(reviewer=lambda *args: value)
-                self.assert_unresolved(result)
-                self.assertEqual(result["rows"][0]["candidates"][0]["plan"]["reason"], "REVIEW_UNCERTIFIED")
 
     def test_bad_candidate_response_does_not_discard_a_valid_alternative(self):
         self.request["candidate_ids"] = ["exception", "preferred"]
@@ -240,25 +227,19 @@ class PaperSelectionTests(unittest.TestCase):
             with self.subTest(alteration=alteration):
                 self.assert_unresolved(self.replay(reviewer=review))
 
-    def test_require_action_prevents_passing_a_display_only_observation(self):
-        def review(manifest, request, shot, directory):
-            row = self.observation(shot)
-            row["phases"][0]["kind"] = "display"
-            return row
-        result = self.replay(reviewer=review)
-        self.assert_unresolved(result)
-        self.assertEqual(result["rows"][0]["candidates"][0]["error"], "PAPER_REVIEW_KEY_ACTION_MISSING")
-
-    def test_require_result_rejects_action_without_a_visible_result_phase(self):
+    def test_display_alone_cannot_replace_required_action_or_result(self):
         self.request["require_result"] = True
-        def review(manifest, request, shot, directory):
-            row = self.observation(shot)
-            row["phases"][-1]["kind"] = "display"
-            return row
-        result = self.replay(reviewer=review)
-        self.assert_unresolved(result)
-        self.assertEqual(result["rows"][0]["candidates"][0]["error"], "PAPER_REVIEW_RESULT_MISSING")
         self.assertEqual(self.replay()["status"], "SELECTION_READY")
+        for phase, error in ((0, "PAPER_REVIEW_KEY_ACTION_MISSING"), (-1, "PAPER_REVIEW_RESULT_MISSING")):
+            def review(manifest, request, shot, directory):
+                row = self.observation(shot)
+                row["phases"][phase]["kind"] = "display"
+                return row
+
+            with self.subTest(phase=phase):
+                result = self.replay(reviewer=review)
+                self.assert_unresolved(result)
+                self.assertEqual(result["rows"][0]["candidates"][0]["error"], error)
 
     def test_review_region_hint_is_reobserved_and_cannot_escape_cached_scene(self):
         self.request["candidate_windows"] = {"preferred": {"start": 500_000, "end": 5_500_000}}

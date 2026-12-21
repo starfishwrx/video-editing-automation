@@ -32,7 +32,9 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 范围不确定或涉及共享接口时使用全量。失败后先定向验证修复；最终是否重跑全量由新增改动范围决定。
 
-只检查源码字符串、文档数字、重复文件存在性且已有行为覆盖的用例可删除。优先验证实际调用、生成结果与应拦住的输入。动作／结果证据、完整口播、正式交付、NAS路径与恢复等测试继续保留，不为减少统计数删掉不同失败边界。
+按实际故障决定测试去留。只复述配置、模拟已退出执行链的内部函数或重复相同结果的用例可以删除。同一行为的多种输入可用 `subTest` 共用断言，失败时标出具体输入。会写文件或修改计划的样例需要独立数据。若失败阶段或恢复动作不同，分别验证。
+
+例如，选镜规则变化和口播间隙超限都应进入冻结配音恢复，两种输入在 `tests/test_selection_stage_resume.py` 中共用阶段断言。调度器是否允许再次建稿由 `tests/test_scheduled_pipeline.py` 验证。预览、质检和正式交付还需分别检查实际结果。
 
 ## 1. 完整离线回归（跨模块／门禁／发版）
 
@@ -63,6 +65,8 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 ## 2. 定向回归（小改动默认）
 
+任务验收和草稿包校验集中在 `tests/test_production_eval.py`。队列与验收模块的导入边界在 `tests/test_modular_architecture.py`。纸品逐句审看结论与回执的对应关系在编排器 `test_ai_editor.py` 中验证，预设的审看结论只能验证程序如何处理判断。
+
 模块边界检查：活包根运行 `uv run --frozen python -X utf8 -m tools.check_architecture`。`tests/test_modular_architecture.py` 验证旧/新导入共享状态、纯合同不加载引擎、中文空格路径副本资源、独立文件加载规则与反向依赖拒绝。`test_closed_loop_entrypoints.py` 覆盖两个旧入口、任意 cwd、importlib 独立命名空间、非 PASS、预览转正式和四项当前证据拦截；`test_queue_contracts.py` 与编排器 `test_media_boundary.py` 覆盖抽出的任务合同和媒体操作。新模块必须进入全新解压包后仍能运行。
 
 | 改动面 | 可先跑 |
@@ -72,7 +76,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 | 阶段恢复／环境检查 | `test_task_control.py`、`test_default_headless.py`；覆盖成功阶段串接、匹配提前失败、旧任务/文案/来源拒绝和env退出码 |
 | 音频运行资源／干净拉取 | 编排器 `test_runtime_catalogs.py`、包级 `test_runtime_resources.py` 和 `test_release_version.py`；真实名称／倍速、缺表坏表阻断、Git 已跟踪文件或解压库存冷启动、私有缓存排除 |
 | AI选镜 | `test_ai_editor*.py`、`test_selection_recovery.py`；至少一个具体卖点/未覆盖项、小窗重新观察、只改失败句；涉及卖点证据时加 `test_visual_qc_response_contract.py` |
-| 选镜阶段续跑 | 包级 `test_selection_stage_resume.py`、`test_queue_contracts.py`；原配音/句长不变，输入变化、过程打断和预算耗尽不回到完整build，选镜后超时保留匹配 |
+| 选镜阶段续跑 | 包级 `test_selection_stage_resume.py`、`test_queue_contracts.py`、`test_scheduled_pipeline.py` 和编排器 `test_task_control.py`。检查原配音和句长、输入变化、预算耗尽与已有匹配的恢复 |
 | 时间窗求解 | `test_timing_contract.py`；纸品动作另加 `test_paper_action_windows.py` |
 | 草稿交付 / 媒体路径 | `test_draft_delivery.py` |
 | 安装面诊断 | `test_delivery_runtime.py`；覆盖默认交付范围兼容、全库存同版本漂移、缺候选文件、坏库存及解析后路径逃逸；不加载生产模块 |

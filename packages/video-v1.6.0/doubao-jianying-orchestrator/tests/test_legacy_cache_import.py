@@ -45,17 +45,17 @@ class LegacyCacheImportTest(unittest.TestCase):
             self.run_import()
         self.assertFalse(self.cache.exists())
 
-    def test_changed_source_window_or_protocol_never_imports(self):
+    def test_rejects_unrelated_sources_or_changed_identity(self):
+        original = self.prior["material_sources"]
+        other = self.root / "other.mp4"
+        other.write_bytes(b"other")
+        self.prior["material_sources"] = [str(other)]
+        self.assertEqual(self.run_import()["rejected"], 1)
+        self.prior["material_sources"] = original
         self.video.write_bytes(b"changed source bytes")
         self.assertEqual(self.run_import()["rejected"], 1)
         self.row["analysis_cache_key"] = vision._vision_cache_key(self.prior, self.row)
         self.current["sku"] = "different-sku"
-        self.assertEqual(self.run_import()["rejected"], 1)
-
-    def test_source_must_also_belong_to_prior_task(self):
-        other = self.root / "other.mp4"
-        other.write_bytes(b"other")
-        self.prior["material_sources"] = [str(other)]
         self.assertEqual(self.run_import()["rejected"], 1)
 
     def test_relative_sources_use_each_manifest_directory(self):

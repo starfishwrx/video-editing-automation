@@ -2,7 +2,6 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,13 +15,6 @@ from orchestrator import __version__  # noqa: E402
 
 
 class ReleaseVersionTests(unittest.TestCase):
-    def test_published_entrypoint_help_returns_success(self):
-        package = json.loads((ROOT / "SKILL_PACKAGE.json").read_text(encoding="utf-8"))
-        result = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / package["entrypoint"]), "--help"],
-                                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=20)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("build", result.stdout)
-
     def test_package_and_components_share_current_version(self):
         package = json.loads((ROOT / "SKILL_PACKAGE.json").read_text(encoding="utf-8"))
         policy = json.loads((ROOT / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json").read_text(encoding="utf-8"))

@@ -220,14 +220,9 @@ class VisualQcResponseContractTests(unittest.TestCase):
         result, _, _, _ = self.run_main([response([judgment(confidence=0.01)])])
         self.assertEqual(result["status"], "PASS")
 
-    def test_boolean_only_never_becomes_direct(self):
+    def test_positive_judgment_requires_complete_consistent_evidence(self):
         result = self.assert_blocked({"segments": [{"index": 1, "visual_ok": True}]})
         self.assertEqual(result["model_review"][0]["match_level"], "INSUFFICIENT_EVIDENCE")
-
-    def test_zero_confidence_empty_observation_reproduction(self):
-        self.assert_blocked(response([judgment(confidence=0, observed="", reason="")]))
-
-    def test_required_fields_and_response_version_are_enforced(self):
         for key in ("match_level", "visual_ok", "observed", "reason", "confidence"):
             with self.subTest(missing=key):
                 row = judgment()
@@ -236,16 +231,14 @@ class VisualQcResponseContractTests(unittest.TestCase):
         for version in (None, "chatcut-visual-qc-v2", 3):
             with self.subTest(version=version):
                 self.assert_blocked(response(response_version=version))
+        self.assert_blocked(response([judgment(visual_ok=False)]))
+        self.assert_blocked(response([judgment(match_level="PASS")]))
+        self.assert_blocked(response(overall="SUCCESS"))
 
     def test_invalid_confidences_never_pass(self):
         for confidence in (0, -0.1, 1.1, float("nan"), float("inf"), float("-inf"), True, "0.9", None):
             with self.subTest(confidence=confidence):
                 self.assert_blocked(response([judgment(confidence=confidence)]))
-
-    def test_invalid_positive_judgment_and_overall_are_uncertified(self):
-        self.assert_blocked(response([judgment(visual_ok=False)]))
-        self.assert_blocked(response([judgment(match_level="PASS")]))
-        self.assert_blocked(response(overall="SUCCESS"))
 
     def test_old_explicit_mismatch_is_preserved_even_with_bad_fields(self):
         for level in ("MISMATCH", "FAIL"):

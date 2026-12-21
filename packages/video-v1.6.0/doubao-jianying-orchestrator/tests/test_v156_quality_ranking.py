@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from test_v156_selection_feedback import analysis, manifest, shot
-from orchestrator import rulepack, scene_rules, semantic_gate, shot_analyzer as sa, usage_ledger
+from orchestrator import scene_rules, semantic_gate, shot_analyzer as sa, usage_ledger
 
 
 class EvidenceOrderTests(unittest.TestCase):
@@ -22,22 +22,17 @@ class EvidenceOrderTests(unittest.TestCase):
                             action="展示纸张纹理", object="纸张", result="纹理可见",
                             visual_tags=["材质特写"], evidence_tags=["材质特写"])
 
-    def test_lower_semantic_exact_candidate_is_not_evicted_by_related_score(self):
-        result = sa.match_manifest(manifest(["这款纸张很厚实"]),
-                                   analysis([self.exact, self.related], [("direct", 60), ("related", 95)]))
-        self.assertEqual(result["accepted_shots"], ["direct"])
-        self.assertFalse(result["ok"], "低语义分精准候选仍应待审，不靠标签伪造通过")
-        self.assertTrue(result["segments"][0]["formal_rejected"])
-        top = result["recommendations"][0]["top3"]
-        self.assertEqual((top[0]["shot_id"], top[0]["match_tier"]), ("direct", "exact"))
-        self.assertEqual(top[1]["match_tier"], "fuzzy")
-
-    def test_qualified_exact_candidate_precedes_higher_related_score(self):
-        result = sa.match_manifest(manifest(["这款纸张很厚实"]),
-                                   analysis([self.exact, self.related], [("direct", 85), ("related", 99)]))
-        self.assertTrue(result["ok"], result["pending_items"])
-        self.assertEqual(result["accepted_shots"], ["direct"])
-        self.assertEqual(result["degraded_count"], 0)
+    def test_direct_evidence_wins_but_low_score_still_needs_review(self):
+        for score, accepted in ((60, False), (85, True)):
+            with self.subTest(score=score):
+                result = sa.match_manifest(manifest(["这款纸张很厚实"]),
+                                           analysis([self.exact, self.related], [("direct", score), ("related", 99)]))
+                self.assertEqual(result["accepted_shots"], ["direct"])
+                self.assertEqual(result["ok"], accepted)
+                top = result["recommendations"][0]["top3"]
+                self.assertEqual([row["match_tier"] for row in top[:2]], ["exact", "fuzzy"])
+                if not accepted:
+                    self.assertTrue(result["segments"][0]["formal_rejected"])
 
     def test_high_related_score_still_requires_formal_review(self):
         result = sa.match_manifest(manifest(["这款纸张很厚实"]),
@@ -123,12 +118,6 @@ class EvidenceOrderTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result["recommendations"][0]["top3"][0]["cta_visual_ok"])
 
-    def test_absorption_capacity_context_does_not_become_purchase_quantity(self):
-        from orchestrator import demo_actions
-        self.assertTrue(demo_actions.absorb_quantity_context("吸量大", "卫品"))
-        self.assertFalse(demo_actions.absorb_quantity_context("吸量大，一箱12包", "卫品"))
-        self.assertFalse(demo_actions.absorb_quantity_context("吸收快，趁活动赶紧囤", "卫品"))
-
 
 class FullActionSearchTests(unittest.TestCase):
     @staticmethod
@@ -170,17 +159,6 @@ class FullActionSearchTests(unittest.TestCase):
                                              {s["shot_id"]: s for s in [*longs, short]}, set())
         self.assertEqual(rows[0][0]["shot_id"], "short")
         self.assertEqual(len(rows), 2)
-
-    def test_short_source_still_requires_complete_verified_action(self):
-        m = manifest(["不含荧光剂"])
-        m.update(category="卫品", product="日用卫生巾")
-        short = self.fluor("short", 3)
-        scene = next(s for s in rulepack.for_manifest(m)["scenes"] if s["id"] == "fluorescence")
-        with tempfile.TemporaryDirectory() as tmp:
-            result = scene_rules._plan_for(scene, m["segments"][0], short, swapped=True,
-                manifest=m, report_dir=Path(tmp), locate=lambda *args:
-                    dict(ok=True, complete=False, phases={}))
-        self.assertFalse(result["ok"])
 
 
 if __name__ == "__main__":

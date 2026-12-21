@@ -102,21 +102,14 @@ class MeetingBgmSelectionTests(unittest.TestCase):
             self.assertEqual(by_id["music_id"], "1")
             self.assertEqual(by_id["selection_mode"], "explicit_music_id")
 
-    def test_explicit_official_title_resolves_by_normalized_exact_match(self):
+    def test_explicit_title_or_id_resolves_the_requested_track(self):
         track = bgm_selector.MusicTrack("song-id", "Bright Morning", 60,
                                          "calm", "https://cdn.example/song")
         with mock.patch.object(bgm_selector, "load_library", return_value=[track]):
-            result = bgm_selector.select_bgm(music_id="  bright   morning  ", topk=5)
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["music_id"], "song-id")
-        self.assertEqual(result[0]["title"], "Bright Morning")
-
-    def test_explicit_id_still_resolves_before_title_lookup(self):
-        by_id = bgm_selector.MusicTrack("song-id", "Different title", 60,
-                                        "calm", "https://cdn.example/song")
-        with mock.patch.object(bgm_selector, "load_library", return_value=[by_id]):
-            result = bgm_selector.select_bgm(music_id="song-id")
-        self.assertEqual(result[0]["music_id"], "song-id")
+            for request in ("  bright   morning  ", "song-id"):
+                with self.subTest(request=request):
+                    result = bgm_selector.select_bgm(music_id=request, topk=5)
+                    self.assertEqual([item["music_id"] for item in result], ["song-id"])
 
     def test_unknown_or_ambiguous_explicit_title_never_recommends_music(self):
         tracks = [

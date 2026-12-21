@@ -93,12 +93,13 @@ class PurchaseQuantityContractTests(unittest.TestCase):
 
 
 class ObservationReliabilityTests(unittest.TestCase):
-    def test_explicit_bad_confidence_cannot_certify_packaging(self):
-        for confidence in (0, 0.01, 0.59, -1, 1.1, float("nan"), float("inf"),
-                           float("-inf"), "not-a-number", True):
+    def test_invalid_confidence_blocks_even_readable_packaging(self):
+        for confidence in (0, 0.59, -1, 1.1, True, "not-a-number", float("nan"), float("inf")):
             with self.subTest(confidence=confidence):
-                self.assertFalse(da.packaging_claim_direct(
-                    label(analysis_confidence=confidence), "纸巾是4层加厚的")["ok"])
+                self.assertFalse(da.packaging_claim_direct(label(analysis_confidence=confidence), "纸巾是4层加厚的")["ok"])
+        for confidence in (float("nan"), float("inf")):
+            self.assertFalse(da.packaging_claim_direct(label(analysis_confidence=confidence,
+                text_pass="hires", text_agreed=["4层"], pointed_agreed=["4层"]), "4层")["ok"])
 
     def test_independent_hires_pointed_text_can_replace_low_general_confidence(self):
         shot = label(analysis_confidence=0.1, text_pass="hires", text_agreed=["4层"],
@@ -115,11 +116,6 @@ class ObservationReliabilityTests(unittest.TestCase):
             with self.subTest(fields=fields):
                 self.assertFalse(da.packaging_claim_direct(
                     label(analysis_confidence=0.1, **fields), "4层加厚")["ok"])
-
-    def test_nonfinite_confidence_cannot_be_hidden_by_hires_review(self):
-        for confidence in (float("nan"), float("inf")):
-            self.assertFalse(da.packaging_claim_direct(label(analysis_confidence=confidence,
-                text_pass="hires", text_agreed=["4层"], pointed_agreed=["4层"]), "4层")["ok"])
 
     def test_pointing_must_land_on_the_same_claim(self):
         spoken = "纸巾是4层加厚的"
@@ -198,10 +194,6 @@ class ObservationReliabilityTests(unittest.TestCase):
             self.assertFalse(da.packaging_claim_direct(label(description=description), "4层加厚")["ok"])
         self.assertTrue(da.packaging_claim_direct(
             label(description="手指指向包装背面的4层字样"), "4层加厚")["ok"])
-
-    def test_old_missing_confidence_retains_narrow_packaging_compatibility(self):
-        self.assertTrue(da.packaging_claim_direct(label(), "4层加厚")["ok"])
-        self.assertTrue(da.perception_reliability({})["ok"])
 
 
 class FunctionalEvidenceContractsTests(unittest.TestCase):

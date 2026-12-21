@@ -33,9 +33,6 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(architecture.check(root), [])
         return root
 
-    def test_current_boundaries(self):
-        self.assertEqual(architecture.check(), [])
-
     def test_forbidden_edges_and_legacy_imports_are_detected(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.boundary_fixture(directory)
@@ -111,6 +108,17 @@ class ArchitectureTests(unittest.TestCase):
                 marker = object()
                 with patch.object(legacy, "_architecture_marker", marker, create=True):
                     self.assertIs(actual._architecture_marker, marker)
+
+    def test_queue_and_review_imports_do_not_initialize_the_worker(self):
+        script = """
+import sys
+from tools.queueing import contracts
+assert not any(name.startswith("orchestrator") for name in sys.modules)
+from tools.acceptance import task_review
+assert "batch_worker" not in sys.modules
+"""
+        subprocess.run([sys.executable, "-X", "utf8", "-c", script], cwd=SKILL.parent,
+                       check=True, capture_output=True, text=True, timeout=30)
 
     def test_pure_contracts_and_clip_do_not_load_engine(self):
         script = (

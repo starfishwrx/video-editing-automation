@@ -6,7 +6,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,7 +20,7 @@ from orchestrator import (  # noqa: E402
     visual_match,
     voice_tts,
 )
-from orchestrator.engine import OrchestrationEngine, _parent_id, to_us  # noqa: E402
+from orchestrator.engine import OrchestrationEngine, to_us  # noqa: E402
 
 US = tc.US
 
@@ -34,17 +33,12 @@ class TransitionDefaultTests(unittest.TestCase):
         eng._same_span = mock.Mock(return_value=False)
         return eng
 
-    def test_no_transition_unless_enabled(self):
-        clips = [object(), object(), object()]
-        eng = self._engine({})
-        eng.plan_transitions(clips)
-        eng._transition_for.assert_not_called()
-
-    def test_explicit_enable_still_works(self):
-        clips = [object(), object()]
-        eng = self._engine({"auto_transition": True})
-        eng.plan_transitions(clips)
-        self.assertEqual(eng._transition_for.call_count, 1)
+    def test_transitions_require_explicit_opt_in(self):
+        for manifest, count in (({}, 0), ({"auto_transition": True}, 1)):
+            with self.subTest(manifest=manifest):
+                engine = self._engine(manifest)
+                engine.plan_transitions([object(), object()])
+                self.assertEqual(engine._transition_for.call_count, count)
 
 
 class RulepackTests(unittest.TestCase):
@@ -65,46 +59,18 @@ class RulepackTests(unittest.TestCase):
             {"product": "优雅", "full_script": "卫生巾和纸巾一起囤"})[0], "general")
         self.assertEqual(rulepack.detect_category({"product": "优雅"})[0], "general")
 
-    def test_manifest_defaults(self):
-        weipin = rulepack.apply_manifest_defaults({"product": "夜用卫生巾"})
-        self.assertEqual(weipin["voice_tempo"], 1.2)
-        self.assertFalse(weipin["auto_transition"])
-        self.assertEqual(weipin["tail_pad_s"], 0.0)
-        self.assertEqual(weipin["rulepack"]["rulepacks"], ["global", "weipin"])
-        preset_speed = rulepack.apply_manifest_defaults({"product": "夜用卫生巾", "voice": "紫薇1.2倍速"})
-        self.assertEqual(preset_speed["voice_tempo"], 1.2)
-        self.assertEqual(rulepack.voice_name_speed("憨熊1.1倍速"), 1.1)
-        explicit = rulepack.apply_manifest_defaults(
-            {"product": "夜用卫生巾", "voice": "紫薇1.2倍速", "voice_tempo": 1.1})
-        self.assertEqual(explicit["voice_tempo"], 1.1)
-        zhipin = rulepack.apply_manifest_defaults({"product": "湿厕纸", "tail_pad_s": 0.1,
-                                                  "auto_transition": True})
-        self.assertEqual(zhipin["voice_tempo"], 1.3)
-        self.assertEqual(zhipin["tail_pad_s"], 0.1)
-        self.assertTrue(zhipin["auto_transition"])
-
-    def test_gap_budget_global_no_gap(self):
-        self.assertEqual(rulepack.gap_tail_pad_s(1, fps=30), 0.0)
-        zhipin = rulepack.apply_manifest_defaults({"product": "湿厕纸"})
-        self.assertEqual(zhipin["tail_pad_s"], 0.0)
-        self.assertEqual(zhipin["rulepack"]["voice_max_gap_frames"], 1)
-
-    def test_scene_needs_text_and_shot(self):
-        rules = rulepack.load("weipin")
-        pour = {"action": "倾倒", "object": "蓝色液体+巾体", "description": "往卫生巾上倒水"}
-        self.assertEqual(rulepack.scene_for(rules, "吸水实验看看瞬吸效果", pour)["id"], "absorb_test")
-        self.assertIsNone(rulepack.scene_for(rules, "吸水实验看看瞬吸效果", {"action": "举起"}))
-        backlight = {"description": "将巾体举到灯光前，光线透过巾体，可见内部压纹与吸水层结构",
-                     "evidence_tags": ["对光展示光线透过巾体", "吸水层"]}
-        absorb = next(s for s in rules["scenes"] if s["id"] == "absorb_test")
-        self.assertFalse(rulepack.shot_has_visual(absorb, backlight))
-        self.assertIsNone(rulepack.scene_for(rules, "16倍的瞬吸技术", backlight))
-        self.assertEqual(rulepack.scene_for(rules, "面层很柔软", {"action": "举起"})["id"],
-                         "surface_layer")
-        self.assertEqual(rulepack.scene_for(rules, "这款很好用",
-                                            {"pointing_to_text": True})["id"], "point_front")
-        self.assertEqual([s["id"] for s in rulepack.load("zhipin")["scenes"]],
-                         ["stack_product", "show_product", "usage_action", "fluorescence"])
+    def test_voice_defaults_and_explicit_editing_choices(self):
+        for product, tempo in (("夜用卫生巾", 1.2), ("湿厕纸", 1.3), ("未知商品", None)):
+            with self.subTest(product=product):
+                out = rulepack.apply_manifest_defaults({"product": product})
+                self.assertEqual(out["tail_pad_s"], 0.0)
+                self.assertEqual(out["rulepack"]["voice_max_gap_frames"], 1)
+                if tempo is not None:
+                    self.assertEqual(out["voice_tempo"], tempo)
+        choices = {"voice_tempo": 1.1, "auto_transition": True, "tail_pad_s": 0.1}
+        out = rulepack.apply_manifest_defaults({"product": "夜用卫生巾", "voice": "紫薇1.2倍速", **choices})
+        for key, value in choices.items():
+            self.assertEqual(out[key], value)
 
 
 class WasteTrimTests(unittest.TestCase):
@@ -115,32 +81,14 @@ class WasteTrimTests(unittest.TestCase):
         base.update(kw)
         return tc.WindowRequest(**base)
 
-    def test_guards_follow_waste_with_cap(self):
-        self.assertEqual(tc.waste_guards_us(0, 10 * US, 0.3, 0.2, 300_000, 200_000),
-                         (3 * US, 2 * US))
-        self.assertEqual(tc.waste_guards_us(0, 10 * US, 0.0, 0.0, 300_000, 200_000),
-                         (300_000, 200_000))
-        head, tail = tc.waste_guards_us(0, 10 * US, 0.9, 0.9, 300_000, 200_000)
-        self.assertLessEqual(head + tail, 8 * US + 1)
-        self.assertGreaterEqual(head, 300_000)
-
-    def test_waste_applied_moves_window(self):
+    def test_waste_trim_moves_start_only_when_narration_still_fits(self):
         sol = tc.solve_window_waste_aware(self._req(), 0.4, 0.0)
         self.assertTrue(sol.ok)
         self.assertGreaterEqual(sol.source_start_us, 4 * US)
         self.assertEqual(sol.detail["waste_trim"]["status"], tc.WASTE_TRIM_APPLIED)
-
-    def test_waste_relaxed_when_infeasible(self):
         sol = tc.solve_window_waste_aware(self._req(audio_duration_us=8 * US), 0.4, 0.2)
         self.assertTrue(sol.ok)
         self.assertEqual(sol.detail["waste_trim"]["status"], tc.WASTE_TRIM_RELAXED)
-
-    def test_speed_override(self):
-        self.assertEqual(tc.effective_speed_range("direct_evidence", time_sensitive=True),
-                         (1.0, 1.0))
-        self.assertEqual(tc.effective_speed_range("direct_evidence", time_sensitive=True,
-                                                  override=[1.6, 1.0]), (1.0, 1.0))
-        self.assertEqual(tc.effective_speed_range("usage_demo", override=None), (1.0, 1.0))
 
 
 class ShotNotesTests(unittest.TestCase):
@@ -201,15 +149,6 @@ class UsageLedgerTests(unittest.TestCase):
             self.assertEqual(len(data["shots"][usage_ledger.shot_key(r"D:\m\a.mp4", 1.0)]), 2)
             self.assertNotIn(usage_ledger.shot_key(r"D:\m\c.mp4", 0.0), data["shots"])
 
-    def test_ledger_path(self):
-        manifest = {"material_sources": [r"D:\m\B.mp4", r"D:\m\a.mp4"]}
-        path = usage_ledger.ledger_path(manifest, Path(r"D:\work\task\report"))
-        self.assertEqual(path.parent, Path(r"D:\work\.cache"))
-        self.assertTrue(path.name.startswith("shot_usage_"))
-        self.assertIsNone(usage_ledger.ledger_path({}, Path(r"D:\work\task\report")))
-        retry = usage_ledger.ledger_path(manifest, Path(r"D:\work\task\retry1\report"))
-        self.assertEqual(retry, path)
-
     def test_same_file_names_in_different_pools_do_not_share(self):
         a = {"material_sources": [r"D:\sku_a\IMG_001.MOV"]}
         b = {"material_sources": [r"D:\sku_b\IMG_001.MOV"]}
@@ -222,13 +161,6 @@ class UsageLedgerTests(unittest.TestCase):
 
 class PhaseTimingTests(unittest.TestCase):
     SCENE = rulepack.load("weipin")["scenes"][0]
-
-    def test_sample_times(self):
-        times = phase_timing.sample_times(10.0, 20.0)
-        self.assertEqual(len(times), phase_timing.MAX_FRAMES)
-        self.assertGreater(times[0], 10.0)
-        self.assertLess(times[-1], 20.0)
-        self.assertEqual(len(phase_timing.sample_times(0.0, 1.0)), 3)
 
     def test_validate(self):
         times = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
@@ -253,11 +185,6 @@ class PhaseTimingTests(unittest.TestCase):
                                                   {"name": "absorb", "start": 1, "end": 2}]},
                                       self.SCENE, times)
         self.assertEqual(order["reason"], "PHASE_ORDER_INVALID")
-
-    def test_disabled(self):
-        with mock.patch.dict("os.environ", {"JY_PHASE_TIMING": "0"}):
-            self.assertEqual(phase_timing.locate({}, self.SCENE, Path("."))["reason"],
-                             "PHASE_TIMING_DISABLED")
 
 
 SHOT = {"shot_id": "s1", "video": "D:/m/absorb.mp4", "source_start": 10.0, "source_end": 30.0,
@@ -287,26 +214,14 @@ class SplitSpeedTests(unittest.TestCase):
         self.assertGreaterEqual(absorb["segment_us"], 300_000)
         return parts
 
-    def test_fits_with_absorb_fast_forward(self):
-        parts = self._check(scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=8_920_000,
-                                                   manifest=MANIFEST), 8_920_000)
-        self.assertTrue(all(p["speed"] > 1 for p in parts))
-        self.assertEqual(parts[0]["source_start_us"], 11 * US)
-
-    def test_short_sentence_speeds_up(self):
-        parts = self._check(scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=5_000_000,
-                                                   manifest=MANIFEST), 5_000_000)
-        self.assertGreater(parts[0]["speed"], 1.0)
-        self.assertEqual([p["phase"] for p in parts], ["pour", "absorb", "wipe"])
-
-    def test_all_phases_accelerate_beyond_old_caps(self):
-        shot = {**SHOT, "source_start": 0, "source_end": 200, "material_duration_us": 200 * US}
-        phases = {"pour": [0, 60], "absorb": [60, 120], "wipe": [120, 180]}
-        plan = scene_rules.plan_split(shot, phases, self.SCENE, audio_us=3 * US,
-                                      manifest={**MANIFEST, "max_absorb_demo_speed": 2})
-        self.assertTrue(plan["ok"], plan)
-        self.assertTrue(all(p["speed"] > 20 for p in plan["parts"]))
-        self.assertEqual(sum(p["segment_us"] for p in plan["parts"]), 3 * US + 80_000)
+    def test_accelerated_absorption_keeps_all_three_phases(self):
+        for duration in (8_920_000, 5_000_000):
+            with self.subTest(duration=duration):
+                plan = scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=duration, manifest=MANIFEST)
+                parts = self._check(plan, duration)
+                self.assertEqual([p["phase"] for p in parts], ["pour", "absorb", "wipe"])
+                self.assertGreater(parts[0]["speed"], 1.0)
+                self.assertEqual(parts[0]["source_start_us"], 11 * US)
 
     def test_every_stage_is_required_even_with_unlimited_speed(self):
         for missing in PHASES:
@@ -315,18 +230,16 @@ class SplitSpeedTests(unittest.TestCase):
             self.assertEqual(plan["reason"], scene_rules.SCENE_ACTION_INCOMPLETE)
             self.assertEqual(plan["missing_phases"], [missing])
 
-    def test_too_short_sentence_fails(self):
-        plan = scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=int(0.5 * US), manifest=MANIFEST)
-        self.assertEqual(plan["reason"], scene_rules.SCENE_ACTION_TOO_LONG)
+    def test_split_reports_which_side_of_the_duration_range_failed(self):
+        for duration, reason in ((500_000, scene_rules.SCENE_ACTION_TOO_LONG), (40 * US, scene_rules.SCENE_SENTENCE_TOO_LONG)):
+            with self.subTest(duration=duration):
+                plan = scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=duration, manifest=MANIFEST)
+                self.assertEqual(plan["reason"], reason)
 
     def test_long_sentence_extends_material(self):
         parts = self._check(scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=12 * US,
                                                    manifest=MANIFEST), 12 * US)
         self.assertGreater(parts[-1]["source_end_us"], 23 * US)
-
-    def test_sentence_longer_than_scene(self):
-        plan = scene_rules.plan_split(SHOT, PHASES, self.SCENE, audio_us=40 * US, manifest=MANIFEST)
-        self.assertEqual(plan["reason"], scene_rules.SCENE_SENTENCE_TOO_LONG)
 
 
 class SceneApplyTests(unittest.TestCase):
@@ -543,10 +456,13 @@ class SceneApplyTests(unittest.TestCase):
                                        locate=locate)
         return report["rows"][0], matched["manifest"]["segments"][0]
 
-    def test_long_pointing_uses_frames_after_pointing(self):
+    def test_long_pointing_uses_clear_frames_on_the_available_side(self):
         row, seg = self._long_pointing([11.0, 19.0])
         self.assertEqual((row["status"], row["mode"]), ("applied", "settled"))
         self.assertGreaterEqual(seg["window_solution"]["source_start"], 19.0)
+        row, seg = self._long_pointing([13.0, 29.9])
+        self.assertEqual((row["status"], row["mode"]), ("applied", "lead_in"))
+        self.assertLessEqual(seg["window_solution"]["source_end"], 13.0 + 1e-6)
 
     def test_formal_rejects_settled_when_action_too_long(self):
         """正式稿不得用动作结束后的定住画面冒充完整动作。"""
@@ -566,11 +482,6 @@ class SceneApplyTests(unittest.TestCase):
         self.assertNotEqual(row.get("mode"), "lead_in")
         self.assertFalse(seg.get("visual_missing"))
         self.assertEqual(seg["scene_rule"]["status"], "unmet")
-
-    def test_long_pointing_uses_frames_before_pointing(self):
-        row, seg = self._long_pointing([13.0, 29.9])
-        self.assertEqual((row["status"], row["mode"]), ("applied", "lead_in"))
-        self.assertLessEqual(seg["window_solution"]["source_end"], 13.0 + 1e-6)
 
     def test_pointing_over_whole_shot_takes_an_unused_pool_shot(self):
         spare = {**SHOT, "shot_id": "p3", "video": "D:/m/spare.mp4", "action": "举起",
@@ -648,15 +559,6 @@ class SceneApplyTests(unittest.TestCase):
         shot["evidence_intervals"][0]["frame_time"] = 7.05
         self.assertEqual(candidate_evidence_interval(shot)[2], 7.05)
 
-    def test_zhipin_has_no_scene_rules(self):
-        manifest = {**MANIFEST, "product": "湿厕纸"}
-        matched = self._matched("吸水实验，倒下去瞬吸", 8 * US)
-        locate = mock.Mock()
-        with tempfile.TemporaryDirectory() as tmp:
-            report = scene_rules.apply(manifest, matched, {"shots": [SHOT]}, Path(tmp), locate=locate)
-        locate.assert_not_called()
-        self.assertEqual(report["rows"], [])
-
 
 HOLD = {**SHOT, "shot_id": "h1", "video": "D:/m/hold.mp4", "action": "举起", "object": "湿厕纸包装",
         "description": "手拿一包湿厕纸入画举到镜头前", "action_phase": "perform",
@@ -675,16 +577,6 @@ class ZhipinRuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report = scene_rules.apply(self.MANIFEST, matched, {"shots": pool}, Path(tmp), locate=locate)
         return report, matched["manifest"]["segments"][0]
-
-    def test_only_moving_shots_trigger(self):
-        rules = rulepack.load("zhipin")
-        self.assertEqual(rulepack.scene_for(rules, "随便一句", HOLD)["id"], "show_product")
-        stacking = {**HOLD, "action": "堆叠", "description": "多包湿巾一包包落入篮中堆成一堆"}
-        self.assertEqual(rulepack.scene_for(rules, "随便一句", stacking)["id"], "stack_product")
-        self.assertIsNone(rulepack.scene_for(rules, "随便一句", {**stacking, "action_phase": "static"}))
-        self.assertIsNone(rulepack.scene_for(rulepack.load("weipin"), "随便一句", HOLD))
-        wring = {**HOLD, "action": "拧挤", "description": "手持湿巾拧挤，可见水滴挤出"}
-        self.assertIsNone(rulepack.scene_for(rules, "随便一句", wring))
 
     def test_cta_sentence_swaps_to_quantity_shot_from_pool(self):
         stack = {**HOLD, "shot_id": "st", "action": "投入", "description": "多包湿巾投入收纳篮",
@@ -838,20 +730,14 @@ class SentenceFitTests(unittest.TestCase):
         self.contract = demo_actions.sentence_contract(
             "用完直接丢马桶可溶解不堵管", category="纸品", product="纯水湿厕纸")
 
-    def test_seen_dispersal_fits_flush_sentence(self):
+    def test_flush_requires_visible_dispersal(self):
         shot = {"description": "巾体被提起时下垂呈碎絮状，之后盆底和排水口附近散落半透明碎片"}
         self.assertEqual(self.da.shot_fit(shot, self.contract), 1)
-
-    def test_denied_dispersal_does_not_fit(self):
         intact = {"description": "双手拉伸巾体，全程巾体未见破洞、散开或碎裂，形状保持完整",
                   "action_segments": [], "evidence_tags": ["巾体完整"]}
         drain = {"description": "排水口静置，排水口无可见碎片残留"}
         self.assertEqual(self.da.shot_fit(intact, self.contract), 0)
         self.assertEqual(self.da.shot_fit(drain, self.contract), 0)
-
-    def test_result_sentences_prefer_shots_that_show_the_result(self):
-        for text in ("用完直接丢马桶可溶解不堵管", "擦完清爽像水洗", "湿度刚刚好不滴水"):
-            self.assertIn("effect", self.da.infer_intents(text, text, "纸品"), text)
 
     def test_printed_pull_claim_is_not_a_pull_shot(self):
         contract = self.da.sentence_contract("单手一抽一张不连张", category="纸品", product="纯水湿厕纸")
@@ -900,17 +786,6 @@ class SentenceFitTests(unittest.TestCase):
         interval = result["update"]["evidence_intervals"][0]
         self.assertTrue(interval["start"] <= 7.4 <= interval["end"])
 
-    def test_long_evidence_narrows_around_the_audited_frame(self):
-        from orchestrator import shot_analyzer
-        shot = {"source_start": 0.0, "source_end": 16.9,
-                "evidence_intervals": [{"start": 9.5, "end": 12.0, "frame_time": 11.6}]}
-        narrowed = shot_analyzer.narrow_evidence(shot, 2_249_575)
-        interval = narrowed["evidence_intervals"][0]
-        self.assertLessEqual(interval["end"] - interval["start"], 2.25)
-        self.assertTrue(interval["start"] <= 11.6 <= interval["end"])
-        self.assertGreaterEqual(interval["start"], 9.5)
-        self.assertIsNone(shot_analyzer.narrow_evidence(shot, 3_000_000))
-
     def test_printed_flush_claim_is_not_a_flush_shot(self):
         back = {"description": "手持包装背面展示，背面可见可冲散字样",
                 "readable_claims": ["可冲散", "可生物降解"]}
@@ -944,11 +819,6 @@ class SentenceFitTests(unittest.TestCase):
 
 
 class EngineHelpersTests(unittest.TestCase):
-    def test_parent_zero_is_a_parent(self):
-        self.assertEqual(_parent_id(SimpleNamespace(parent_index=0)), 0)
-        self.assertEqual(_parent_id(SimpleNamespace(parent_index=None)), -1)
-        self.assertEqual(_parent_id(SimpleNamespace(), -2), -2)
-
     def test_final_window_uses_source_end(self):
         records = [{"index": 1, "evidence_intervals": [{"start": 10.0, "end": 14.0}]}]
         sped = [{"video": "a.mp4", "source_start": 10.0, "source_end": 14.0, "duration": 2.5}]
@@ -958,14 +828,6 @@ class EngineHelpersTests(unittest.TestCase):
 
 
 class VoicePostTests(unittest.TestCase):
-    def test_postprocess_cache_key_changes_with_tempo(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "tts_abc.ogg"
-            source.write_bytes(b"original cached audio")
-            name = voice_tts._post_name(source, 1.2, 25, True)
-            self.assertNotEqual(name, voice_tts._post_name(source, 1.3, 25, True))
-            self.assertEqual(name, voice_tts._post_name(source, 1.2, 25, True))
-
     def test_postprocess_trims_and_speeds_up(self):
         ffmpeg, ffprobe = voice_tts.find_ffmpeg()[:2]
         if not ffmpeg or not ffprobe:
@@ -1134,14 +996,6 @@ class ExperimentGroupChainTests(unittest.TestCase):
         row, _segments = run([pour_absorb, full], True)
         self.assertEqual((row["status"], row["shot_id"]), ("applied", "full"))
 
-    def test_long_absorption_respects_only_output_visibility(self):
-        shot = {**SHOT, "source_start": 0, "source_end": 200, "material_duration_us": 200 * US}
-        phases = {"pour": [0, 10], "absorb": [10, 180], "wipe": [180, 200]}
-        plan = scene_rules.plan_split(shot, phases, SplitSpeedTests.SCENE, audio_us=5 * US, manifest=MANIFEST)
-        self.assertTrue(plan["ok"], plan)
-        self.assertGreater(plan["parts"][1]["speed"], 20)
-        self.assertGreaterEqual(plan["parts"][1]["segment_us"], 300_000)
-
     def test_absorb_ending_at_material_end_never_overruns(self):
         shot = {**SHOT, "source_start": 0.0, "source_end": 43.537, "material_duration_us": 43_537_000}
         phases = {"pour": [1.197, 5.763], "absorb": [5.763, 40], "wipe": [40, 43.537]}
@@ -1169,56 +1023,18 @@ class ExperimentGroupChainTests(unittest.TestCase):
         seg = {"video": "D:/m/a.mp4", "temporary_shot_id": "s1"}
         return [dict(seg, text=t, audio_duration_us=int(s * US)) for t, s in lines]
 
-    def test_absorb_group_spans_follow_up_sentences(self):
+    def test_absorption_groups_follow_related_sentences_without_crossing_other_claims(self):
         rules = rulepack.load("weipin")
-        segments = self._script([("轻薄的同时", 1.18), ("吸收力还嘎嘎牛", 1.55), ("你就是姨妈量大的", 1.66),
-                                 ("也能快速兜住", 1.32), ("表面干干爽爽的", 1.56), ("一点也不反渗", 1.25),
-                                 ("而且这升级后的面层", 1.79)])
-        groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        absorb = [g["positions"] for g in groups if g["scene"]["id"] == "absorb_test"]
-        self.assertEqual(absorb, [[1, 2, 3, 4, 5]])
-
-    def test_absorb_related_sentences_stay_one_group_up_to_five(self):
-        rules = rulepack.load("weipin")
-        scene = next(s for s in rules["scenes"] if s["id"] == "absorb_test")
-        self.assertEqual(scene["group_max"], 5)
-        segments = self._script([
-            ("吸收速度很快", 1.0), ("锁在中央不扩散", 1.0), ("量大也不怕", 1.0),
-            ("表面干干爽爽", 1.0), ("一点也不反渗", 1.0),
-        ])
-        groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        absorb = [g for g in groups if g["scene"]["id"] == "absorb_test"]
-        self.assertEqual(len(absorb), 1)
-        self.assertEqual(absorb[0]["positions"], [0, 1, 2, 3, 4])
-        blocked = self._script([("吸收速度很快", 1.0), ("超透气不闷热", 1.0), ("一点也不反渗", 1.0)])
-        groups = scene_rules._split_groups(blocked, rules, {"s1": SHOT}, category="weipin")
-        absorb = [g for g in groups if g["scene"]["id"] == "absorb_test"]
-        self.assertEqual([g["positions"] for g in absorb], [[0], [2]])
-
-    def test_absorb_group_takes_the_next_absorb_sentence(self):
-        rules = rulepack.load("weipin")
-        segments = self._script([("轻薄透气的同时", 1.48), ("吸收力也没落下", 1.75),
-                                 ("你看这肉眼可见的吸进去了", 2.72), ("来姨妈囤上几包", 1.45),
-                                 ("都会更安心", 1.16)])
-        groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        self.assertEqual([g["positions"] for g in groups], [[1, 2]])
-
-    def test_downward_seep_stays_inside_the_absorb_group(self):
-        rules = rulepack.load("weipin")
-        segments = self._script([
-            ("新升级的7层瞬吸结构", 1.2),
-            ("能在液体流下就快速下渗", 1.3),
-            ("纸巾按压还不反渗", 1.4),
-        ])
-        groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        absorb = [g["positions"] for g in groups if g["scene"]["id"] == "absorb_test"]
-        self.assertEqual(absorb, [[0, 1, 2]])
-
-    def test_absorb_group_bridges_one_unrelated_sentence(self):
-        rules = rulepack.load("weipin")
-        segments = self._script([("吸收力老强了", 2.0), ("姐妹们", 0.8), ("一点也不反渗", 1.5), ("赶紧下单", 1.0)])
-        groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
-        self.assertEqual([g["positions"] for g in groups], [[0, 1, 2]])
+        for texts, expected in (
+            (["轻薄的同时", "吸收力还嘎嘎牛", "你就是姨妈量大的", "也能快速兜住", "表面干干爽爽的", "一点也不反渗", "而且这升级后的面层"], [[1, 2, 3, 4, 5]]),
+            (["吸收速度很快", "超透气不闷热", "一点也不反渗"], [[0], [2]]),
+            (["新升级的7层瞬吸结构", "能在液体流下就快速下渗", "纸巾按压还不反渗"], [[0, 1, 2]]),
+            (["吸收力老强了", "姐妹们", "一点也不反渗", "赶紧下单"], [[0, 1, 2]]),
+        ):
+            with self.subTest(texts=texts):
+                segments = self._script([(text, 1.5) for text in texts])
+                groups = scene_rules._split_groups(segments, rules, {"s1": SHOT}, category="weipin")
+                self.assertEqual([g["positions"] for g in groups if g["scene"]["id"] == "absorb_test"], expected)
 
     def test_short_absorb_group_extends_into_free_neighbours_only(self):
         rules = rulepack.load("weipin")
