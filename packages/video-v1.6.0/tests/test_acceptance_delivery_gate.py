@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import json
 from pathlib import Path
@@ -187,26 +186,16 @@ class AcceptanceDeliveryGateTests(unittest.TestCase):
 
 
 class AcceptanceModuleCompatibilityTests(unittest.TestCase):
-    def test_old_imports_share_implementation_state(self):
-        for old, new in (("production_eval", "evaluation"),):
-            with self.subTest(module=old):
-                legacy = importlib.import_module("tools." + old)
-                actual = importlib.import_module("tools.acceptance." + new)
-                self.assertIs(legacy, actual)
-                with patch.object(legacy, "_boundary_marker", True, create=True):
-                    self.assertIs(actual._boundary_marker, True)
-
-    def test_file_import_and_all_cli_entrypoints_from_chinese_spaced_cwd(self):
+    def test_eval_script_from_chinese_spaced_cwd(self):
+        path = ROOT / "tools/production_eval.py"
+        spec = importlib.util.spec_from_file_location("isolated_production_eval", path)
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        self.assertIs(loaded.main.__globals__, loaded.__dict__)
         with tempfile.TemporaryDirectory(prefix="验收 模块 ") as directory:
-            for name in ("production_eval",):
-                path = ROOT / "tools" / (name + ".py")
-                spec = importlib.util.spec_from_file_location("isolated_" + name, path)
-                loaded = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(loaded)
-                self.assertIs(loaded.main.__globals__, loaded.__dict__)
-                run = subprocess.run([sys.executable, "-X", "utf8", str(path), "--help"],
-                    cwd=directory, capture_output=True, text=True, timeout=30)
-                self.assertEqual(run.returncode, 0, run.stderr)
+            run = subprocess.run([sys.executable, "-X", "utf8", str(path), "--help"],
+                                 cwd=directory, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
 
 class FinalizationContextTests(unittest.TestCase):

@@ -12,7 +12,7 @@ import shutil
 import wave
 from PIL import ImageFont
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.media.caption_layout import layout_subtitle

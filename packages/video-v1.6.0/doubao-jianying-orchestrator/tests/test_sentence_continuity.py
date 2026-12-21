@@ -2,7 +2,6 @@ import copy
 import json
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -662,34 +661,22 @@ class SentenceContinuityTests(unittest.TestCase):
                     segment['ai_selection']['supported_point_ids'] = list(reversed(order))
                     self.assertEqual(continuity.member_errors(segment, index), [])
 
-    def test_supported_point_membership_changes_still_block(self):
-        result = self.assemble_group(self.multipoint_group(['p1', 'p2']))
-        for ids in (['p1'], ['p2'], [], ['p1', 'p2', 'invented'], ['p1', 'invented']):
-            with self.subTest(ids=ids):
-                segment = copy.deepcopy(result['segments'][0])
-                segment['ai_selection']['supported_point_ids'] = ids
-                self.assertIn('CONTINUITY_MEMBER_OBSERVATION_CHANGED',
-                              continuity.member_errors(segment, 1))
-
-    def test_malformed_supported_point_receipts_still_block(self):
-        result = self.assemble_group(self.multipoint_group(['p1', 'p2']))
-        for ids in (None, 'p1', {'p1': True, 'p2': True}, [['p1'], 'p2']):
-            with self.subTest(ids=ids):
-                segment = copy.deepcopy(result['segments'][0])
-                segment['ai_selection']['supported_point_ids'] = ids
-                self.assertTrue(continuity.member_errors(segment, 1))
-
-    def test_other_member_observation_changes_still_block(self):
-        result = self.assemble_group(self.multipoint_group(['p1', 'p2']))
-        changes = {'observation': 'different pixels', 'reason': 'different reason',
-                   'basis': 'visible_result', 'time_sensitive': True,
-                   'evidence_intervals_us': [{'start': 0, 'end': 1_000_000}]}
-        for field, value in changes.items():
-            with self.subTest(field=field):
-                segment = copy.deepcopy(result['segments'][0])
-                segment['ai_selection'][field] = value
-                self.assertIn('CONTINUITY_MEMBER_OBSERVATION_CHANGED',
-                              continuity.member_errors(segment, 1))
+    def test_member_receipt_rejects_changed_claims_or_observation(self):
+        result = self.assemble_group(self.multipoint_group(["p1", "p2"]))
+        invalid_ids = (["p1"], ["p2"], [], ["p1", "p2", "invented"], ["p1", "invented"],
+                       None, "p1", {"p1": True, "p2": True}, [["p1"], "p2"])
+        changes = [("supported_point_ids", ids) for ids in invalid_ids]
+        changes.extend([("observation", "different pixels"), ("reason", "different reason"),
+                        ("basis", "visible_result"), ("time_sensitive", True),
+                        ("evidence_intervals_us", [{"start": 0, "end": 1_000_000}])])
+        for field, value in changes:
+            with self.subTest(field=field, value=value):
+                segment = copy.deepcopy(result["segments"][0])
+                segment["ai_selection"][field] = value
+                errors = continuity.member_errors(segment, 1)
+                self.assertTrue(errors)
+                if field != "supported_point_ids" or isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    self.assertIn("CONTINUITY_MEMBER_OBSERVATION_CHANGED", errors)
 
     def test_reversed_point_group_repair_keeps_original_observations(self):
         group = self.multipoint_group(['p2', 'p1'])

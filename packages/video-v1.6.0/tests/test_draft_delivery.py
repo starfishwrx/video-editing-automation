@@ -30,9 +30,7 @@ class DeliveryTests(unittest.TestCase):
             mount.assert_not_called()
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.base / 'shared' / '独立草稿'
         (self.source / 'media').mkdir(parents=True)
         self.media = self.source / 'media' / '配音.ogg'

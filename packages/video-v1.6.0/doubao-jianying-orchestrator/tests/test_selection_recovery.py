@@ -15,9 +15,7 @@ from orchestrator.runtime.task_log import result_contract
 
 class SelectionRecoveryTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manifest = {"category": "weipin", "selection_mode": "ai_editor", "head_trim_s": 0,
             "tail_trim_s": 0, "tail_pad_s": 0, "segments": [
                 {"text": "柔软的表层", "audio_duration_us": 1_000_000},
@@ -351,23 +349,16 @@ class SelectionRecoveryTests(unittest.TestCase):
                 editor._edit_with_review_fallback(self.manifest, self.analysis, changed_plan, self.root, None)
         locate.assert_not_called()
 
-    def test_absorption_group_never_uses_single_sentence_relook(self):
-        plan, _, _ = self.nested_short_window_plan()
-        plan['sentences'][0]['experiment_role'] = 'absorption'
-        shots = {row['shot_id']: row for row in self.analysis['shots']}
-        with patch.object(editor, '_locate_window') as locate:
-            self.assertFalse(editor._short_window_relook(
-                self.manifest, plan['sentences'][0], shots, plan, self.root, None))
-        locate.assert_not_called()
-
-    def test_existing_continuity_group_never_uses_single_sentence_relook(self):
-        plan, _, _ = self.nested_short_window_plan()
-        plan['rows'][0]['continuity_key'] = 'group-a'
-        shots = {row['shot_id']: row for row in self.analysis['shots']}
-        with patch.object(editor, '_locate_window') as locate:
-            self.assertFalse(editor._short_window_relook(
-                self.manifest, plan['sentences'][0], shots, plan, self.root, None))
-        locate.assert_not_called()
+    def test_group_members_never_use_single_sentence_relook(self):
+        shots = {row["shot_id"]: row for row in self.analysis["shots"]}
+        for section, key, value in (("sentences", "experiment_role", "absorption"),
+                                    ("rows", "continuity_key", "group-a")):
+            with self.subTest(key=key), patch.object(editor, "_locate_window") as locate:
+                plan, _, _ = self.nested_short_window_plan()
+                plan[section][0][key] = value
+                self.assertFalse(editor._short_window_relook(
+                    self.manifest, plan["sentences"][0], shots, plan, self.root, None))
+                locate.assert_not_called()
 
     def test_mismatches_keep_searching_until_feasible_match(self):
         sentence = copy.deepcopy(self.sentences[0])
@@ -1161,24 +1152,20 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(saved["evidence_intervals_us"], model["evidence_intervals_us"])
 
     def test_inventory_length_failure_splits_once_and_preserves_indices(self):
-        calls = []
-        def call(prompt, path):
-            calls.append(path.name)
-            if path.name == "inventory.json":
-                raise ValueError("AI_EDITOR_CALL_FAILED:vision request failed [OUTPUT_TRUNCATED]")
-            index = 1 if "left" in path.name else 2
-            return {"sentences": [copy.deepcopy(self.sentences[index - 1])], "display_pool_ids": []}
         for code in ("OUTPUT_TRUNCATED", "EMPTY_CONTENT"):
-            calls.clear()
+            calls = []
+
             def attempt(prompt, path):
+                calls.append(path.name)
                 if path.name == "inventory.json":
-                    calls.append(path.name)
                     raise ValueError("AI_EDITOR_CALL_FAILED: [" + code + "]")
-                return call(prompt, path)
-            with patch.object(editor, "_call", side_effect=attempt):
+                index = 0 if "left" in path.name else 1
+                return {"sentences": [copy.deepcopy(self.sentences[index])], "display_pool_ids": []}
+
+            with self.subTest(code=code), patch.object(editor, "_call", side_effect=attempt):
                 result = editor._inventory(self.manifest, self.shots, self.root)
-            self.assertEqual([row["index"] for row in result], [1, 2])
-            self.assertEqual(calls, ["inventory.json", "inventory_left.json", "inventory_right.json"])
+                self.assertEqual([row["index"] for row in result], [1, 2])
+                self.assertEqual(calls, ["inventory.json", "inventory_left.json", "inventory_right.json"])
         with patch.object(editor, "_call", side_effect=ValueError("AI_EDITOR_CALL_FAILED: [OUTPUT_TRUNCATED]")) as call:
             with self.assertRaisesRegex(ValueError, "OUTPUT_TRUNCATED"):
                 editor._inventory(self.manifest, self.shots, self.root)
@@ -1631,7 +1618,8 @@ class SelectionRecoveryTests(unittest.TestCase):
             editor._repair_reviewed_rows(self.manifest, self.analysis, plan, self.root, None, set())
         self.assertEqual(order, ["recrop"])
 
-    def _absorb_plan(self, durations):
+    def _absorb_plan(self):
+        durations = (1_200_000, 1_300_000, 1_400_000)
         texts = ["新升级的7层瞬吸结构", "能在液体流下就快速下渗", "纸巾按压还不反渗"]
         manifest = copy.deepcopy(self.manifest)
         manifest["segments"] = [{"text": text, "audio_duration_us": audio}
@@ -1691,7 +1679,7 @@ class SelectionRecoveryTests(unittest.TestCase):
             'complete_intervals_us': [copy.deepcopy(context['window_us'])], 'members': observations}}
 
     def test_same_file_split_demonstrations_are_not_joined_without_joint_evidence(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         original = copy.deepcopy(plan['rows'])
         phases = {'pour': [1.0, 2.5], 'absorb': [2.5, 5.5], 'wipe': [7.0, 9.0]}
         with patch('orchestrator.vision.phase_timing.locate', return_value={
@@ -1704,7 +1692,7 @@ class SelectionRecoveryTests(unittest.TestCase):
         joint.assert_not_called()
 
     def test_contiguous_phase_cuts_still_require_joint_demonstration_review(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         original = copy.deepcopy(plan['rows'])
         phases = {'pour': [1.0, 2.5], 'absorb': [2.5, 3.5], 'wipe': [3.5, 5.5]}
         with patch('orchestrator.vision.phase_timing.locate', return_value={
@@ -1717,14 +1705,27 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(plan['rows'], original)
         self.assertGreaterEqual(joint.call_count, 1)
 
+    def _place_phases(self, manifest, analysis, plan, *, wipe=True, first_attempt=None):
+        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0]}
+        if wipe:
+            phases["wipe"] = [3.5, 5.5]
+
+        def locate(shot, *args, **kwargs):
+            if first_attempt and shot["shot_id"] == "shot1":
+                return first_attempt
+            return {"ok": True, "phases": phases}
+
+        def review(*args, **kwargs):
+            return self._phase_review(plan, args[3], args[4], args[5])
+
+        with patch("orchestrator.vision.phase_timing.locate", side_effect=locate), \
+             patch.object(editor, "_review_proposed_window", side_effect=review), \
+             patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
+            return editor._place_absorb_experiment(manifest, analysis, plan, self.root, None)
+
     def test_adjacent_absorb_lines_share_one_experiment_cut_by_phase(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0], "wipe": [3.5, 5.5]}
-        with patch("orchestrator.vision.phase_timing.locate", return_value={"ok": True, "phases": phases}), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            self.assertTrue(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
+        manifest, analysis, plan = self._absorb_plan()
+        self.assertTrue(self._place_phases(manifest, analysis, plan))
         self.assertEqual([row["parts"][0]["shot_id"] for row in plan["rows"]], ["shot1", "shot1", "shot1"])
         self.assertEqual([row["parts"][0]["source_start_us"] for row in plan["rows"]],
                          [1_000_000, 2_200_000, 3_500_000])
@@ -1732,7 +1733,7 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertTrue(editor._assemble(manifest, analysis, plan, narration_timing=None)["ok"])
 
     def test_phase_repair_requires_reviewed_experiment_even_when_ordinary_cuts_were_preselected(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         for sentence, role in zip(plan["sentences"], ("absorption", "absorption", "rewet")):
             sentence["experiment_role"] = role
         with patch.object(editor.experiment_groups, "observe_pair", side_effect=ValueError("wipe unconfirmed")):
@@ -1740,31 +1741,19 @@ class SelectionRecoveryTests(unittest.TestCase):
                 editor._repair_reviewed_rows(manifest, analysis, plan, self.root, None, set())
 
     def test_a_later_sentence_rejection_does_not_drop_the_pour(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         manifest["qc_rejected_shots"] = {"3": ["shot1"]}
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0], "wipe": [3.5, 5.5]}
-        with patch("orchestrator.vision.phase_timing.locate", return_value={"ok": True, "phases": phases}), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            self.assertFalse(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
+        self.assertFalse(self._place_phases(manifest, analysis, plan))
         self.assertEqual([row["parts"][0]["shot_id"] for row in plan["rows"]], ["shot1", "shot2", "shot3"])
 
     def test_missing_wipe_phase_keeps_the_press_line_on_its_own_shot(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0]}
-        with patch("orchestrator.vision.phase_timing.locate", return_value={"ok": True, "phases": phases}), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            editor._place_absorb_experiment(manifest, analysis, plan, self.root, None)
-        self.assertEqual(plan["rows"][0]["parts"][0]["shot_id"], "shot1")
-        self.assertEqual(plan["rows"][1]["parts"][0]["shot_id"], "shot2")
-        self.assertEqual(plan["rows"][2]["parts"][0]["shot_id"], "shot3")
+        manifest, analysis, plan = self._absorb_plan()
+        self.assertFalse(self._place_phases(manifest, analysis, plan, wipe=False))
+        self.assertEqual([r["parts"][0]["shot_id"] for r in plan["rows"]], ["shot1", "shot2", "shot3"])
         self.assertTrue(any(note.get("reason") == "PHASE_UNLOCATED" for note in plan["absorb_phase_notes"]))
 
     def test_unrelated_reviewed_press_is_not_assumed_to_be_same_experiment(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         plan["sentences"][2]["text"] = "吸完之后不粘腻"
         manifest["segments"][2]["text"] = "吸完之后不粘腻"
         shot2 = analysis["shots"][1]
@@ -1774,56 +1763,25 @@ class SelectionRecoveryTests(unittest.TestCase):
             "observation": "纸巾按压后巾面干爽",
             "evidence_intervals_us": [{"start": 2_000_000, "end": 2_800_000}],
             "time_sensitive": False})
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0]}
-        with patch("orchestrator.vision.phase_timing.locate", return_value={"ok": True, "phases": phases}), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            self.assertFalse(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
+        self.assertFalse(self._place_phases(manifest, analysis, plan, wipe=False))
         self.assertEqual(plan["rows"][2]["parts"][0]["shot_id"], "shot3")
         self.assertNotIn("absorb_phase", plan["rows"][2]["parts"][0])
         self.assertTrue(any(note.get("reason") == "PHASE_UNLOCATED" for note in plan["absorb_phase_notes"]))
 
-    def test_absorb_group_retries_another_candidate_when_first_cannot_fit(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
-        short = {'pour': [1.0, 1.4], 'absorb': [1.4, 1.8], 'wipe': [7.0, 7.5]}
-        full = {'pour': [1.0, 2.5], 'absorb': [2.5, 7.0], 'wipe': [3.5, 5.5]}
-        def locate(shot, *_args, **_kwargs):
-            return {'ok': True, 'phases': short if shot['shot_id'] == 'shot1' else full}
-        with patch('orchestrator.vision.phase_timing.locate', side_effect=locate), \
-                patch.object(editor, '_review_proposed_window',
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, 'review_group', side_effect=self._joint_experiment_review):
-            self.assertTrue(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
-        self.assertEqual([row['parts'][0]['shot_id'] for row in plan['rows']], ['shot2'] * 3)
-
-    def test_absorb_group_uses_a_later_pour_when_the_opener_does_not_locate(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0], "wipe": [3.5, 5.5]}
-
-        def locate(shot, *_args, **_kwargs):
-            if shot.get("shot_id") == "shot1":
-                return {"ok": False, "reason": "NO_POUR"}
-            return {"ok": True, "phases": phases}
-
-        with patch("orchestrator.vision.phase_timing.locate", side_effect=locate), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            self.assertTrue(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
-        self.assertEqual([row["parts"][0]["shot_id"] for row in plan["rows"]], ["shot2", "shot2", "shot2"])
-        self.assertTrue(all(row.get("continuity_key") for row in plan["rows"]))
+    def test_absorb_group_retries_when_opener_is_missing_or_too_short(self):
+        short = {"pour": [1.0, 1.4], "absorb": [1.4, 1.8], "wipe": [7.0, 7.5]}
+        for first in ({"ok": True, "phases": short}, {"ok": False, "reason": "NO_POUR"}):
+            with self.subTest(opener=first):
+                manifest, analysis, plan = self._absorb_plan()
+                self.assertTrue(self._place_phases(manifest, analysis, plan, first_attempt=first))
+                self.assertEqual([r["parts"][0]["shot_id"] for r in plan["rows"]], ["shot2"] * 3)
+                self.assertTrue(all(row.get("continuity_key") for row in plan["rows"]))
 
     def test_nonstick_line_uses_the_tissue_press(self):
-        manifest, analysis, plan = self._absorb_plan((1_200_000, 1_300_000, 1_400_000))
+        manifest, analysis, plan = self._absorb_plan()
         plan["sentences"][2]["text"] = "吸完之后不粘腻"
         manifest["segments"][2]["text"] = "吸完之后不粘腻"
-        phases = {"pour": [1.0, 2.5], "absorb": [2.5, 7.0], "wipe": [3.5, 5.5]}
-        with patch("orchestrator.vision.phase_timing.locate", return_value={"ok": True, "phases": phases}), \
-                patch.object(editor, "_review_proposed_window",
-                             side_effect=lambda *args, **kwargs: self._phase_review(plan, args[3], args[4], args[5])), \
-                patch.object(editor.sentence_continuity, "review_group", side_effect=self._joint_experiment_review):
-            self.assertTrue(editor._place_absorb_experiment(manifest, analysis, plan, self.root, None))
+        self.assertTrue(self._place_phases(manifest, analysis, plan))
         self.assertTrue(plan["rows"][2].get("continuity_key"))
         self.assertEqual(plan["rows"][2]["parts"][0]["shot_id"], "shot1")
 

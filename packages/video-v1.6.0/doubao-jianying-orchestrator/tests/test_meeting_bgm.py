@@ -118,21 +118,16 @@ class MeetingBgmSelectionTests(unittest.TestCase):
             result = bgm_selector.select_bgm(music_id="song-id")
         self.assertEqual(result[0]["music_id"], "song-id")
 
-    def test_unknown_explicit_title_does_not_fall_back_to_recommendations(self):
-        track = bgm_selector.MusicTrack("song-id", "Official title", 60,
-                                         "calm", "https://cdn.example/song")
-        with mock.patch.object(bgm_selector, "load_library", return_value=[track]), \
-             mock.patch.object(bgm_selector, "recommend_bgm", side_effect=AssertionError("must not fallback")):
-            self.assertEqual(bgm_selector.select_bgm(music_id="unknown title"), [])
-
-    def test_duplicate_explicit_titles_fail_closed(self):
+    def test_unknown_or_ambiguous_explicit_title_never_recommends_music(self):
         tracks = [
             bgm_selector.MusicTrack("song-a", "Shared title", 60, "calm", "url-a"),
             bgm_selector.MusicTrack("song-b", "Shared  title", 60, "calm", "url-b"),
         ]
         with mock.patch.object(bgm_selector, "load_library", return_value=tracks), \
-             mock.patch.object(bgm_selector, "recommend_bgm", side_effect=AssertionError("must not fallback")):
-            self.assertEqual(bgm_selector.select_bgm(music_id="Shared title"), [])
+             mock.patch.object(bgm_selector, "recommend_bgm", side_effect=AssertionError("unexpected recommendation")):
+            for title in ("unknown title", "Shared title"):
+                with self.subTest(title=title):
+                    self.assertEqual(bgm_selector.select_bgm(music_id=title), [])
 
     def test_engine_delegates_explicit_title_to_final_bgm_service(self):
         from orchestrator.audio import final_bgm

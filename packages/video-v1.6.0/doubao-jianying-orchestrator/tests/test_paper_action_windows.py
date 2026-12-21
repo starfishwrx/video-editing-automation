@@ -77,17 +77,10 @@ class PaperActionWindowsTests(unittest.TestCase):
         self.assertEqual(Fraction(final["numerator"], final["denominator"]), 1_400_000)
         self.assertFalse(result["proof"]["tail_freeze_required"])
         self.assertEqual(result["proof"]["result_output_frames"], 6)
-
-    def test_discrete_speed_is_checked_separately_from_nominal_speed(self):
-        result = self.plan()
         process = next(p for p in result["parts"] if not p["locked"])
         self.assertLess(process["speed"], process["frame_domain_speed"])
         self.assertAlmostEqual(process["frame_domain_speed"], 1.6)
         self.assertEqual(process["output_frames"], 15)
-
-    def test_exact_frame_map_avoids_over_cap_boundary_jump_from_nominal_sampling(self):
-        result = self.plan()
-        samples = result["proof"]["samples"]
         steps = [b["source_frame_index"] - a["source_frame_index"] for a, b in zip(samples, samples[1:])]
         self.assertTrue(all(1 <= step <= 4 for step in steps))
         process_samples = [s for s in samples if not s["locked"]]

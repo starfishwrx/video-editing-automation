@@ -20,9 +20,7 @@ POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 
 class ScheduledPipelineTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="pipeline_中文 空格_")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="pipeline_中文 空格_")))
         self.work = self.root / "work"
         self.queue = self.root / "batch_queue.json"
 

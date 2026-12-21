@@ -1,5 +1,4 @@
 import copy
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -8,7 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_ai_editor as fixtures
-from orchestrator import ai_editor as editor, ai_editor_contract as contract, ai_editor_qc, rulepack
+from orchestrator import ai_editor as editor, ai_editor_contract as contract, ai_editor_qc
 from orchestrator.engine import OrchestrationEngine, Clip
 from orchestrator.production_parameters import subtitle_transform, gap_errors, silence_edges
 

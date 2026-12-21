@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from orchestrator import ai_editor_contract as identity
 from orchestrator.selection.experiment_contract import contract_for,validate_observation,validate_group,candidate_groups
 from orchestrator.selection.temporal_groups import replace_group
-from orchestrator.media.temporal_samples import validate as validate_samples,guard_outputs
+from orchestrator.media.temporal_samples import validate as validate_samples
 from orchestrator.vision import experiment_review,purpose_review
 from orchestrator.application import experiment_production as app,purpose_production
 from test_temporal_video_groups import timeline,clip

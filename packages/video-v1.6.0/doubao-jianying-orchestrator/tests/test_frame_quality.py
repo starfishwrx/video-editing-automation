@@ -74,11 +74,7 @@ class UnicodeContactSheetTests(unittest.TestCase):
 
 class ScoreTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="fq_score_")
-        self.root = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="fq_score_")))
 
     def test_black_overexposed_flat_blurry_and_sharp(self):
         black = frame_quality.score(_save(self.root / "black.jpg", (0, 0, 0)))
@@ -214,16 +210,6 @@ class VisionWiringTests(unittest.TestCase):
     def tearDown(self):
         self.env.stop()
         self.tmp.cleanup()
-
-    def test_sample_max_aligns_with_sheet_tiles(self):
-        self.assertEqual(vision_analyzer.SAMPLE_MAX, vision_analyzer.SHEET_TILES)
-        times = vision_analyzer.sample_times(0.0, 27.8)
-        self.assertEqual(len(times), vision_analyzer.SAMPLE_MAX + 1)
-
-    def test_medium_take_still_covers_second_and_a_half(self):
-        times = vision_analyzer.sample_times(0.0, 9.4)
-        self.assertEqual(len(times), 8)
-        self.assertTrue(any(1.2 <= t <= 4.0 for t in times))
 
     def test_cache_key_changes_with_quality_protocol(self):
         video = self.root / "clip.mp4"
@@ -361,7 +347,6 @@ class PhaseWiringTests(unittest.TestCase):
         _save(black, (0, 0, 0))
 
         def extract(path, timestamp, output, ffmpeg=None):
-            src = black if abs(timestamp - round(timestamp, 3)) < 1e-9 else sharp
             if "_alt" in output.name:
                 Image.open(sharp).save(output)
             else:

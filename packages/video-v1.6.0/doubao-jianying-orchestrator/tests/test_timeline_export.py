@@ -33,14 +33,10 @@ def example():
 
 class HeadlessPlanTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.font = self.root / "local.ttf"
         shutil.copyfile(ImageFont.truetype(layout_subtitle("x",1080,1920,font_name="Arial")["font_path"],12).path,self.font)
         self.t = example()
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def plan(self, t=None, **kwargs):
         return headless_plan(t or self.t, "review", self.font, review_only=True, **kwargs)

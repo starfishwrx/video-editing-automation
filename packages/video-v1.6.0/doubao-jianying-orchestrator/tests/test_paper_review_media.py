@@ -19,9 +19,7 @@ from orchestrator.vision import material_cache, vision_analyzer
 
 class PaperReviewMediaTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="paper review media ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="paper review media ")))
         self.directory = self.root / "replay"
         self.cache = self.root / "media cache"
         source = self.root / "synthetic.mp4"

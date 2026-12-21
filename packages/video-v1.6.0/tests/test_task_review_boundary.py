@@ -16,9 +16,7 @@ from tools.acceptance import task_review
 
 class TaskReviewBoundaryTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="task review ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="task review ")))
         self.task_dir = self.root / "work" / "record-fixture"
         self.task_dir.mkdir(parents=True)
         self.drafts = self.root / "drafts"

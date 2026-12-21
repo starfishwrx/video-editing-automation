@@ -98,11 +98,10 @@ class MeetingVoiceRequestTests(unittest.TestCase):
 
     def test_tempo_validation_keeps_range_and_rejects_bad_values(self):
         self.assertEqual(voice_tts.normalize_tempo(None), 1.0)
-        for invalid in (9, 0.1, True):
-            with self.assertRaises(ValueError):
+        self.assertEqual(voice_tts.normalize_tempo("1.2"), 1.2)
+        for invalid in (9, 0.1, True, "not-a-number"):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
                 voice_tts.normalize_tempo(invalid)
-        with self.assertRaises(ValueError):
-            voice_tts.normalize_tempo("not-a-number")
 
     def test_processed_path_requires_original_cache_for_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

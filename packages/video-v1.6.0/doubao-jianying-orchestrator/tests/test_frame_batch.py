@@ -31,14 +31,11 @@ def accurate_seek_test_ffmpeg() -> str:
 
 class ExtractFramesBatchTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="frame_batch_")
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="frame_batch_")))
         self.video = self.root / "clip.mp4"
         self.video.write_bytes(b"routing fixture")
         self.env = mock.patch.dict(os.environ, {"JY_FRAME_BATCH": "1"})
-        self.env.start()
-        self.addCleanup(self.env.stop)
+        self.enterContext(self.env)
 
     def test_disable_falls_back_to_single_extract(self):
         os.environ["JY_FRAME_BATCH"] = "0"

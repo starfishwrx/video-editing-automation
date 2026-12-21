@@ -21,9 +21,7 @@ from tools import batch_dispatch
 
 class FixedNarrationTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.audio = self.root / "first.wav"
         with wave.open(str(self.audio), "wb") as stream:
             stream.setnchannels(1)

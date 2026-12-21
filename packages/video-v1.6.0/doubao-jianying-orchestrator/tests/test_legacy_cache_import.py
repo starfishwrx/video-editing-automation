@@ -10,9 +10,7 @@ from orchestrator import legacy_cache_import, vision_analyzer as vision
 
 class LegacyCacheImportTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.video = self.root / "video.mp4"
         self.video.write_bytes(b"source")
         self.cache = self.root / "cache.json"

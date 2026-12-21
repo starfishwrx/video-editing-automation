@@ -427,23 +427,13 @@ class AudioSyncTests(unittest.TestCase):
             (draft / "draft_info.json").write_text(json.dumps(payload), encoding="utf-8")
             return draft_safety.validate_audio_video_bounds(draft)
 
-    def test_narration_after_picture_is_rejected(self):
-        issues = self._validate_audio_end(track_name="Narration", audio_start=0,
-                                          audio_duration=1_000_001)
-        self.assertEqual(len(issues), 1)
-        self.assertIn("超过画面结束", issues[0])
-
-    def test_external_audio_after_picture_is_rejected(self):
-        issues = self._validate_audio_end(track_name="External Audio", audio_start=100_000,
-                                          audio_duration=900_001)
-        self.assertEqual(len(issues), 1)
-        self.assertIn("超过画面结束", issues[0])
-
-    def test_bgm_after_full_timeline_is_rejected(self):
-        issues = self._validate_audio_end(track_name="BGM", audio_start=0,
-                                          audio_duration=1_000_001)
-        self.assertEqual(len(issues), 1)
-        self.assertIn("超过画面结束", issues[0])
+    def test_any_audio_track_one_microsecond_past_picture_is_rejected(self):
+        for track, start in (("Narration", 0), ("External Audio", 100_000), ("BGM", 0)):
+            with self.subTest(track=track):
+                issues = self._validate_audio_end(track_name=track, audio_start=start,
+                                                  audio_duration=1_000_001 - start)
+                self.assertEqual(len(issues), 1)
+                self.assertIn("超过画面结束", issues[0])
 
     def test_audio_ending_with_picture_is_allowed(self):
         self.assertEqual(self._validate_audio_end(track_name="BGM", audio_start=0,

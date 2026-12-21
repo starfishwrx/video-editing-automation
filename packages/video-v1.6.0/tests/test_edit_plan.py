@@ -22,9 +22,7 @@ import batch_worker
 
 class PlanTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.work = self.root / "work"
         self.source = self.root / "指定.avi"
         self.cues = [{"text": text, "shots": [{"source": self.source.name, "start_s": start}]}

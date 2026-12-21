@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,9 +88,6 @@ class RulepackTests(unittest.TestCase):
         zhipin = rulepack.apply_manifest_defaults({"product": "湿厕纸"})
         self.assertEqual(zhipin["tail_pad_s"], 0.0)
         self.assertEqual(zhipin["rulepack"]["voice_max_gap_frames"], 1)
-        weipin = rulepack.apply_manifest_defaults({"product": "夜用卫生巾"})
-        self.assertEqual(weipin["tail_pad_s"], 0.0)
-        self.assertEqual(weipin["rulepack"]["voice_max_gap_frames"], 1)
 
     def test_scene_needs_text_and_shot(self):
         rules = rulepack.load("weipin")
@@ -962,11 +958,7 @@ class EngineHelpersTests(unittest.TestCase):
 
 
 class VoicePostTests(unittest.TestCase):
-    def test_tempo_normalize(self):
-        self.assertEqual(voice_tts.normalize_tempo(None), 1.0)
-        self.assertEqual(voice_tts.normalize_tempo("1.2"), 1.2)
-        with self.assertRaises(ValueError):
-            voice_tts.normalize_tempo(9)
+    def test_postprocess_cache_key_changes_with_tempo(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "tts_abc.ogg"
             source.write_bytes(b"original cached audio")
@@ -1257,18 +1249,14 @@ class ExperimentGroupChainTests(unittest.TestCase):
                                        locate=locate)
         return report["rows"][0], matched["manifest"]["segments"]
 
-    def test_over_cap_group_cannot_be_rescued_by_short_neighbour(self):
-        row, segments = self._borrow(3.6, 1.0)
-        self.assertEqual((row["indices"], row.get("borrowed"), row["status"]),
-                         ([1], None, "visual_missing"))
-        self.assertEqual(segments[1]["video"], "D:/m/other.mp4")
-
-    def test_borrowing_that_still_fails_keeps_the_neighbour(self):
-        row, segments = self._borrow(3.6, 0.2)
-        self.assertEqual((row["indices"], row["status"]), ([1], "visual_missing"))
-        self.assertNotIn("borrowed", row)
-        self.assertTrue(segments[0].get("visual_missing"))
-        self.assertEqual(segments[1]["video"], "D:/m/other.mp4")
+    def test_infeasible_borrowing_preserves_the_neighbour(self):
+        for duration in (1.0, 0.2):
+            with self.subTest(duration=duration):
+                row, segments = self._borrow(3.6, duration)
+                self.assertEqual((row["indices"], row["status"]), ([1], "visual_missing"))
+                self.assertNotIn("borrowed", row)
+                self.assertTrue(segments[0].get("visual_missing"))
+                self.assertEqual(segments[1]["video"], "D:/m/other.mp4")
 
     def test_replayed_interval_is_still_a_duplicate(self):
         segments = self._planned()

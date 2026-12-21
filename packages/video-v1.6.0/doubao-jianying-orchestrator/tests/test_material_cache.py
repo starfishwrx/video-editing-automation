@@ -14,7 +14,7 @@ from orchestrator import ai_editor, ai_editor_contract as contract, material_cac
 from orchestrator import vision_analyzer as vision
 from orchestrator.application import cli
 from orchestrator.vision import evidence_store
-from test_v152_resume_integrity import SHOT_ID, _first_pass, _text
+from vision_fixtures import SHOT_ID, first_pass as _first_pass, text_response as _text
 
 
 class MaterialCacheTests(unittest.TestCase):

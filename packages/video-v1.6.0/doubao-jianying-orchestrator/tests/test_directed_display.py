@@ -11,9 +11,7 @@ from orchestrator.selection import ai_editor, directed_display
 
 class DirectedDisplayTests(unittest.TestCase):
     def setUp(self):
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.directory = Path(tmp.name)
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
         self.source = str(self.directory / "candidate.mp4")
         self.shot = {"shot_id": "candidate", "video": self.source, "status": "ready_for_matching",
                      "source_start": 0, "source_end": 2}

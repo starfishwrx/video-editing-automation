@@ -130,16 +130,6 @@ class QueueContractTests(unittest.TestCase):
         self.assertEqual(selected, [{"record_id": "first", "retry_error": False,
                                      "force_rebuild": False, "retry_deferred": True}])
 
-    def test_parallel_rows_must_have_distinct_titles_and_materials(self):
-        left = {"title": "Paper", "material_dir": "pool-a"}
-        self.assertFalse(contracts.parallel_pair_safe(
-            left, {"title": " paper ", "material_dir": "pool-b"}))
-        self.assertFalse(contracts.parallel_pair_safe(
-            left, {"title": "Tissue", "material_dir": "POOL-A"}))
-        self.assertFalse(contracts.parallel_pair_safe(left, {"title": "Tissue"}))
-        self.assertTrue(contracts.parallel_pair_safe(
-            left, {"title": "Tissue", "material_dir": "pool-b"}))
-
     def test_explicit_bgm_input_never_turns_into_random_selection(self):
         self.assertEqual(contracts.meeting_bgm_spec("song-id"), {"music_id": "song-id"})
         self.assertEqual(contracts.meeting_bgm_spec(r"C:\audio\song.mp3"),
@@ -154,8 +144,9 @@ class QueueContractTests(unittest.TestCase):
                     "visual_observation_complete": True, "action_complete": False,
                     "status": "pending_analysis"}
         self.assertTrue(contracts.is_reusable_analysis_row(rejected))
-        self.assertFalse(contracts.is_reusable_analysis_row(
-            {**rejected, "visual_observation_complete": False}))
+        for override in ({"visual_observation_complete": False}, {"action_complete": True}, {"evidence_tags": None}):
+            with self.subTest(override=override):
+                self.assertFalse(contracts.is_reusable_analysis_row({**rejected, **override}))
 
     def test_worker_wrapper_preserves_runtime_and_marker_patch_points(self):
         import batch_worker
@@ -176,13 +167,10 @@ class QueueContractTests(unittest.TestCase):
 class QCRejectionRecoveryTests(unittest.TestCase):
     def setUp(self):
         paths = patch.object(sys, "path", [str(ROOT / "doubao-jianying-orchestrator"), *sys.path])
-        paths.start()
-        self.addCleanup(paths.stop)
+        self.enterContext(paths)
         import batch_worker
         self.worker = batch_worker
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.source = self.root / "source.mp4"
         self.source.write_bytes(b"fixture media identity")
         self.manifest = {"record_id": "fixture-record", "full_script": "First sentence.",

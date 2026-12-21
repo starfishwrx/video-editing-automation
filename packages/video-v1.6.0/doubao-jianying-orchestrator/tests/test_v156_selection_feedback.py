@@ -55,19 +55,12 @@ class SelectionFeedbackTests(unittest.TestCase):
         self.assertTrue(result["ok"], result["pending_items"])
         return result
 
-    def test_infeasible_other_source_cannot_evict_usable_evidence(self):
-        self.assertEqual(self._two_sentences()["accepted_shots"], ["first", "best"])
-
-    def test_infeasible_other_setup_cannot_evict_usable_evidence(self):
-        self.assertEqual(self._two_sentences(same_setup=True)["accepted_shots"], ["first", "best"])
-
-    def test_much_weaker_alternative_cannot_trigger_adjacent_ban(self):
-        self.assertEqual(self._two_sentences(alternative_score=70, feasible=True)["accepted_shots"],
-                         ["first", "best"])
-
-    def test_equal_quality_near_tie_still_avoids_adjacent_source(self):
-        self.assertEqual(self._two_sentences(alternative_score=95, feasible=True)["accepted_shots"],
-                         ["first", "bad"])
+    def test_only_feasible_near_ties_avoid_adjacent_repeats(self):
+        for options, expected in (({}, "best"), ({"same_setup": True}, "best"),
+                                  ({"feasible": True, "alternative_score": 70}, "best"),
+                                  ({"feasible": True, "alternative_score": 95}, "bad")):
+            with self.subTest(options=options):
+                self.assertEqual(self._two_sentences(**options)["accepted_shots"], ["first", expected])
 
     def _ledger_pick(self, low):
         high, fresh = shot("high"), shot("fresh")
@@ -75,11 +68,10 @@ class SelectionFeedbackTests(unittest.TestCase):
         with mock.patch.object(usage_ledger, "load_usage", return_value={key: usage_ledger.SAME_TASK}):
             return sa.match_manifest(manifest(), analysis([high, fresh], [("high", 99), ("fresh", low)]))
 
-    def test_unused_70_cannot_displace_used_99(self):
-        self.assertEqual(self._ledger_pick(70)["accepted_shots"], ["high"])
-
-    def test_near_tied_unused_candidate_can_win(self):
-        self.assertEqual(self._ledger_pick(94)["accepted_shots"], ["fresh"])
+    def test_unused_shot_wins_only_within_near_tie(self):
+        for score, choice in ((70, "high"), (94, "fresh")):
+            with self.subTest(score=score):
+                self.assertEqual(self._ledger_pick(score)["accepted_shots"], [choice])
 
     def test_report_first_candidate_matches_feasible_selection(self):
         bad = shot("bad", duration=0.25, source_end=0.25, material_duration_us=250000,

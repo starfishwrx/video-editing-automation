@@ -17,8 +17,7 @@ from orchestrator.task_inputs import normalize_meeting_task
 
 class SentenceReviewTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.task_dir = self.root / 'private-task'
         self.source = self.root / 'fixture.mp4'
         self.source.write_bytes(b'synthetic-source')
@@ -44,9 +43,6 @@ class SentenceReviewTests(unittest.TestCase):
                        'reviewed_by': 'synthetic-reviewer', 'notes': 'synthetic fixture only',
                        'evidence': [{'path': str(self.proof), 'sha256': pe.file_hash(self.proof)}],
                        'accepted': [self.candidate], 'rejected': []}
-
-    def tearDown(self):
-        self.temporary.cleanup()
 
     def _raw(self, reviews=None):
         return {**self.binding, 'sentence_reviews': reviews if reviews is not None else [self.review]}

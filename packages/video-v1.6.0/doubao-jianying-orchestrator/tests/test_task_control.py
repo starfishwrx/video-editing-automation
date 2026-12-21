@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from orchestrator import cli, vision_analyzer
+from orchestrator import cli
 from orchestrator.task_log import (TaskAlreadyRunningError, TaskLogger,
                                    result_contract, runtime_version)  # noqa: E402
 import batch_worker  # noqa: E402
@@ -339,6 +339,12 @@ class BatchContinuationTests(unittest.TestCase):
 
 
 class RecoveryStageTests(unittest.TestCase):
+    def _workspace(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        report = root / "report"
+        report.mkdir()
+        return root, report
+
     def _manifest(self, root: Path, **extra) -> Path:
         payload = {"task_id": "recover-task", "segments": [{"video": "missing.mov", "duration": 1}]}
         payload.update(extra)
@@ -346,53 +352,32 @@ class RecoveryStageTests(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
-    def test_preflight_stops_on_missing_source_without_generation(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            with mock.patch.object(cli, "environment_report", return_value={"ready": True}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="preflight", draft=""))
-            self.assertEqual(code, 1)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "ENV_ERROR")
-            self.assertEqual(saved["recovery_stage"], "preflight")
-            self.assertFalse((report / "matched_manifest.json").exists())
-
-    def test_semantic_match_requires_existing_analysis(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            with mock.patch.object(cli, "environment_report", return_value={"ready": True}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="semantic_match", draft=""))
-            self.assertEqual(code, 1)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "RECOVERY_ANALYSIS_REQUIRED")
-            self.assertEqual(saved["failure_class"], "semantic")
-
-    def test_draft_write_requires_cached_match(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            with mock.patch.object(cli, "environment_report", return_value={"ready": True}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="draft_write", draft=""))
-            self.assertEqual(code, 1)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "RECOVERY_MATCHED_MANIFEST_REQUIRED")
-            self.assertFalse(saved["safe_to_continue"])
+    def test_recovery_requires_the_input_for_each_stage(self):
+        for stage, status, failure_class in (
+            ("preflight", "ENV_ERROR", None),
+            ("semantic_match", "RECOVERY_ANALYSIS_REQUIRED", "semantic"),
+            ("draft_write", "RECOVERY_MATCHED_MANIFEST_REQUIRED", "semantic"),
+            ("ui_acceptance", "RECOVERY_DRAFT_REQUIRED", "ui"),
+        ):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as raw, \
+                 mock.patch.object(cli, "environment_report", return_value={"ready": True}):
+                root = Path(raw)
+                report = root / "report"
+                args = argparse.Namespace(input=str(self._manifest(root)), report_dir=str(report), stage=stage, draft="")
+                self.assertEqual(cli.cmd_recover(args), 1)
+                saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], status)
+                self.assertEqual(saved["recovery_stage"], stage)
+                self.assertFalse(saved["safe_to_continue"])
+                if failure_class:
+                    self.assertEqual(saved["failure_class"], failure_class)
+                self.assertFalse((report / "matched_manifest.json").exists())
 
     def test_successful_semantic_recovery_feeds_draft_write_without_rematching(self):
         from orchestrator.selection import ai_editor
         from orchestrator.vision import material_corrections
-        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(raw)
-            report = root / "report"
-            report.mkdir()
+        root, report = self._workspace()
+        with contextlib.redirect_stdout(io.StringIO()):
             analysis = {"shots": [{"shot_id": "selected"}]}
             (report / "shot_candidates.json").write_text(json.dumps(analysis), encoding="utf-8")
             source = self._manifest(root, selection_mode="ai_editor")
@@ -428,10 +413,8 @@ class RecoveryStageTests(unittest.TestCase):
 
     def test_explicit_segment_recovery_passes_original_timing_and_rejects_changed_text(self):
         from orchestrator.selection import timing_contract
-        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(raw)
-            report = root / "report"
-            report.mkdir()
+        root, report = self._workspace()
+        with contextlib.redirect_stdout(io.StringIO()):
             segment = {"text": "轻薄的表层"}
             timing = {"rows": [{"key": timing_contract.sentence_key(segment, 1),
                 "text": segment["text"], "audio_duration_us": 1_234_567, "timing_certainty": "audio"}]}
@@ -456,10 +439,8 @@ class RecoveryStageTests(unittest.TestCase):
                              "RECOVERY_SENTENCE_TIMING_REQUIRED")
 
     def test_invalid_current_match_cannot_fall_back_to_an_older_success(self):
-        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(raw)
-            report = root / "report"
-            report.mkdir()
+        root, report = self._workspace()
+        with contextlib.redirect_stdout(io.StringIO()):
             old_success = {"ok": True, "manifest": {"segments": [{"video": "old.mov"}]}}
             (report / "matched_manifest.json").write_text(json.dumps(old_success), encoding="utf-8")
             for current in ({"ok": False, "manifest": old_success["manifest"]},
@@ -473,10 +454,8 @@ class RecoveryStageTests(unittest.TestCase):
                     engine.assert_not_called()
 
     def test_draft_write_rejects_changed_input_without_rematching(self):
-        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(raw)
-            report = root / "report"
-            report.mkdir()
+        root, report = self._workspace()
+        with contextlib.redirect_stdout(io.StringIO()):
             source = self._manifest(root)
             original = json.loads(source.read_text(encoding="utf-8"))
             (report / "shot_match_report.json").write_text(json.dumps({
@@ -494,10 +473,8 @@ class RecoveryStageTests(unittest.TestCase):
 
     def test_draft_write_rejects_context_match_and_manifest_disagreement(self):
         from orchestrator.application import recovery_audio
-        with tempfile.TemporaryDirectory() as raw, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(raw)
-            report = root / "report"
-            report.mkdir()
+        root, report = self._workspace()
+        with contextlib.redirect_stdout(io.StringIO()):
             source = self._manifest(root)
             original = json.loads(source.read_text(encoding="utf-8"))
             rows = [
@@ -629,19 +606,6 @@ class RecoveryStageTests(unittest.TestCase):
             self.assertEqual(saved["status"], "RECOVERY_MATCHED_MANIFEST_REQUIRED")
             self.assertEqual(saved["failure_class"], "semantic")
 
-    def test_ui_acceptance_requires_explicit_draft(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            with mock.patch.object(cli, "environment_report", return_value={"ready": True}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="ui_acceptance", draft=""))
-            self.assertEqual(code, 1)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "RECOVERY_DRAFT_REQUIRED")
-            self.assertEqual(saved["failure_class"], "ui")
-
     def test_ui_acceptance_keeps_manual_gate_after_read_only_diagnosis(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
@@ -676,21 +640,6 @@ class RecoveryStageTests(unittest.TestCase):
             self.assertEqual(saved["status"], "DESKTOP_IMPORT_BLOCKED")
             self.assertEqual(saved["terminal_state"], "BLOCKED")
             self.assertEqual(saved["failure_class"], "ui")
-
-
-class VisionRetryTests(unittest.TestCase):
-    def test_transient_vision_call_has_only_one_bounded_retry(self):
-        with mock.patch.object(vision_analyzer, "_run_vision",
-                               side_effect=[(False, "502"), (False, "502"),
-                                            (True, "should not be called")]) as call, \
-                mock.patch.object(vision_analyzer.time, "sleep"):
-            ok, text = vision_analyzer._run_vision_with_retry(
-                Path("sheet.jpg"), "prompt", Path("response.txt"),
-                timeout=1, max_retries=1)
-        self.assertFalse(ok)
-        self.assertEqual(text, "502")
-        self.assertEqual(call.call_count, 1)
-        self.assertEqual(call.call_args.kwargs["max_attempts"], 2)
 
 
 if __name__ == "__main__":

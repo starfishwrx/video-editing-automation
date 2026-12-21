@@ -109,8 +109,7 @@ def available_slot(timeout=None):
 
 class VisionClientTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.output = self.root / "result.json"
         self.body = {"model": "offline-test", "max_tokens": 16384,
                      "messages": [{"role": "user", "content": "offline prompt"}]}
@@ -120,12 +119,7 @@ class VisionClientTests(unittest.TestCase):
                                                   "JY_CONCURRENCY_POLICY_FILE": "", "JY_SLOT_DIR": str(self.root / "slots"),
                                                   "JY_VISION_LENGTH_RETRY_VERIFIED": "0"})]
         for patcher in self.patches:
-            patcher.start()
-
-    def tearDown(self):
-        for patcher in reversed(self.patches):
-            patcher.stop()
-        self.temp.cleanup()
+            self.enterContext(patcher)
 
     def call(self, server, **kwargs):
         return client.post_chat(server.url, "test-key-must-not-be-logged", self.body,

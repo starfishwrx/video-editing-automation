@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator import vision_analyzer as vision
 from orchestrator.file_safety import file_lock
-from test_v152_resume_integrity import SHOT_ID, _first_pass, _text
+from vision_fixtures import SHOT_ID, first_pass as _first_pass, text_response as _text
 
 
 class SharedProductVisionCacheTests(unittest.TestCase):

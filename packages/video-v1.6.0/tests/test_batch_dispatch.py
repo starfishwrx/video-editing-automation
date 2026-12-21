@@ -18,9 +18,7 @@ from orchestrator.file_safety import file_lock
 
 class BatchDispatchTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.policy = RuntimePolicy(task_workers=1, prep_workers=2, slot_dir=str(self.root / "slots"))
         self.preflight = patch.object(dispatch, "_production_preflight", return_value={"ready": True, "runtime": {}})
         self.preflight.start()
@@ -195,14 +193,17 @@ class BatchDispatchTests(unittest.TestCase):
                           runner=run)
         self.assertNotEqual(run.call_args.args[0]["_dispatch_first_pass_cohort"], saved)
 
-    def test_second_entry_remains_retryable_while_supervisor_is_busy(self):
-        Path(self.policy.slot_dir).mkdir(parents=True, exist_ok=True)
-        with file_lock(Path(self.policy.slot_dir) / "batch_dispatch", timeout=0):
+    def test_busy_supervisor_leaves_second_entry_retryable_without_persisting_config(self):
+        slots = Path(self.policy.slot_dir)
+        slots.mkdir(parents=True, exist_ok=True)
+        with file_lock(slots / "batch_dispatch", timeout=0), \
+             patch.dict(dispatch.os.environ, {"JY_SELECTION_MODE": "legacy", "ARK_API_KEY": "fixture-secret"}):
             result = self.dispatch_orders([{"record_id": "queued"}], work=self.root, policy=self.policy)
         self.assertEqual(result[0]["status"], "BLOCKED")
         self.assertEqual(result[0]["error"], "DISPATCH_SUPERVISOR_BUSY_RETRY")
         self.assertTrue(result[0]["retryable"])
-        self.assertFalse((Path(self.policy.slot_dir) / 'batch_submissions').exists())
+        self.assertFalse((slots / "batch_submissions").exists())
+        self.assertNotIn("fixture-secret", json.dumps(result))
 
     def test_dry_run_is_read_only_and_material_resume_does_not_build(self):
         work = self.root / "new"
@@ -222,32 +223,12 @@ class BatchDispatchTests(unittest.TestCase):
                                   cwd=ROOT, capture_output=True, text=True, timeout=20)
             self.assertNotEqual(proc.returncode, 0, proc.stdout)
 
-    def test_wait_uses_short_timeout_to_allow_periodic_polling(self):
-        called = {"timeout_values": []}
-
-        real_wait = dispatch.wait
-
-        def wrapped_wait(fs, timeout=None, return_when=None):
-            called["timeout_values"].append(timeout)
-            return real_wait(fs, timeout=timeout, return_when=return_when)
-
-        def runner(task, stage, env, work):
-            return {"record_id": task["record_id"], "formal_deliveries": 0}
-
-        old = dispatch.wait
-        try:
-            dispatch.wait = wrapped_wait
-            self.dispatch_orders([{"record_id": "one", "material_dir": "m"}],
-                              work=self.root, policy=self.policy,
-                              runner=runner)
-        finally:
-            dispatch.wait = old
-        self.assertTrue(any((t is not None and t > 0) for t in called["timeout_values"]),
-                        f"expected wait to be called with a positive timeout; seen={called['timeout_values']}")
-
-    def test_stage_and_wait_timings_are_measured_and_mp4_is_unknown(self):
-        rows = self.dispatch_orders([{"record_id": "timed"}], work=self.root, policy=self.policy,
-            runner=lambda *args: {"record_id": "timed", "formal_deliveries": 2})
+    def test_dispatch_polls_with_timeout_and_reports_only_verified_deliveries(self):
+        with patch.object(dispatch, "wait", wraps=dispatch.wait) as wait:
+            rows = self.dispatch_orders([{"record_id": "timed", "material_dir": "m"}],
+                                        work=self.root, policy=self.policy,
+                                        runner=lambda *args: {"record_id": "timed", "formal_deliveries": 2})
+        self.assertTrue(any((call.kwargs.get("timeout") or 0) > 0 for call in wait.call_args_list))
         task, = rows
         self.assertEqual(task["material_wait_s"], 0)
         self.assertEqual(task["stage"], "build")
@@ -375,16 +356,6 @@ class BatchDispatchTests(unittest.TestCase):
                 work=self.root, policy=self.policy, resume_stage="qc",
                 runner=lambda task, *args: {"record_id": task["record_id"], "status": "OK"})
             self.assertEqual(rows[0]["status"], "OK")
-
-    def test_busy_supervisor_does_not_persist_another_configuration(self):
-        Path(self.policy.slot_dir).mkdir(parents=True, exist_ok=True)
-        with patch.dict(dispatch.os.environ, {'JY_SELECTION_MODE': 'ai_editor', 'ARK_API_KEY': 'fixture-secret'}):
-            with file_lock(Path(self.policy.slot_dir) / 'batch_dispatch', timeout=0), \
-                 patch.dict(dispatch.os.environ, {'JY_SELECTION_MODE': 'legacy'}):
-                result = self.dispatch_orders([{'record_id': 'other'}], work=self.root, policy=self.policy)
-        self.assertEqual(result[0]['status'], 'BLOCKED')
-        self.assertEqual(result[0]['error'], 'DISPATCH_SUPERVISOR_BUSY_RETRY')
-        self.assertNotIn('fixture-secret', json.dumps(result))
 
     def test_missing_voice_catalog_blocks_even_empty_or_preset_voice_before_build(self):
         from orchestrator.audio import library_resources

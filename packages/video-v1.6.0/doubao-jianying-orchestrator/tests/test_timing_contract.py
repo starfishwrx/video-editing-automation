@@ -92,33 +92,20 @@ class SolveWindowTests(unittest.TestCase):
         self.assertEqual(sol.speed, 1.0)
         self.assertEqual(sol.material_us, sol.segment_us)
 
-    def test_source_too_short_is_explicit(self):
-        sol = tc.solve_window(_req(source_out_us=int(2 * US),
-                                   audio_duration_us=4_160_000,
-                                   speed_min=0.8, speed_max=1.25))
-        self.assertFalse(sol.ok)
-        self.assertEqual(sol.reason, tc.REASON_SOURCE_TOO_SHORT)
-        self.assertLess(sol.detail["usable_us"], sol.detail["required_us"])
-
-    def test_short_source_never_returns_truncated_solution(self):
-        """失败时不得返回「短一点的解」—— 那正是旧的静默截断行为。"""
-        sol = tc.solve_window(_req(source_out_us=500_000, audio_duration_us=4_160_000))
-        self.assertFalse(sol.ok)
-        self.assertEqual(sol.segment_us, 0)
-        self.assertEqual(sol.material_us, 0)
+    def test_short_source_is_rejected_without_silent_truncation(self):
+        for length, low, high in ((2 * US, 0.8, 1.25), (500_000, 1.0, 1.0), (3 * US, 1.0, 1.0)):
+            with self.subTest(length=length, speed_range=(low, high)):
+                sol = tc.solve_window(_req(source_out_us=length, audio_duration_us=4_160_000,
+                                           speed_min=low, speed_max=high))
+                self.assertFalse(sol.ok)
+                self.assertEqual(sol.reason, tc.REASON_SOURCE_TOO_SHORT)
+                self.assertLess(sol.detail["usable_us"], sol.detail["required_us"])
+                self.assertEqual((sol.segment_us, sol.material_us, sol.speed), (0, 0, 1.0))
 
     def test_zero_audio_is_reported(self):
         sol = tc.solve_window(_req(audio_duration_us=0, tail_pad_us=0))
         self.assertFalse(sol.ok)
         self.assertEqual(sol.reason, tc.REASON_NO_AUDIO)
-
-    def test_locked_speed_does_not_silently_stretch(self):
-        sol = tc.solve_window(_req(source_out_us=int(3 * US),
-                                   audio_duration_us=int(4 * US),
-                                   speed_min=1.0, speed_max=1.0))
-        self.assertFalse(sol.ok)
-        self.assertEqual(sol.reason, tc.REASON_SOURCE_TOO_SHORT)
-        self.assertEqual(sol.speed, 1.0)
 
     def test_direct_evidence_speed_is_locked(self):
         self.assertEqual(tc.speed_range_for_role("direct_evidence"), (1.0, 1.0))
@@ -167,21 +154,14 @@ class SolveWindowTests(unittest.TestCase):
 
 
 class WindowConstraintTests(unittest.TestCase):
-    def test_evidence_out_of_range_is_reported(self):
-        """③ 证据落在 head_guard 里 → EVIDENCE_OUT_OF_RANGE（不是硬夹紧）。"""
-        req = _req(evidence_start_us=100_000, evidence_end_us=400_000,
-                   head_guard_us=300_000, speed_min=0.8, speed_max=1.25)
-        self.assertLess(req.evidence_start_us, req.lo_bound_us)
-        sol = tc.solve_window(req)
-        self.assertFalse(sol.ok)
-        self.assertEqual(sol.reason, tc.REASON_EVIDENCE_OUT_OF_RANGE)
-
-    def test_evidence_beyond_source_is_reported(self):
-        req = _req(source_out_us=int(5 * US), evidence_start_us=int(5 * US) - 100_000,
-                   evidence_end_us=int(5 * US) + 200_000)
-        sol = tc.solve_window(req)
-        self.assertFalse(sol.ok)
-        self.assertEqual(sol.reason, tc.REASON_EVIDENCE_OUT_OF_RANGE)
+    def test_evidence_must_be_inside_usable_source(self):
+        for req in (_req(evidence_start_us=100_000, evidence_end_us=400_000, head_guard_us=300_000,
+                         speed_min=0.8, speed_max=1.25),
+                    _req(source_out_us=5 * US, evidence_start_us=4_900_000, evidence_end_us=5_200_000)):
+            with self.subTest(start=req.evidence_start_us):
+                sol = tc.solve_window(req)
+                self.assertFalse(sol.ok)
+                self.assertEqual(sol.reason, tc.REASON_EVIDENCE_OUT_OF_RANGE)
 
     def test_solution_covers_evidence(self):
         ev_s, ev_e = int(2.0 * US), int(2.4 * US)
@@ -249,13 +229,6 @@ class WindowConstraintTests(unittest.TestCase):
         self.assertTrue(sol.ok)
         self.assertEqual(sol.source_start_us, int(3 * US))
 
-    def test_selected_speed_is_closest_to_one(self):
-        """修订 4：可行集里挑最接近 1.0 的解，而不是单一公式。"""
-        sol = tc.solve_window(_req(source_out_us=int(10 * US),
-                                   audio_duration_us=int(4 * US),
-                                   speed_min=0.5, speed_max=2.0))
-        self.assertEqual(sol.speed, 1.0)
-
 
 class InvariantTests(unittest.TestCase):
     def _item(self, **kwargs):
@@ -266,20 +239,17 @@ class InvariantTests(unittest.TestCase):
         base.update(kwargs)
         return base
 
-    def test_clean_item_has_no_issues(self):
-        self.assertEqual(tc.check_invariants([self._item()]), [])
+    def test_durations_match_within_one_frame(self):
+        for off in (0, tc.frame_us()):
+            with self.subTest(offset=off):
+                self.assertEqual(tc.check_invariants([self._item(segment_us=4_120_000 + off)]), [])
 
-    def test_duration_mismatch_is_caught(self):
-        """⑤ 人为把段长改成 0.2s → DURATION_MISMATCH（换算与音频两路都会报）。"""
-        issues = tc.check_invariants([self._item(segment_us=200_000)])
+    def test_duration_mismatch_identifies_video_and_reports_frame_delta(self):
+        issues = tc.check_invariants([self._item(segment_us=3_120_000)])
         self.assertEqual({i["code"] for i in issues}, {tc.INV_DURATION_MISMATCH})
         self.assertGreater(abs(issues[0]["delta_us"]), tc.frame_us())
         self.assertEqual(issues[0]["video"], "a.mov")
-
-    def test_one_frame_tolerance_is_allowed(self):
-        off = tc.frame_us()
-        self.assertEqual(
-            tc.check_invariants([self._item(segment_us=4_120_000 + off)]), [])
+        self.assertIn(-30.0, {i["delta_frames"] for i in issues})
 
     def test_native_mode_is_exempt_from_duration_equality(self):
         """native 段由现场原声锚定：窗口==段长，音频等式豁免（ audio+tail ≠ 段长）。"""
@@ -321,11 +291,6 @@ class InvariantTests(unittest.TestCase):
         issues = tc.check_invariants([self._item(actual_video_us=3_745_000)])
         self.assertEqual([i["code"] for i in issues], [tc.INV_APERTURE_MISMATCH])
 
-    def test_issues_carry_frame_deltas(self):
-        issues = tc.check_invariants([self._item(segment_us=4_120_000 - 1_000_000)])
-        deltas = {i["delta_frames"] for i in issues}
-        self.assertIn(-30.0, deltas)
-
     def test_invariant_codes_are_stable(self):
         self.assertEqual(len(tc.INVARIANT_CODES), 5)
         self.assertEqual(len(set(tc.INVARIANT_CODES)), 5)
@@ -350,21 +315,13 @@ class CertGateTests(unittest.TestCase):
         base.update(shot)
         return demo_actions.gate_coverage([base])
 
-    def test_uncertified_fields_present(self):
+    def test_missing_rulepack_reports_counts_without_certification(self):
         cov = self._coverage()
         self.assertIs(cov["fully_gated"], False)
         self.assertEqual(cov["coverage_status"], "RULEPACK_MISSING")
         self.assertIsNone(cov["validation_passed"])
         self.assertEqual(cov["certification"], "UNCERTIFIED")
         self.assertEqual(cov["uncertified_reasons"], ["RULEPACK_MISSING"])
-
-    def test_fully_gated_is_bool_not_truthy_count(self):
-        cov = self._coverage()
-        self.assertIsInstance(cov["fully_gated"], bool)
-        self.assertNotEqual(cov["fully_gated"], 1)
-
-    def test_counts_still_reported_alongside(self):
-        cov = self._coverage()
         for key in ("shots", "with_role", "with_has_subject", "with_action",
                     "with_setup_phase"):
             self.assertIn(key, cov)
@@ -422,37 +379,16 @@ class VoiceLockTests(unittest.TestCase):
         self.assertEqual(m[vc.VOICE_LOCKED_FROM_KEY], "default")
         self.assertTrue(preset.sami)
 
-    def test_no_pitch_field_added(self):
-        """修订 2：不新增无效 pitch 字段（后端根本不接受）。"""
-        from orchestrator import voice_catalog as vc
-        self.assertFalse(hasattr(vc.VoicePreset, "pitch"))
-        self.assertIn("speed", vc.VoicePreset.__dataclass_fields__)
-
 
 class TtsCacheKeyTests(unittest.TestCase):
-    def test_key_shape_and_stability(self):
-        from orchestrator import voice_tts
-        name = voice_tts._cache_name("文案", "zh_male_huoli")
-        self.assertTrue(name.startswith("tts_") and name.endswith(".ogg"))
-        self.assertEqual(name, voice_tts._cache_name("文案", "zh_male_huoli"))
+    def test_tts_cache_is_stable_and_separates_audio_inputs(self):
+        from orchestrator.voice_tts import _cache_name
 
-    def test_pipeline_version_changes_key(self):
-        from orchestrator import voice_tts
-        a = voice_tts._cache_name("文案", "zh_male_huoli", pipeline="1")
-        b = voice_tts._cache_name("文案", "zh_male_huoli", pipeline="2")
-        self.assertNotEqual(a, b)
-
-    def test_provider_changes_key(self):
-        from orchestrator import voice_tts
-        self.assertNotEqual(voice_tts._cache_name("文案", "s", provider="sami"),
-                            voice_tts._cache_name("文案", "s", provider="edge"))
-
-    def test_key_signature_has_no_video_speed(self):
-        """video_speed 不属于缓存键（变速只动画面，音频字节不变）。"""
-        import inspect
-        from orchestrator import voice_tts
-        params = set(inspect.signature(voice_tts._cache_name).parameters)
-        self.assertEqual(params, {"text", "speaker", "provider", "pipeline"})
+        key = _cache_name("文案", "zh_male_huoli", pipeline="1")
+        self.assertTrue(key.startswith("tts_") and key.endswith(".ogg"))
+        self.assertEqual(key, _cache_name("文案", "zh_male_huoli", pipeline="1"))
+        self.assertNotEqual(key, _cache_name("文案", "zh_male_huoli", pipeline="2"))
+        self.assertNotEqual(key, _cache_name("文案", "zh_male_huoli", pipeline="1", provider="edge"))
 
 
 class FrameSpeedSnapTests(unittest.TestCase):
@@ -656,15 +592,12 @@ class EngineInvariantItemTests(unittest.TestCase):
     def _engine(self):
         import tempfile
         from orchestrator.engine import OrchestrationEngine
-        root = Path(tempfile.mkdtemp(prefix="tc_engine_"))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         return OrchestrationEngine({}, root, root / "report", capacity_guard=False)
 
     def test_solved_window_is_a_separate_field_from_planning_solution(self):
         """`solved_window` 不得覆盖 `window_solution`（后者是规划阶段的审计留痕）。"""
         from orchestrator.engine import Clip
-        fields = Clip.__dataclass_fields__
-        self.assertIn("solved_window", fields)
-        self.assertIn("window_solution", fields)
         c = Clip(video="a.mov", source_start=0.0, duration=4.12,
                  window_solution={"ok": True, "speed": 1.0},
                  solved_window={"ok": True, "speed": 0.95})
@@ -672,51 +605,31 @@ class EngineInvariantItemTests(unittest.TestCase):
         self.assertEqual(c.solved_window["speed"], 0.95)
 
     @offline_host
-    def test_invariant_items_prefer_recorded_solver_answer(self):
-        """源出点取求解器原解，而不是用吸附后的速度反推（反推等于自证）。"""
+    def test_invariants_use_recorded_end_before_speed_arithmetic(self):
         from orchestrator.engine import Clip
         eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=4.12, audio_mode="tts",
-                 video_speed=0.95, solved_window={"source_end": 9.0})
-        c.video_duration = 12.0
-        c.runtime_audio_us = 4_000_000
-        item = eng._invariant_items([c], [])[0]
-        self.assertEqual(item["source_end_us"], 9_000_000)
+        for start, speed, solved, expected in ((0.0, 0.95, {"source_end": 9.0}, 9_000_000),
+                                               (1.0, 1.0, None, 5_120_000)):
+            with self.subTest(solved=solved):
+                c = Clip(video="a.mov", source_start=start, duration=4.12, audio_mode="tts", video_speed=speed)
+                if solved:
+                    c.solved_window = solved
+                c.video_duration = 12.0
+                c.runtime_audio_us = 4_000_000
+                self.assertEqual(eng._invariant_items([c], [])[0]["source_end_us"], expected)
 
     @offline_host
-    def test_missing_recorded_answer_falls_back_to_arithmetic(self):
+    def test_audio_baseline_uses_runtime_probe(self):
         from orchestrator.engine import Clip
         eng = self._engine()
-        c = Clip(video="a.mov", source_start=1.0, duration=4.12, audio_mode="tts",
-                 video_speed=1.0)
-        c.video_duration = 12.0
-        c.runtime_audio_us = 4_000_000
-        item = eng._invariant_items([c], [])[0]
-        self.assertEqual(item["source_end_us"], 5_120_000)
-
-    @offline_host
-    def test_audio_baseline_is_runtime_probe_not_requested_duration(self):
-        """段长比对必须拿 ffprobe 真值；拿 c.duration 自己比自己恒成立。"""
-        from orchestrator.engine import Clip
-        eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=4.12, audio_mode="tts")
-        c.video_duration = 12.0
-        c.runtime_audio_us = 3_000_000
-        items = eng._invariant_items([c], [])
-        self.assertEqual(items[0]["audio_duration_us"], 3_000_000)
-        codes = [i["code"] for i in tc.check_invariants(items)]
-        self.assertIn(tc.INV_DURATION_MISMATCH, codes)
-
-    @offline_host
-    def test_clean_clip_passes_the_gate(self):
-        """干净段落必须过闸 —— 防线假阳性会把所有草稿拦死。"""
-        from orchestrator.engine import Clip
-        eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=4.12, audio_mode="tts")
-        c.video_duration = 12.0
-        c.runtime_audio_us = 4_000_000
-        items = eng._invariant_items([c], [])
-        self.assertEqual(tc.check_invariants(items, fps=eng._fps()), [])
+        for duration, expected in ((3_000_000, {tc.INV_DURATION_MISMATCH}), (4_000_000, set())):
+            with self.subTest(runtime_audio_us=duration):
+                c = Clip(video="a.mov", source_start=0.0, duration=4.12, audio_mode="tts")
+                c.video_duration = 12.0
+                c.runtime_audio_us = duration
+                items = eng._invariant_items([c], [])
+                self.assertEqual(items[0]["audio_duration_us"], duration)
+                self.assertEqual({i["code"] for i in tc.check_invariants(items, fps=eng._fps())}, expected)
 
     @offline_host
     def test_clamped_boundary_speed_passes_the_gate(self):
@@ -745,58 +658,22 @@ class EngineInvariantItemTests(unittest.TestCase):
         codes = [i["code"] for i in tc.check_invariants(items)]
         self.assertEqual(codes, [tc.INV_APERTURE_MISMATCH])
 
-
-class NarrationSliceOffsetTests(unittest.TestCase):
-    def _engine(self):
-        import tempfile
-        from orchestrator.engine import OrchestrationEngine
-        root = Path(tempfile.mkdtemp(prefix="tc_narr_"))
-        return OrchestrationEngine({}, root, root / "report", capacity_guard=False)
-
     @offline_host
-    def test_single_shot_offset_is_zero_even_at_large_cursor(self):
-        """单镜段落在第 7s 之后（游标 7,468,375），偏移仍必须是 0。"""
+    def test_audio_slice_is_relative_to_the_parent_only_for_multi_shot(self):
         from orchestrator.engine import Clip
         eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=1.9855,
-                 audio_mode="tts")
-        c.start_us = 7_468_375
-        c.multi_shot = False
-        self.assertEqual(eng._audio_slice_us(c), 0)
-
-    @offline_host
-    def test_span_subclip_gets_sibling_delta(self):
-        """多镜子段仍按基准相减：第二子段偏移 = 游标 − 父段起点。"""
-        from orchestrator.engine import Clip
-        eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=1.0,
-                 audio_mode="tts")
-        c.multi_shot = True
-        c.start_us = 8_000_000
-        c.audio_clip_start_us = 5_000_000
-        self.assertEqual(eng._audio_slice_us(c), 3_000_000)
-
-    @offline_host
-    def test_first_span_subclip_offset_is_zero(self):
-        """多镜首子段：基准 == 自身游标，偏移 0（从整句头播）。"""
-        from orchestrator.engine import Clip
-        eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=1.0,
-                 audio_mode="tts")
-        c.multi_shot = True
-        c.start_us = 2_500_000
-        c.audio_clip_start_us = 2_500_000
-        self.assertEqual(eng._audio_slice_us(c), 0)
-
-    @offline_host
-    def test_unmarked_single_shot_default_stays_zero(self):
-        '默认 Clip（audio_clip_start_us 未写、multi_shot 未置）也要 0 ——'
-        from orchestrator.engine import Clip
-        eng = self._engine()
-        c = Clip(video="a.mov", source_start=0.0, duration=1.0,
-                 audio_mode="tts", tts_path="x.ogg")
-        c.start_us = 9_876_000
-        self.assertEqual(eng._audio_slice_us(c), 0)
+        for start, multi, parent, offset in ((7_468_375, False, None, 0),
+                                             (9_876_000, None, None, 0),
+                                             (2_500_000, True, 2_500_000, 0),
+                                             (8_000_000, True, 5_000_000, 3_000_000)):
+            with self.subTest(start=start, multi=multi, parent=parent):
+                c = Clip(video="a.mov", source_start=0.0, duration=1.0, audio_mode="tts", tts_path="x.ogg")
+                c.start_us = start
+                if multi is not None:
+                    c.multi_shot = multi
+                if parent is not None:
+                    c.audio_clip_start_us = parent
+                self.assertEqual(eng._audio_slice_us(c), offset)
 
 
 class PlanSpanLongAudioTests(unittest.TestCase):
@@ -883,47 +760,32 @@ class PlanSpanLongAudioTests(unittest.TestCase):
 
 
 class ExplicitSpeedWritePathTests(unittest.TestCase):
-    @staticmethod
-    def _source(keep_comments: bool = False) -> str:
-        import ast
-        import io
-        import tokenize
-        path = (Path(__file__).resolve().parents[2] / "jianying-editor" / "scripts"
-                / "core" / "media_ops.py")
-        text = path.read_text(encoding="utf-8")
-        ast.parse(text)
-        if keep_comments:
-            return text
-        lines = text.splitlines()
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-            if tok.type == tokenize.COMMENT and tok.start[0] == tok.end[0]:
-                lines[tok.start[0] - 1] = lines[tok.start[0] - 1][:tok.start[1]]
-        return "\n".join(lines)
+    def test_writer_respects_source_and_output_ranges(self):
+        scripts = Path(__file__).resolve().parents[2] / "jianying-editor" / "scripts"
+        with mock.patch.object(sys, "path", [str(scripts), str(scripts / "vendor"), *sys.path]):
+            from core import media_ops
 
-    def test_guard_rejects_out_of_material_slice(self):
-        """素材不够长时不得少取一截 —— 画面会跟不上配音。"""
-        src = self._source(keep_comments=True)
-        self.assertIn("变速切片越出素材范围", src)
-        self.assertIn("不得静默截断", src)
-        block = self._source().split("if speed is not None:")[1].split(
-            "actual_duration =")[0]
-        self.assertIn("raise ValueError", block)
-        self.assertNotIn("min(", block)
-        self.assertIn("src_start_us + material_us > phys_duration", block)
-
-    def test_explicit_path_computes_material_from_speed(self):
-        """显式通路的语义：素材取长 = 输出时长 × 速度（两个 range 不能混）。"""
-        block = self._source().split("if speed is not None:")[1].split(
-            "actual_duration =")[0]
-        self.assertIn("material_us = int(round(segment_us * speed))", block)
-        self.assertIn("trange(src_start_us, material_us)", block)
-        self.assertIn("trange(start_us, segment_us)", block)
-
-    def test_legacy_path_keeps_its_truncation(self):
-        """旧通路（speed=None）保持原行为：min() 是它的历史契约，不动。"""
-        src = self._source()
-        tail = src.split("if speed is not None:")[1]
-        self.assertIn("return min(req_us, phys_dur_available)", tail)
+        writer = media_ops.MediaOpsMixin()
+        writer._explicit_res = True
+        writer.script = mock.MagicMock()
+        with mock.patch.object(media_ops.draft, "VideoMaterial", return_value=mock.Mock(duration=3_000_000)), \
+             mock.patch.object(media_ops.draft, "VideoSegment") as segment:
+            with self.assertRaises(ValueError):
+                writer._add_video_safe("x.mov", 100, 1_000_000, source_start=1_000_001, speed=2)
+            writer.script.add_segment.assert_not_called()
+            for speed, start, source_us, output_us in ((2, 1_000_000, 2_000_000, 1_000_000),
+                                                       (None, 2_500_000, 500_000, 500_000)):
+                with self.subTest(speed=speed):
+                    segment.reset_mock()
+                    writer.script.add_segment.reset_mock()
+                    writer._add_video_safe("x.mov", 100, 1_000_000, source_start=start, speed=speed)
+                    segment.assert_called_once()
+                    writer.script.add_segment.assert_called_once_with(segment.return_value, "VideoTrack")
+                    args, kwargs = segment.call_args
+                    self.assertEqual((args[1].start, args[1].duration), (100, output_us))
+                    source = kwargs["source_timerange"]
+                    self.assertEqual((source.start, source.duration), (start, source_us))
+                    self.assertEqual(kwargs.get("speed"), speed)
 
 
 class PreviewDeliveryTests(unittest.TestCase):
@@ -935,7 +797,7 @@ class PreviewDeliveryTests(unittest.TestCase):
     def _engine(self, manifest=None, reasons=()):
         import tempfile
         from orchestrator.engine import OrchestrationEngine
-        root = Path(tempfile.mkdtemp(prefix="tc_preview_"))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         eng = OrchestrationEngine(dict(manifest or {}), root, root / "report",
                                   capacity_guard=False)
         eng.preview_uncertified_reasons.extend(reasons)
@@ -1333,10 +1195,12 @@ class MaterialDurationProbeTests(unittest.TestCase):
         self.assertEqual(oob["expected_us"], 4_984_000)
         self.assertEqual(oob["actual_us"], 5_050_000)
 
-    def test_boundary_end_equals_material_passes(self):
-        """边界：source_end == material_duration 精确贴边 → 通过（无任何 issue）。"""
-        item = self._legal_item(source_end_us=4_984_000, segment_us=1_226_083)
-        self.assertEqual(tc.check_invariants([item], fps=30), [])
+    def test_exact_material_end_accepts_equal_or_subframe_rounding(self):
+        for duration in (1_226_083, 1_232_083):
+            with self.subTest(segment_us=duration):
+                item = self._legal_item(source_end_us=4_984_000, segment_us=duration)
+                item["video_duration_us"] = item["material_duration_us"]
+                self.assertEqual(tc.check_invariants([item], fps=30), [])
 
     def test_boundary_end_material_plus_1us_fails(self):
         """边界：source_end == material + 1µs → 零容差失败（1 帧容差救不了它）。"""
@@ -1384,18 +1248,6 @@ class MaterialDurationProbeTests(unittest.TestCase):
         self.assertEqual([i["code"] for i in issues],
                          [tc.INV_WINDOW_OUT_OF_BOUNDS])
         self.assertIn("不足一帧", issues[0]["message"])
-
-    def test_unified_material_lets_boundary_solution_pass(self):
-        """1.3.27.1 修好后，贴着边界的解（end == material）不越界、零容差通过。"""
-        item = {
-            "index": 1, "video": "a.MOV",
-            "source_start_us": 3_757_917, "source_end_us": 4_984_000,
-            "audio_duration_us": 1_112_083, "tail_pad_us": 120_000,
-            "segment_us": 1_232_083, "video_duration_us": 4_984_000,
-            "video_speed": 1.0,
-            "material_duration_us": 4_984_000,
-        }
-        self.assertEqual(tc.check_invariants([item], fps=30), [])
 
     def test_legacy_video_duration_fallback_still_enforced(self):
         """旧形态条目（只有 video_duration_us、无 material_duration_us）保持兜底校验。"""

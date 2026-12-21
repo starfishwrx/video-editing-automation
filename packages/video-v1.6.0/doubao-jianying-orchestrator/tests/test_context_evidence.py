@@ -14,9 +14,7 @@ from orchestrator.vision import window_catalog
 
 class ContextEvidenceTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manifest = {"product": "测试商品", "delivery_mode": "preview"}
         self.shots = []
         for n in (1, 2, 3):

@@ -219,18 +219,10 @@ class PlacementClampTests(unittest.TestCase):
         self.assertEqual(out["evidence_intervals_us"], [{"start": 2_038_000, "end": 6_095_708}])
         self.assertEqual(out["verdict"], "matched"); self.assertEqual(len(files), 1)
 
-    def test_unknown_frame_rate_keeps_overshoot_blocking(self):
-        with self.assertRaisesRegex(ValueError, "PLACEMENT_EVIDENCE_INVALID"):
-            self.run_review(6_105_708, frame_us=0)
-
-    def test_high_frame_rate_overshoot_rejected(self):
-        for frame_us in (8_333, 4_167):
+    def test_placement_rejects_overshoot_beyond_known_frame_tolerance(self):
+        for frame_us, extra in ((0, 10_000), (8_333, 10_000), (4_167, 10_000), (33_367, 40_000)):
             with self.subTest(frame_us=frame_us), self.assertRaisesRegex(ValueError, "PLACEMENT_EVIDENCE_INVALID"):
-                self.run_review(6_105_708, frame_us=frame_us)
-
-    def test_more_than_one_frame_rejected(self):
-        with self.assertRaisesRegex(ValueError, "PLACEMENT_EVIDENCE_INVALID"):
-            self.run_review(6_095_708 + 40_000)
+                self.run_review(6_095_708 + extra, frame_us=frame_us)
 
 
 if __name__ == "__main__":

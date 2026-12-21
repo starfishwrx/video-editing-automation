@@ -26,21 +26,27 @@ class RelatedProductCloseupTests(unittest.TestCase):
             demo_actions.intent_role_score({"role": "context"}, intents), 6,
         )
 
-    def test_related_closeup_is_degraded_not_direct(self):
+    def test_only_related_closeups_cover_a_softness_gap_as_degraded_evidence(self):
         claim = _claim("C-SOFT")
-        shot = {
-            "role": "product_display",
-            "has_subject": True,
-            "description": "纸张面层特写，能看到柔软的压花纹理",
-            "visual_tags": ["纸张特写", "面层", "纹理"],
-            "evidence_tags": ["面层柔软"],
-        }
-
-        self.assertFalse(demo_actions.judge_claim(shot, claim)[0])
-        self.assertEqual(
-            demo_actions.fallback_match(shot, claim),
-            (True, "PRODUCT_SELLING_POINT_CLOSEUP_DEGRADED"),
+        cases = (
+            ("纸张面层特写，能看到柔软的压花纹理", ["纸张特写", "面层", "纹理"], ["面层柔软"], True),
+            ("产品面层近景，展示纸张纹理和亲肤触感", ["材质特写", "纸面", "纹理"], [], True),
+            ("产品包装正面展示，镜头停留在外包装", ["包装", "正面展示"], ["完整展示包装"], False),
+            ("多包产品整齐陈列，展示包装数量", ["多包", "包装", "陈列"], [], False),
         )
+        for description, tags, evidence, related in cases:
+            with self.subTest(description=description):
+                shot = {"role": "product_display", "has_subject": True, "description": description,
+                        "visual_tags": tags, "evidence_tags": evidence}
+                self.assertFalse(demo_actions.judge_claim(shot, claim)[0])
+                self.assertEqual(demo_actions.is_related_product_closeup(shot, claim), related)
+                matched, reason = demo_actions.fallback_match(shot, claim)
+                self.assertEqual(matched, related)
+                if related:
+                    self.assertEqual(reason, "PRODUCT_SELLING_POINT_CLOSEUP_DEGRADED")
+                gaps = demo_actions.unmet_claims([shot], [claim])
+                self.assertEqual([gap.claim_id for gap in gaps], [] if related else ["C-SOFT"])
+
 
     def test_feature_specific_closeups_cover_dry_and_absorption(self):
         cases = (
@@ -120,42 +126,6 @@ class RelatedProductCloseupTests(unittest.TestCase):
             demo_actions.judge_claim(shot, claim),
             (False, "EVIDENCE_CONFIDENCE_LOW"),
         )
-
-    def test_generic_package_is_not_related_closeup(self):
-        claim = _claim("C-SOFT")
-        shot = {
-            "role": "product_display",
-            "has_subject": True,
-            "description": "产品包装正面展示，镜头停留在外包装",
-            "visual_tags": ["包装", "正面展示"],
-            "evidence_tags": ["完整展示包装"],
-        }
-
-        self.assertEqual(demo_actions.fallback_match(shot, claim)[0], False)
-        self.assertFalse(demo_actions.is_related_product_closeup(shot, claim))
-
-    def test_related_closeup_prevents_false_material_gap(self):
-        claim = _claim("C-SOFT")
-        shot = {
-            "role": "product_display",
-            "has_subject": True,
-            "description": "产品面层近景，展示纸张纹理和亲肤触感",
-            "visual_tags": ["材质特写", "纸面", "纹理"],
-        }
-
-        self.assertEqual(demo_actions.unmet_claims([shot], [claim]), [])
-
-    def test_unrelated_package_still_reports_material_gap(self):
-        claim = _claim("C-SOFT")
-        shot = {
-            "role": "product_display",
-            "has_subject": True,
-            "description": "多包产品整齐陈列，展示包装数量",
-            "visual_tags": ["多包", "包装", "陈列"],
-        }
-
-        gaps = demo_actions.unmet_claims([shot], [claim])
-        self.assertEqual([item.claim_id for item in gaps], ["C-SOFT"])
 
     def test_empty_and_metaphor_never_become_closeup_fallback(self):
         claim = _claim("C-SOFT")

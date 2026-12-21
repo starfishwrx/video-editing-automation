@@ -45,9 +45,7 @@ def qc_report(status="PASS", draft=None):
 
 class VisualQcDeliveryContractTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="qc-delivery-contract-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qc-delivery-contract-")))
         self.drafts = self.root / "drafts"
         self.draft = self.drafts / "draft-a"
         self.draft.mkdir(parents=True)
@@ -153,14 +151,6 @@ class VisualQcDeliveryContractTests(unittest.TestCase):
         self.assertEqual(result["resume_stage"], "delivery")
         self.assertNotEqual(result.get("distribution_status"), "SHIPPED_VERIFIED")
 
-    def test_rebuild_progress_changes_only_with_new_inputs(self):
-        manifest = {"material_sources": [str(self.source)], "full_script": "same"}
-        first = worker.build_progress_inputs(manifest, None, [])
-        self.assertEqual(first, worker.build_progress_inputs({**manifest, "draft_name": "another"}, None, []))
-        self.assertNotEqual(first, worker.build_progress_inputs(manifest, None, [1]))
-        self.source.write_bytes(b"changed source bytes")
-        self.assertNotEqual(first, worker.build_progress_inputs(manifest, None, []))
-
     def test_preview_qc_resume_keeps_passing_draft_local(self):
         task_dir = self.root / self.task["record_id"]
         report_dir = task_dir / "report" / "draft-a"
@@ -225,50 +215,31 @@ class VisualQcDeliveryContractTests(unittest.TestCase):
         self.assertEqual(self.criterion(self.evaluate(self.wrapped_evidence(qc_report(), contract_status="UNCERTIFIED"))), "UNCERTIFIED")
         self.assertEqual(self.criterion(self.evaluate(self.wrapped_evidence({"status": "FAIL"}))), "FAIL")
 
-    def test_worker_aggregation_does_not_upgrade_old_report(self):
-        path = self.write_report({"status": "PASS"})
+    def _evaluate_reports(self, case, reports):
+        rows = [{"draft": self.draft.name, "report": str(path)} for path in reports]
         with mock.patch.object(worker, "DRAFTS", self.drafts), \
-                mock.patch.object(worker, "validate_draft_package", return_value={"ok": True}), \
-                mock.patch.object(pe, "runtime_identity", return_value=self.runtime):
-            result = worker.evaluate_task(self.root / "task", self.task, [self.draft.name],
-                [{"draft": self.draft.name, "report": str(path)}], self.contract)
+             mock.patch.object(worker, "validate_draft_package", return_value={"ok": True}), \
+             mock.patch.object(pe, "runtime_identity", return_value=self.runtime):
+            return worker.evaluate_task(self.root / case, self.task, [self.draft.name], rows, self.contract)
+
+    def test_worker_aggregation_does_not_upgrade_old_report(self):
+        result = self._evaluate_reports("task", [self.write_report({"status": "PASS"})])
         self.assertEqual(self.criterion(result), "UNCERTIFIED")
         qc_path = next((self.root / "task" / "eval" / self.contract["run_id"]).glob("qc-*.json"))
         aggregated = pe.read(qc_path)
         self.assertEqual((aggregated["qc_status"], aggregated["contract_status"]), ("UNCERTIFIED", "UNCERTIFIED"))
 
-    def test_worker_aggregation_accepts_complete_validated_report(self):
-        path = self.write_report(qc_report(draft=self.draft))
-        with mock.patch.object(worker, "DRAFTS", self.drafts), \
-                mock.patch.object(worker, "validate_draft_package", return_value={"ok": True}), \
-                mock.patch.object(pe, "runtime_identity", return_value=self.runtime):
-            result = worker.evaluate_task(self.root / "task", self.task, [self.draft.name],
-                [{"draft": self.draft.name, "report": str(path)}], self.contract)
-        self.assertEqual(self.criterion(result), "PASS")
-
-    def test_worker_rejects_valid_qc_report_for_another_draft(self):
+    def test_worker_requires_exactly_one_validated_report_for_this_draft(self):
         other = self.drafts / "draft-b"
         other.mkdir()
         (other / "draft_info.json").write_text(json.dumps({"id": "draft-id-b", "tracks": []}))
-        path = self.write_report(qc_report(draft=other))
-        with mock.patch.object(worker, "DRAFTS", self.drafts), \
-                mock.patch.object(worker, "validate_draft_package", return_value={"ok": True}), \
-                mock.patch.object(pe, "runtime_identity", return_value=self.runtime):
-            result = worker.evaluate_task(self.root / "task", self.task, [self.draft.name],
-                [{"draft": self.draft.name, "report": str(path)}], self.contract)
-        self.assertEqual(self.criterion(result), "UNCERTIFIED")
-
-    def test_worker_rejects_duplicate_or_missing_report_rows(self):
-        path = self.write_report(qc_report(draft=self.draft))
-        with mock.patch.object(worker, "DRAFTS", self.drafts), \
-                mock.patch.object(worker, "validate_draft_package", return_value={"ok": True}), \
-                mock.patch.object(pe, "runtime_identity", return_value=self.runtime):
-            duplicated = worker.evaluate_task(self.root / "dup", self.task, [self.draft.name],
-                [{"draft": self.draft.name, "report": str(path)},
-                 {"draft": self.draft.name, "report": str(path)}], self.contract)
-            missing = worker.evaluate_task(self.root / "missing", self.task, [self.draft.name], [], self.contract)
-        self.assertEqual(self.criterion(duplicated), "UNCERTIFIED")
-        self.assertEqual(self.criterion(missing), "UNCERTIFIED")
+        valid = self.write_report(qc_report(draft=self.draft))
+        for case, reports, expected in (("valid", [valid], "PASS"), ("duplicate", [valid, valid], "UNCERTIFIED"),
+                                        ("missing", [], "UNCERTIFIED")):
+            with self.subTest(case=case):
+                self.assertEqual(self.criterion(self._evaluate_reports(case, reports)), expected)
+        wrong = self.write_report(qc_report(draft=other))
+        self.assertEqual(self.criterion(self._evaluate_reports("wrong", [wrong])), "UNCERTIFIED")
 
     def test_eval_rejects_report_bound_to_different_draft(self):
         other = self.drafts / "draft-b"

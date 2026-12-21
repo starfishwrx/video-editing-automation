@@ -22,7 +22,7 @@
 
 执行顺序：先准备锁定依赖、FFmpeg/ffprobe 和 UTF-8 控制台；定向检查 → 独立审阅 → 定向修正 → 最终一次全量。新增运行模块/测试辅助文件先加入 Git 索引，再跑 git-tracked-only 冷启动。不要在审阅尚未收敛时提前启动整套；已有最终结果不因 commit、push 或安装而另起同一轮本地全量。
 
-例如修改自动 BGM，执行以下定向回归（当前共35项）：
+修改自动 BGM 时，按以下命令检查选曲和无头建稿。
 
 ```powershell
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -p "test_*bgm.py" -q
@@ -118,7 +118,7 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 
 定时入口的离线回归覆盖防重入、重复触发、预览跳过、有限重试与任务间故障隔离；不会注册真实计划任务或调用真实视觉 API。
 
-音频资源修复必须验证交付面：`tests.test_runtime_resources` 仅复制 Git 跟踪文件或解压包库存，在新解释器和空用户目录禁联网检查真实音色／倍速、自动选曲及下载 ID 调用链。`test_batch_dispatch` 用坏任务与好任务混批验证前置阻断、后续继续、运行记录完成及修正后恢复；覆盖名称后缀、独立倍速和 `voice_tempo_status`，不能只测未知音色字符串。`test_audio_catalog_admission` 覆盖暖缓存后的删表、坏表和修复，以及直接 build 在付费阶段前阻断。
+音频资源修复需检查三个入口。`tests/test_runtime_resources.py` 在新解释器和空用户目录中，仅用 Git 跟踪文件或解压包库存，离线检查真实音色、倍速、自动选曲及下载 ID。`test_batch_dispatch.py` 用好坏任务混批验证前置阻断、后续继续、运行记录完成及修正后恢复，覆盖名称后缀、独立倍速和 `voice_tempo_status`。`test_runtime_catalogs.py` 覆盖缓存预热后的删表、坏表和修复，并验证建稿与恢复都在付费阶段前阻断。
 
 ## 5. 真机观察看什么 artifact
 
@@ -142,6 +142,10 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 门禁与共享音频入口变更必须跑两套完整discover和架构检查。冷启动的git-tracked-only测试要求新增模块已加入Git索引；测试台PowerShell输出编码须与测试的UTF-8解码一致，不以乱码失败判断音频行为。真实缓存隔离重放禁止新TTS/视觉请求，保持原音频与生产不变，核对预合成/引擎/写稿计划同字节；数值通过不代表听感或成片验收。
 
 ## 8. 测试隔离与性能维护
+
+同一规则的多种输入用 `subTest` 标出差异，逐项检查预期结果。合并前同时核对执行路径和断言。共享模拟素材时，每个用例仍要独立创建临时目录和缓存。视觉识别与缓存用例共用 `doubao-jianying-orchestrator/tests/vision_fixtures.py`。
+
+分句规则集中在 `test_sentence_planning.py`，字幕计数和排版在 `test_caption_layout.py`，原始帧时间戳在 `test_temporal_samples.py`。包级版本和库存检查在 `tests/test_release_version.py`，失败回执和写入核对在 `tests/test_table_readback.py`。
 
 先按用例计时并统计外部调用，再调整夹具。假字节媒体的逻辑测试不得反复尝试真实解码；只隔离无关识别适配器，重复窗修复、最终组装和门禁断言继续真实执行。需要固定宿主的纯逻辑用例显式使用 `offline_host` 装饰器，不全局 mock subprocess，专门的环境探测和资源策略测试保持独立。
 

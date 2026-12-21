@@ -1,6 +1,4 @@
-from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 from fractions import Fraction
 from unittest.mock import patch
 import json
@@ -9,7 +7,7 @@ import unittest
 import test_experiment_pairs as fixture
 from orchestrator import ai_editor_contract as identity
 from orchestrator.application import experiment_production as app
-from orchestrator.selection.experiment_retiming import validate_motion,windows,fit_group
+from orchestrator.selection.experiment_retiming import windows,fit_group
 from orchestrator.vision import experiment_motion_review as motion
 from tools import weipin_experiment as cli
 from orchestrator.domain.timeline import VideoEvent,TimelineError

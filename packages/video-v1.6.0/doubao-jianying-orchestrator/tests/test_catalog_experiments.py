@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator import ai_editor_contract as contract
-from orchestrator.policy import catalog_points, continuity
+from orchestrator.policy import catalog_points
 from orchestrator.selection import ai_editor, catalog_editor, catalog_experiments
 from orchestrator.vision import window_catalog
 
@@ -74,9 +74,7 @@ class CatalogExperimentTest(unittest.TestCase):
             {"category": "weipin"}, [{"text": "量大的姐妹也不用担心"}]), [1])
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.copy = ["吸收能力超强", "还不会反渗", "吸收完很干爽"]
         self.table = {"schema": window_catalog.SCHEMA, "ok": True, "pending_items": [],
                       "product": {"product": "Sample"}, "shots": [], "sources": [], "experiment_groups": [],

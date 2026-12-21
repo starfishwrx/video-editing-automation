@@ -3,7 +3,6 @@ import concurrent.futures
 import json
 import math
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -360,11 +359,10 @@ class NarrationMediaTests(unittest.TestCase):
         self.assertGreater(result['narration_gap']['issues'][0]['gap_frames'],10)
         self.assertEqual(result['narration_gap']['max_gap_frames'],10)
 
-    def test_tail_silence_across_multiple_sentence_slices_still_blocks(self):
-        self._split_boundary('tail')
-
-    def test_head_silence_across_multiple_sentence_slices_still_blocks(self):
-        self._split_boundary('head')
+    def test_boundary_silence_across_multiple_sentence_slices_still_blocks(self):
+        for side in ("head", "tail"):
+            with self.subTest(side=side):
+                self._split_boundary(side)
 
 
 if __name__=='__main__':unittest.main()

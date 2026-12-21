@@ -22,21 +22,23 @@ class SentencePlanningTests(unittest.TestCase):
         self.assertIn('按原文断句', captured[0])
         self.assertEqual(''.join(row['text'] for row in result['segments']), '第一句，第二句。')
 
-    def test_separate_punctuated_selling_points_without_losing_text(self):
-        text = '纸张厚实亲肤，4层加厚，随便揉搓不掉絮，湿水不破，一纸多用'
-        pieces = self.split(text)
-        self.assertEqual(pieces, ['纸张厚实亲肤，', '4层加厚，', '随便揉搓不掉絮，', '湿水不破，', '一纸多用'])
-        self.assertEqual(''.join(pieces), text)
+    def test_pre_tts_splits_only_at_safe_boundaries(self):
+        cases = (
+            ["纸张厚实亲肤，", "4层加厚，", "随便揉搓不掉絮，", "湿水不破，", "一纸多用"],
+            ["来得早的，还送定制纸巾支架，", "趁划算，快紧来直播间安排上吧"],
+            ["1,000片，", "10:30开播"],
+            ["产品（柔软，亲肤）很好用，", "立即购买"],
+            ["这个真的很适合日常出门随手装在包里面想用的时候拿出来特别方便而且不占地方"],
+        )
+        for pieces in cases:
+            text = "".join(pieces)
+            with self.subTest(text=text):
+                rows = timing_contract.split_sentences({"full_script": text, "selection_mode": "ai_editor"})
+                self.assertEqual(rows, [{"text": piece} for piece in pieces])
 
-    def test_incomplete_prefixes_and_numbers_stay_intact(self):
-        text = '来得早的，还送定制纸巾支架，趁划算，快紧来直播间安排上吧'
-        self.assertEqual(self.split(text), ['来得早的，还送定制纸巾支架，', '趁划算，快紧来直播间安排上吧'])
-        self.assertEqual(self.split('1,000片，10:30开播'), ['1,000片，', '10:30开播'])
-        self.assertEqual(self.split('产品（柔软，亲肤）很好用，立即购买'), ['产品（柔软，亲肤）很好用，', '立即购买'])
-
-    def test_unpunctuated_long_text_never_cut_inside_words(self):
-        text = '这个真的很适合日常出门随手装在包里面想用的时候拿出来特别方便而且不占地方'
-        self.assertEqual(self.split(text), [text])
+    def test_whitespace_at_clause_boundaries_is_not_lost(self):
+        text = "Here is a rather long sentence, followed by another complete clause, and a final phrase"
+        self.assertEqual("".join(self.split(text)), text)
 
     def test_explicit_segments_and_legacy_are_unchanged(self):
         segments = [{'text': '纸张厚实，湿水不破', 'audio_duration_us': 123}]

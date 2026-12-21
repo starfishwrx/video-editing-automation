@@ -1,6 +1,5 @@
 from copy import deepcopy
 from fractions import Fraction
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +11,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.media import action_frames
 from orchestrator.selection import ai_editor, paper_action_events as events
-from orchestrator.vision import vision_analyzer
 
 FFMPEG = shutil.which("ffmpeg")
 FFPROBE = shutil.which("ffprobe")
@@ -114,9 +112,7 @@ class EventContractTests(unittest.TestCase):
 @unittest.skipUnless(FFMPEG and FFPROBE, "FFmpeg tools unavailable")
 class ActualFrameCoordinateTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="source pts 中文 ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="source pts 中文 ")))
         self.source = self.root / "sixty fps.mp4"
         subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=120x160:rate=60:duration=0.4",
             "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", "-y", str(self.source)],

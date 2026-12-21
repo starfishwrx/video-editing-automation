@@ -16,10 +16,12 @@ class PreferredSpeedTests(unittest.TestCase):
         values.update(changes)
         return tc.WindowRequest(**values)
 
-    def test_preferred_1_3_is_selected_when_feasible(self):
-        got = tc.solve_window(self.request())
-        self.assertTrue(got.ok, got.to_dict())
-        self.assertAlmostEqual(got.speed, tc.frame_speed(1.3), places=8)
+    def test_feasible_preference_including_original_speed_is_selected(self):
+        for speed in (1.0, 1.3):
+            with self.subTest(speed=speed):
+                got = tc.solve_window(self.request(preferred_speed=speed))
+                self.assertTrue(got.ok, got.to_dict())
+                self.assertAlmostEqual(got.speed, tc.frame_speed(speed), places=8)
 
     def test_unavailable_preference_uses_nearest_feasible_speed(self):
         got = tc.solve_window(self.request(speed_max=1.2))
@@ -55,12 +57,6 @@ class PreferredSpeedTests(unittest.TestCase):
         self.assertEqual(len(span.parts), 2)
         self.assertTrue(all(abs(part.speed - tc.frame_speed(1.3)) < 1e-8
                             for part in span.parts))
-
-    def test_default_preference_preserves_original_1x_choice(self):
-        req = self.request()
-        got = tc.solve_window(tc.dataclasses.replace(req, preferred_speed=1.0))
-        self.assertTrue(got.ok, got.to_dict())
-        self.assertAlmostEqual(got.speed, tc.frame_speed(1.0), places=8)
 
     def test_single_and_span_reject_evidence_beyond_physical_video_end(self):
         shot = {"source_start": 0, "source_end": 4.167, "material_duration_us": 4_166_667,

@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator import vision_analyzer  # noqa: E402
+from vision_fixtures import VisionFixture, first_pass, text_response
 
 try:
     from PIL import Image  # type: ignore
@@ -25,6 +26,7 @@ def _portrait(path: Path, color: tuple[int, int, int]) -> str:
 
 class SampleTimesTest(unittest.TestCase):
     def test_long_take_gets_frames_across_the_whole_shot(self):
+        self.assertEqual(vision_analyzer.SAMPLE_MAX, vision_analyzer.SHEET_TILES)
         times = vision_analyzer.sample_times(0.0, 27.8)
         self.assertEqual(len(times), vision_analyzer.SAMPLE_MAX + 1)
         self.assertLess(times[0], 2.0)
@@ -121,72 +123,26 @@ class SheetTest(unittest.TestCase):
 
 
 @unittest.skipIf(Image is None, "Pillow is required for contact sheets")
-class EnrichV3Test(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.video = self.root / "IMG_3332.MOV"
-        self.video.write_bytes(b"source")
-        self.frames = [
-            {"path": _portrait(self.root / f"f{i}.jpg", (40 * i, 80, 120)),
-             "timestamp": t, "suffix": f"t{i}"}
-            for i, t in enumerate((0.7, 2.0, 3.4, 4.7, 6.0, 7.4, 8.7), 1)]
-        self.manifest = {"category": "纸品", "product": "纯水湿厕纸", "product_id": "p41"}
-        self.env = mock.patch.dict(os.environ, {"JY_VISION_CACHE_DIR": str(self.root / "cache"),
-                                                "JY_VISION_TEXT_PASS": "1",
-                                                "JY_VISION_TEXT_MIN_SHOTS": "1"})
-        self.env.start()
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
-
-    def _shot(self) -> dict:
-        return {"shot_id": "source_001_shot_001", "video": str(self.video),
-                "source_start": 0.0, "source_end": 9.4, "frame_exists": True,
-                "status": "pending_analysis", "description": ""}
+class EnrichV3Test(VisionFixture):
+    timestamps = (0.7, 2.0, 3.4, 4.7, 6.0, 7.4, 8.7)
+    video_name = "IMG_3332.MOV"
+    _text = staticmethod(text_response)
 
     def _first_pass(self, **overrides) -> str:
         row = {
-            "shot_id": "source_001_shot_001",
             "description": "先把包装挂到挂钩上，再单手抽出一张，盒口留出下一张的头",
             "visual_tags": ["挂钩", "单手抽取"], "evidence_tags": ["挂到挂钩上", "单手抽出一张"],
-            "action_complete": False, "head_waste": 0.0, "tail_waste": 0.1,
-            "evidence_time": 7.4,
+            "action_complete": False,
             "evidence_intervals": [{"start": 5.5, "end": 9.0}],
             "action_segments": [
                 {"start": 1.2, "end": 4.0, "action": "挂到挂钩上", "result": "包装挂在墙上"},
                 {"start": 6.0, "end": 7.8, "action": "单手抽出一张", "result": "盒口留出下一张的头"}],
-            "text_tiles": [3],
-            "confidence": 0.8, "action": "抽出", "object": "湿厕纸", "result": "留出下一张的头",
-            "role": "usage_demo", "evidence_strength": "B", "action_phase": "perform",
-            "setup_id": "wall_hook", "has_subject": True,
-            "readable_claims": ["不蓬翘"], "pointing_to_text": False,
-            "pointing_action": "", "gesture": "",
+            "readable_claims": ["不蓬翘"],
         }
-        row.update(overrides)
-        return json.dumps({"shots": [row]}, ensure_ascii=False)
+        return first_pass(**{**row, **overrides})
 
-    def _run(self, responses: list[tuple[bool, str]]):
-        prompts: list[str] = []
-
-        def fake(sheet, prompt, *_a, **_kw):
-            prompts.append(prompt)
-            return responses.pop(0)
-
-        with mock.patch.object(vision_analyzer, "_sample_frames", return_value=self.frames), \
-                mock.patch.object(vision_analyzer, "_run_vision_with_retry", side_effect=fake):
-            result = vision_analyzer.enrich_with_vision(
-                self.manifest, {"shots": [self._shot()]}, self.root / "task" / "report")
-        return result, prompts
-
-    def _cache(self) -> dict:
-        path = self.root / "cache" / "material_vision.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-    def _text(self, claims: list[str]) -> tuple[bool, str]:
-        return True, json.dumps({"shot_id": "source_001_shot_001", "readable_claims": claims,
-                                 "pointed_text": []}, ensure_ascii=False)
+    def _run(self, responses):
+        return self.observe({"shots": [self._shot()]}, responses)
 
     def test_located_demo_is_usable_with_a_short_window_and_hires_text(self):
         result, prompts = self._run([(True, self._first_pass()),

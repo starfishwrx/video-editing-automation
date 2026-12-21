@@ -48,17 +48,22 @@ class RuntimeCatalogTests(unittest.TestCase):
                             with contextlib.redirect_stdout(io.StringIO()) as output:
                                 self.assertEqual(cli.main(["env"]), 1)
                             report = json.loads(output.getvalue())
+                            self.assertFalse(report["ready"])
                             self.assertEqual(report["reason"], f"RUNTIME_CATALOG_{code}:{name}")
                             self.assertEqual(report["runtime_catalogs"]["catalogs"][name]["status"], "ENV_ERROR")
                             command = "recommend-bgm" if name.startswith("cloud_") else "list-library"
                             with contextlib.redirect_stdout(io.StringIO()) as output:
                                 self.assertEqual(cli.main([command]), 1)
-                            self.assertEqual(json.loads(output.getvalue())["status"], "ENV_ERROR")
+                            self.assertEqual(json.loads(output.getvalue()), {
+                                "status": "ENV_ERROR", "failure_class": "environment",
+                                "reason": f"RUNTIME_CATALOG_{code}:{name}"})
                             if not name.startswith("cloud_"):
                                 _, blocker = cli._lock_voice_once({"voice": "TVB女声", "full_script": "测试。"})
                                 self.assertEqual(blocker["status"], "ENV_ERROR")
                             path.write_bytes(original)
                             self.assertTrue(cli._production_environment_report({"ready": True})["ready"])
+                            self.assertTrue(voice_library.find_exact_name("TVB女声"))
+                            self.assertTrue(bgm_selector.load_library())
 
     def test_local_bgm_path_does_not_require_a_cloud_music_index(self):
         with tempfile.TemporaryDirectory() as raw:

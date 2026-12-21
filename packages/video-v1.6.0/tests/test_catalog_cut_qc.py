@@ -35,9 +35,7 @@ class CatalogCutQcTests(unittest.TestCase):
         self.assertNotIn("quantity_layout", qc._scope({"category": "卫品"}, current, [1], "sentence"))
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.draft = self.root / "draft"
         self.draft.mkdir()
         self.media = [self.root / "first.mp4", self.root / "second.mp4", self.root / "voice.wav"]

@@ -34,9 +34,7 @@ def put(path, data):
 
 class CatalogIntakeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.draft = self.root / "drafts" / "d1"
         self.draft.mkdir(parents=True)
         self.video = self.root / "video.mp4"
@@ -95,8 +93,7 @@ class CatalogIntakeTests(unittest.TestCase):
                                    return_value=SimpleNamespace(sami="fixture", speed=1.2)),
                         mock.patch.object(catalog_intake, "_media_probe", return_value=1000000)]
         for patch in self.patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
 
     def test_selected_inputs_and_actual_windows_detect_changed_content(self):
         result = catalog_intake.windows_check(self.task, self.draft)

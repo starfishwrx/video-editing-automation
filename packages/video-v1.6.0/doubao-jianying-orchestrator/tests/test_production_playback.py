@@ -23,9 +23,7 @@ def process(start=0, end=20_000_000):
 
 class ProductionPlaybackTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manifest = {"head_trim_s": 0, "tail_trim_s": 0, "tail_pad_s": 0,
                          "product": "synthetic", "selection_mode": "ai_editor",
                          "segments": [{"text": "first", "audio_duration_us": 2_000_000},

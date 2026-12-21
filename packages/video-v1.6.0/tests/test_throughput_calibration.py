@@ -28,21 +28,18 @@ class ThroughputCalibrationTests(unittest.TestCase):
                 "started_at": 1, "finished_at": 101, "results": rows}))
             return summarize(path)
 
-    def test_legacy_draft_receipts_do_not_imply_verified_mp4(self):
-        result = self.summarize_rows([{"formal_deliveries": 2, "status": "OK"}])
-        self.assertEqual(result["verified_draft_deliveries"], 2)
-        self.assertEqual(result["qualified_per_hour"], result["verified_drafts_per_hour"])
-        self.assertEqual(result["verified_drafts_per_hour"], 72)
-        self.assertIsNone(result["final_mp4_deliveries"])
-        self.assertIsNone(result["final_mp4_per_hour"])
-        self.assertIsNone(result["phase_timings"]["build"])
-        self.assertIsNone(result["wait_timings"]["queue_wait_s"])
-
-    def test_explicit_draft_metric_wins_and_unverified_mp4_claims_are_not_counted(self):
-        result = self.summarize_rows([{"verified_draft_deliveries": 1, "formal_deliveries": 9,
-                                      "final_mp4_deliveries": 99, "status": "OK"}])
-        self.assertEqual(result["verified_draft_deliveries"], 1)
-        self.assertIsNone(result["final_mp4_deliveries"])
+    def test_only_verified_drafts_count_and_never_imply_a_final_mp4(self):
+        for row, count in (({"formal_deliveries": 2}, 2),
+                           ({"verified_draft_deliveries": 1, "formal_deliveries": 9, "final_mp4_deliveries": 99}, 1)):
+            with self.subTest(row=row):
+                result = self.summarize_rows([{**row, "status": "OK"}])
+                self.assertEqual(result["verified_draft_deliveries"], count)
+                self.assertEqual(result["qualified_per_hour"], result["verified_drafts_per_hour"])
+                self.assertEqual(result["verified_drafts_per_hour"], 36 * count)
+                self.assertIsNone(result["final_mp4_deliveries"])
+                self.assertIsNone(result["final_mp4_per_hour"])
+                self.assertIsNone(result["phase_timings"]["build"])
+                self.assertIsNone(result["wait_timings"]["queue_wait_s"])
 
     def test_measured_phase_and_wait_samples_do_not_invent_missing_timings(self):
         result = self.summarize_rows([

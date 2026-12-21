@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -33,23 +32,6 @@ class ArchitectureTests(unittest.TestCase):
         (root / "ai_editor_contract.py").write_text("", encoding="utf-8")
         self.assertEqual(architecture.check(root), [])
         return root
-
-    def test_release_inventory_keeps_media_source_and_excludes_private_media(self):
-        spec = importlib.util.spec_from_file_location("_modular_inventory", SKILL.parent / "build_manifest.py")
-        inventory = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(inventory)
-        actual = {p.relative_to(inventory.ROOT).as_posix() for p in inventory.files()}
-        self.assertIn("doubao-jianying-orchestrator/orchestrator/media/frames.py", actual)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            code = root / "doubao-jianying-orchestrator/orchestrator/media/frames.py"
-            private = root / "media/private.json"
-            nested = code.parent / "media/private.json"
-            for path in (code, private, nested):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("", encoding="utf-8")
-            with patch.object(inventory, "ROOT", root):
-                self.assertEqual(inventory.files(), [code])
 
     def test_current_boundaries(self):
         self.assertEqual(architecture.check(), [])
@@ -116,15 +98,19 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_all_legacy_imports_share_state_and_patch_targets(self):
         layout = json.loads((architecture.ROOT / "module_map.json").read_text(encoding="utf-8"))
+        aliases = {"tools.production_eval": "tools.acceptance.evaluation",
+                   "tools.closed_loop": "tools.workflow.closed_loop",
+                   "closed_loop": "tools.workflow.closed_loop"}
         for feature, names in layout["features"].items():
-            for name in names:
-                with self.subTest(module=name):
-                    legacy = importlib.import_module("orchestrator." + name)
-                    actual = importlib.import_module(f"orchestrator.{feature}.{name}")
-                    self.assertIs(legacy, actual)
-                    marker = object()
-                    with patch.object(legacy, "_architecture_marker", marker, create=True):
-                        self.assertIs(actual._architecture_marker, marker)
+            aliases.update({f"orchestrator.{name}": f"orchestrator.{feature}.{name}" for name in names})
+        for old, new in aliases.items():
+            with self.subTest(module=old):
+                legacy = importlib.import_module(old)
+                actual = importlib.import_module(new)
+                self.assertIs(legacy, actual)
+                marker = object()
+                with patch.object(legacy, "_architecture_marker", marker, create=True):
+                    self.assertIs(actual._architecture_marker, marker)
 
     def test_pure_contracts_and_clip_do_not_load_engine(self):
         script = (

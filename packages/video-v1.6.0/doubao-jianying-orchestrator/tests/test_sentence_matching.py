@@ -14,17 +14,14 @@ from orchestrator import cli, vision_analyzer, vision_client
 
 class SentenceMatchingTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="sentence matching ")
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="sentence matching ")))
         clean = {key: value for key, value in os.environ.items()
                  if not key.startswith(("JY_VISION_", "JY_QWEN_"))}
         clean.update(ARK_API_KEY="synthetic-ark-key", JY_QWEN_API_KEY="synthetic-qwen-key",
                      JY_QWEN_MODEL="qwen-test", JY_QWEN_BASE_URL="https://example.invalid/v1",
                      JY_SLOT_DIR=str(self.root / "slots"))
         patcher = mock.patch.dict(os.environ, clean, clear=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(patcher)
 
     def _match(self, response, *, route="volc_glm", manifest=None):
         os.environ["JY_VISION_TRANSPORT"] = route

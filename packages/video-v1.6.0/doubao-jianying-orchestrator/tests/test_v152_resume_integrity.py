@@ -14,92 +14,20 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator import cli, demo_actions, vision_analyzer  # noqa: E402
+from vision_fixtures import SHOT_ID, VisionFixture, first_pass as _first_pass, text_response as _text
 
 try:
     from PIL import Image  # type: ignore
 except Exception:  # pragma: no cover
     Image = None
 
-SHOT_ID = "source_001_shot_001"
-
-
-def _first_pass(**overrides) -> str:
-    row = {
-        "shot_id": SHOT_ID,
-        "description": "单手从挂钩上的包装抽出一张，盒口留出下一张的头",
-        "visual_tags": ["挂钩", "单手抽取"], "evidence_tags": ["单手抽出一张"],
-        "action_complete": True, "head_waste": 0.0, "tail_waste": 0.1,
-        "evidence_time": 7.4, "evidence_intervals": [{"start": 6.0, "end": 8.0}],
-        "action_segments": [{"start": 6.0, "end": 7.8, "action": "单手抽出一张",
-                             "result": "盒口留出下一张的头"}],
-        "text_tiles": [3], "confidence": 0.8, "action": "抽出", "object": "湿厕纸",
-        "result": "留出下一张的头", "role": "usage_demo", "evidence_strength": "B",
-        "action_phase": "perform", "setup_id": "wall_hook", "has_subject": True,
-        "readable_claims": ["80抽", "0酒精"], "pointing_to_text": False,
-        "pointing_action": "", "gesture": "",
-    }
-    row.update(overrides)
-    return json.dumps({"shots": [row]}, ensure_ascii=False)
-
-
-def _text(claims: list[str]) -> tuple[bool, str]:
-    return True, json.dumps({"shot_id": SHOT_ID, "readable_claims": claims,
-                             "pointed_text": []}, ensure_ascii=False)
-
 
 @unittest.skipIf(Image is None, "Pillow is required for contact sheets")
-class ResumeIntegrityTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.video = self.root / "IMG_0001.MOV"
-        self.video.write_bytes(b"source")
-        self.frames = []
-        for i, t in enumerate((1.0, 4.0, 7.4), 1):
-            path = self.root / f"f{i}.jpg"
-            Image.new("RGB", (108, 192), (40 * i, 80, 120)).save(path)
-            self.frames.append({"path": str(path), "timestamp": t, "suffix": f"t{i}"})
-        self.manifest = {"category": "纸品", "product": "纯水湿厕纸", "product_id": "p41"}
-        self.report = self.root / "task" / "report"
-        self.env = mock.patch.dict(os.environ, {"JY_VISION_CACHE_DIR": str(self.root / "cache"),
-                                                "JY_VISION_TEXT_PASS": "1",
-                                                "JY_VISION_TEXT_MIN_SHOTS": "1"})
-        self.env.start()
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
-
-    def _shot(self) -> dict:
-        return {"shot_id": SHOT_ID, "video": str(self.video), "source_start": 0.0,
-                "source_end": 9.4, "frame_exists": True, "status": "pending_analysis",
-                "description": ""}
-
-    def _run(self, analysis: dict, responses: list, manifest: dict | None = None):
-        prompts: list[str] = []
-
-        def fake(sheet, prompt, *_a, on_attempt=None, **_kw):
-            prompts.append(prompt)
-            if on_attempt is not None:
-                on_attempt(1, 1, "")
-            if not responses:
-                raise TimeoutError("build killed mid text pass")
-            return responses.pop(0)
-
-        with mock.patch.object(vision_analyzer, "_sample_frames", return_value=self.frames), \
-                mock.patch.object(vision_analyzer, "_run_vision_with_retry", side_effect=fake):
-            result = vision_analyzer.enrich_with_vision(
-                manifest or self.manifest, analysis, self.report)
-        return result, prompts
-
+class ResumeIntegrityTest(VisionFixture):
     def _killed_during_text(self) -> dict:
         with self.assertRaises(TimeoutError):
-            self._run({"shots": [self._shot()]}, [(True, _first_pass())])
+            self.observe({"shots": [self._shot()]}, [(True, _first_pass())])
         return json.loads((self.report / "shot_candidates.json").read_text(encoding="utf-8"))
-
-    def _cache(self) -> dict:
-        path = self.root / "cache" / "material_vision.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
     def test_partial_file_holds_no_unverified_text_and_is_not_ok(self):
         partial = self._killed_during_text()
@@ -120,7 +48,7 @@ class ResumeIntegrityTest(unittest.TestCase):
 
     def test_resume_runs_only_the_missing_text_pass(self):
         partial = self._killed_during_text()
-        result, prompts = self._run(partial, [_text(["80抽", "EDI纯水"]), _text(["80抽"])])
+        result, prompts = self.observe(partial, [_text(["80抽", "EDI纯水"]), _text(["80抽"])])
         self.assertEqual(len(prompts), 2)
         self.assertTrue(all("逐字抄录" in p for p in prompts))
         row = result["shots"][0]
@@ -134,7 +62,7 @@ class ResumeIntegrityTest(unittest.TestCase):
 
     def test_resume_with_failed_text_keeps_action_but_no_text(self):
         partial = self._killed_during_text()
-        result, prompts = self._run(partial, [(False, "timed out")])
+        result, prompts = self.observe(partial, [(False, "timed out")])
         row = result["shots"][0]
         self.assertEqual(row["status"], "ready_for_matching")
         self.assertEqual(row["text_pass"], "failed")
@@ -148,29 +76,31 @@ class ResumeIntegrityTest(unittest.TestCase):
         row["text_request_frames"] = [{"path": str(self.root / "gone.jpg"), "timestamp": 7.4}]
         row["vision_frames"] = []
         row["evidence_intervals"] = [{"start": 6.0, "end": 8.0}]
-        result, prompts = self._run(partial, [_text(["80抽"]), _text(["80抽"])])
+        result, prompts = self.observe(partial, [_text(["80抽"]), _text(["80抽"])])
         self.assertEqual(len(prompts), 2)
         self.assertTrue(all("逐字抄录" in prompt for prompt in prompts))
         self.assertEqual(result["shots"][0]["status"], "ready_for_matching")
 
-    def test_finished_local_rows_with_same_signature_are_kept_and_seeded(self):
-        done, _ = self._run({"shots": [self._shot()]},
+    def _completed_local_rows(self):
+        done, _ = self.observe({"shots": [self._shot()]},
                             [(True, _first_pass()), _text(["80抽"]), _text(["80抽"])])
         (self.root / "cache" / "material_vision.json").unlink()
-        result, prompts = self._run(json.loads(json.dumps(done)), [])
+        return json.loads(json.dumps(done))
+
+    def test_finished_local_rows_with_same_signature_are_kept_and_seeded(self):
+        done = self._completed_local_rows()
+        result, prompts = self.observe(done, [])
         self.assertEqual(prompts, [])
         self.assertTrue(result["ok"])
         self.assertEqual(result["shots"][0]["readable_claims"], ["80抽"])
         self.assertEqual(len(self._cache()), 1)
 
     def test_changed_rules_invalidate_local_ready_rows(self):
-        done, _ = self._run({"shots": [self._shot()]},
-                            [(True, _first_pass()), _text(["80抽"]), _text(["80抽"])])
-        (self.root / "cache" / "material_vision.json").unlink()
+        done = self._completed_local_rows()
         old_key = done["shots"][0]["analysis_cache_key"]
         with mock.patch.object(vision_analyzer, "_analysis_rules", return_value=["新增规则"]), \
                 mock.patch.object(vision_analyzer, "_keyed_rules", return_value=["新增规则"]):
-            result, prompts = self._run(json.loads(json.dumps(done)),
+            result, prompts = self.observe(done,
                                         [(True, _first_pass(text_tiles=[], readable_claims=[]))])
         self.assertEqual(len(prompts), 1)
         self.assertIn("新增规则", prompts[0])
@@ -179,11 +109,9 @@ class ResumeIntegrityTest(unittest.TestCase):
         self.assertNotEqual(result["shots"][0]["analysis_cache_key"], old_key)
 
     def test_changed_product_invalidates_local_ready_rows(self):
-        done, _ = self._run({"shots": [self._shot()]},
-                            [(True, _first_pass()), _text(["80抽"]), _text(["80抽"])])
-        (self.root / "cache" / "material_vision.json").unlink()
+        done = self._completed_local_rows()
         other = {**self.manifest, "product_id": "p99"}
-        result, prompts = self._run(json.loads(json.dumps(done)),
+        result, prompts = self.observe(done,
                                     [(True, _first_pass(text_tiles=[], readable_claims=[]))],
                                     manifest=other)
         self.assertEqual(len(prompts), 1)
@@ -192,7 +120,7 @@ class ResumeIntegrityTest(unittest.TestCase):
     def test_legacy_row_without_signature_is_reanalyzed(self):
         legacy = {**self._shot(), "status": "ready_for_matching", "description": "旧观察",
                   "action_complete": True, "text_pass": "hires", "readable_claims": ["旧字"]}
-        result, prompts = self._run({"shots": [legacy]},
+        result, prompts = self.observe({"shots": [legacy]},
                                     [(True, _first_pass(text_tiles=[], readable_claims=[]))])
         self.assertEqual(len(prompts), 1)
         self.assertNotEqual(result["shots"][0]["description"], "旧观察")
@@ -328,7 +256,6 @@ class NarrationProbeTest(unittest.TestCase):
 
     def test_pre_synthesis_measures_audio_like_the_engine(self):
         cli._PROBE_CACHE.clear()
-        engine_ruler = {"duration_us": 1_545_771, "source": "container_duration", "confidence": "LOW"}
         with mock.patch("orchestrator.platform_env.find_ffmpeg",
                         return_value=(Path("ffmpeg"), Path("ffprobe"))), \
                 mock.patch("orchestrator.audio.narration_probe.probe_audio",

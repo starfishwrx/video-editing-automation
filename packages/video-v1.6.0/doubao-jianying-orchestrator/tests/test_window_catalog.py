@@ -18,9 +18,7 @@ from orchestrator.vision import source_library, window_catalog
 
 class WindowCatalogTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.video = self.root / "source.mp4"
         self.video.write_bytes(b"isolated-media-fixture")
         self.shot = {"shot_id": "s", "video": str(self.video), "source_start": 0, "source_end": 6}

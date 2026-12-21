@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 525,
+  "file_count": 520,
   "files": [
     {
       "path": ".gitignore"
@@ -732,9 +732,6 @@
       "path": "doubao-jianying-orchestrator/tests/offline_host.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/tests/test_action_source_pts.py"
-    },
-    {
       "path": "doubao-jianying-orchestrator/tests/test_ai_editor.py"
     },
     {
@@ -742,9 +739,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_audio_captions.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/tests/test_audio_catalog_admission.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_bounded_frame_batch.py"
@@ -912,9 +906,6 @@
       "path": "doubao-jianying-orchestrator/tests/test_recovery_audio_preparation.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/tests/test_reference_sentence_planning.py"
-    },
-    {
       "path": "doubao-jianying-orchestrator/tests/test_resource_profile.py"
     },
     {
@@ -958,9 +949,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_stability_single_pass.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/tests/test_subtitle_units.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_task_control.py"
@@ -1042,6 +1030,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_window_catalog.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/vision_fixtures.py"
     },
     {
       "path": "examples/concurrency-policy.json"
@@ -1368,9 +1359,6 @@
       "path": "tests/test_nas_portable.py"
     },
     {
-      "path": "tests/test_prior_draft_recheck.py"
-    },
-    {
       "path": "tests/test_process_liveness.py"
     },
     {
@@ -1378,9 +1366,6 @@
     },
     {
       "path": "tests/test_queue_contracts.py"
-    },
-    {
-      "path": "tests/test_release_1_4_0.py"
     },
     {
       "path": "tests/test_release_version.py"

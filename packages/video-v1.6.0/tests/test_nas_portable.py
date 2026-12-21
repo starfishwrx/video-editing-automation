@@ -1,5 +1,4 @@
 import copy
-import json
 import tempfile
 import unittest
 import importlib.util
@@ -11,8 +10,7 @@ from tools import nas_portable as n
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.draft = self.root / '编辑中的草稿'
         (self.draft / 'media').mkdir(parents=True)
         self.video = self.draft / 'media' / '画面.mov'
@@ -23,9 +21,6 @@ class TransportTests(unittest.TestCase):
         self.save('draft_info.json', self.payload)
         self.save('draft_content.json', self.payload)
         self.save('draft_meta_info.json', {'draft_id': 'project-id', 'draft_name': self.draft.name})
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def save(self, name, value):
         n.write_json(self.draft / name, value)
@@ -89,19 +84,19 @@ class TransportTests(unittest.TestCase):
         self.video.unlink()
         self.assert_blocked('MEDIA_MISSING_OR_AMBIGUOUS', n.package_draft, self.draft, self.root / 'out')
 
-    def test_incomplete_nas_download_blocks_import(self):
-        package = self.root / 'pkg'
-        n.package_draft(self.draft, package)
-        next((package / 'media').glob('*.mov')).unlink()
-        dest = self.root / 'restore'
-        self.assert_blocked('PACKAGE_HASH_MISMATCH', n.import_package, package, dest)
-        self.assertFalse(dest.exists())
-
-    def test_damaged_media_blocks_import(self):
-        package = self.root / 'pkg'
-        n.package_draft(self.draft, package)
-        next((package / 'media').glob('*.mov')).write_bytes(b'damaged-video-source-')
-        self.assert_blocked('PACKAGE_HASH_MISMATCH', n.import_package, package, self.root / 'restore')
+    def test_missing_or_corrupt_nas_media_blocks_import_before_creating_destination(self):
+        for damage in ("missing", "corrupt"):
+            with self.subTest(damage=damage):
+                package = self.root / damage
+                n.package_draft(self.draft, package)
+                media = next((package / "media").glob("*.mov"))
+                if damage == "missing":
+                    media.unlink()
+                else:
+                    media.write_bytes(b"damaged-video-source-")
+                dest = self.root / "restore"
+                self.assert_blocked("PACKAGE_HASH_MISMATCH", n.import_package, package, dest)
+                self.assertFalse(dest.exists())
 
     def test_local_edits_are_never_overwritten(self):
         package = self.root / 'pkg'

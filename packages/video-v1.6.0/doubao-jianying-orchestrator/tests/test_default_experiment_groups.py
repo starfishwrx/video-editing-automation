@@ -13,7 +13,6 @@ from orchestrator.domain.clips import Clip
 from orchestrator.policy import continuity
 from orchestrator.quality import continuity as output_qc, ai_editor_qc
 from orchestrator.selection import ai_editor as editor, experiment_groups as groups
-from orchestrator.selection import sentence_continuity
 from orchestrator.vision import experiment_event_review
 from test_experiment_events import facts
 

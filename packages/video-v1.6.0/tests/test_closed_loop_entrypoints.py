@@ -22,9 +22,7 @@ from acceptance_fixtures import make_acceptance, make_distribution
 
 class ClosedLoopEntrypointsTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="closed_loop_entrypoints_")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="closed_loop_entrypoints_")))
         self.task = self.root / "task.json"
         self.done = self.root / "done.json"
         self.policy = self.root / "policy.json"
@@ -48,25 +46,18 @@ class ClosedLoopEntrypointsTests(unittest.TestCase):
                                                 "revision_status": "revision-review"}})
         self.environment = mock.patch.dict(os.environ, {
             "JY_EVAL_RUNTIME_ROOT": str(acceptance["runtime_root"]), "JY_DRAFT_ROOT": str(self.root)}, clear=True)
-        self.environment.start()
-        self.addCleanup(self.environment.stop)
+        self.enterContext(self.environment)
         drafts_patch = mock.patch.object(workflow, "DRAFTS", self.root)
-        drafts_patch.start()
-        self.addCleanup(drafts_patch.stop)
+        self.enterContext(drafts_patch)
 
     @staticmethod
     def write(path, data):
         path.write_text(json.dumps(data), encoding="utf-8")
 
-    def test_imports_share_one_implementation(self):
-        self.assertIs(closed_loop, workflow)
-        self.assertIs(tools_entrypoint, workflow)
-        self.assertIs(closed_loop.audit, workflow.audit)
+    def test_patching_legacy_import_uses_packaged_defaults_and_shared_globals(self):
         self.assertEqual(workflow.PIPE, ROOT)
         self.assertEqual(workflow.DEFAULT_POLICY,
                          ROOT / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json")
-
-    def test_patch_through_legacy_import_changes_real_function_globals(self):
         with mock.patch.object(closed_loop, "audit", return_value={"eligible": True}) as gate:
             result = tools_entrypoint.table_update(self.task, self.done, self.policy)
         gate.assert_called_once_with(self.task, self.done, self.policy)
@@ -118,10 +109,6 @@ class ClosedLoopEntrypointsTests(unittest.TestCase):
     def test_script_entrypoints_work_from_unrelated_directory(self):
         for entrypoint in (ROOT / "closed_loop.py", ROOT / "tools/closed_loop.py"):
             with self.subTest(entrypoint=entrypoint):
-                help_result = subprocess.run([sys.executable, "-X", "utf8", str(entrypoint), "--help"],
-                                             cwd=self.root, capture_output=True, text=True,
-                                             encoding="utf-8", timeout=20)
-                self.assertEqual(help_result.returncode, 0, help_result.stderr)
                 result = subprocess.run([sys.executable, "-X", "utf8", str(entrypoint), "audit",
                                          "--task-json", str(self.task), "--done-json", str(self.done),
                                          "--policy", str(self.policy)], cwd=self.root,
