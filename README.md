@@ -22,9 +22,9 @@
 
 ## 一条视频怎么剪出来
 
-1. **找素材。** 核对商品和规格后，AI 把新原片里的动作和时间记进素材表，比如哪几秒在抽纸、哪几秒能读到包装上的字。同款换文案时，已有的记录可以接着用。
-2. **配旁白，算时长。** 按指定音色配音，或沿用已有的逐句录音。一句话实际念了两秒，就按这两秒安排镜头和字幕。
-3. **按口播剪画面。** 先给具体卖点找镜头。品牌介绍可以用同款商品展示。有参考片时，剪辑同事逐段对照动作和切换时机，再从本单原片里找对应画面。
+1. **按句挑镜头。** 剪辑助手对照同款历史稿、已知的原片时间点和本单备注，先给具体卖点选镜头，再给介绍句找展示画面。找不到就标出缺哪段动作，不扫描整库。
+2. **交选镜清单。** 助手把每句原文、原片名、入点和需要锁定的出点填进[同一份清单](packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)。同款批量共用素材信息，每条单独检查开头和动作是否重复。
+3. **按实际配音放镜头。** 程序生成或沿用原配音。比如一句念了三秒，可以把一秒给抽取，两秒给擦水。草稿保留整条原片，剪口还能在剪映里调整。
 4. **做草稿，逐句检查。** 把画面、旁白、原文字幕和音乐放到剪映时间线上。再让 AI 独立检查实际剪进去的画面。原片拍到了擦干的桌面，草稿却在手刚碰到水时就切走了，这句就得改。
 
 ## 纸品和卫品分别看什么
@@ -93,10 +93,10 @@ Set-Location video-editing-automation/packages/video-v1.6.0
 uv sync --locked
 pwsh -NoProfile -File scripts/run_pipeline.ps1 -WorkRoot ./work `
     -ConfigPath ./examples/config.example.ps1 -QueuePath ./examples/queue.example.json `
-    -RecordId example-product-a -DryRun
+    -RecordId paper-demo-701 -DryRun
 ```
 
-看到 `example-product-a` 的状态是 `PLANNED`，说明脚本读到了这条任务。`-DryRun` 只列计划，不检查真实素材是否够用，不调用模型，也不生成视频或草稿。
+看到 `paper-demo-701` 的状态是 `PLANNED`，说明脚本读到了这条任务。`-DryRun` 只列计划，不检查真实素材是否够用，不调用模型，也不生成视频或草稿。
 
 </details>
 
@@ -114,7 +114,7 @@ if (-not (Test-Path ./work/config.local.ps1)) {
 }
 ```
 
-新建 `work/batch_queue.json`，或在已有清单里追加一条记录。下面是虚构示例，请换成自己的任务内容。`category` 纸品填 `zhipin`，卫品填 `weipin`。`record_id` 是清单里唯一的任务标识，`row` 是表里的任务编号。`bgm` 留空会自动选曲。
+新建 `work/batch_queue.json`，或在已有清单里追加一条记录。剪辑助手逐句填写 `catalog_draft.plan`。只给商品目录会报 `EDIT_PLAN_REQUIRED`。下面是虚构示例，请换成自己的任务内容。`category` 纸品填 `zhipin`，卫品填 `weipin`。`record_id` 是清单里唯一的任务标识，`row` 是表里的任务编号。`bgm` 留空会自动选曲。
 
 ```json
 [
@@ -130,7 +130,18 @@ if (-not (Test-Path ./work/config.local.ps1)) {
     "voice": "真人播客女",
     "bgm": "",
     "count": 1,
-    "delivery_mode": "preview"
+    "delivery_mode": "preview",
+    "catalog_draft": {
+      "plan": [
+        {"text": "一包一百四十抽。", "shots": [
+          {"source": "包装.mp4", "start_s": 1.5}
+        ]},
+        {"text": "抽一张，擦掉桌上的水。", "shots": [
+          {"source": "抽取.mp4", "start_s": 0.6, "weight": 1},
+          {"source": "擦水.mov", "start_s": 2.1, "end_s": 3.8, "weight": 2}
+        ]}
+      ]
+    }
   }
 ]
 ```
@@ -141,7 +152,7 @@ if (-not (Test-Path ./work/config.local.ps1)) {
 pwsh -NoProfile -File scripts/run_pipeline.ps1 -WorkRoot ./work -RecordId paper-demo-701 -DryRun
 ```
 
-**第三步，配好电脑再试剪。** 按[安装步骤](docs/quickstart.md)和[环境说明](packages/video-v1.6.0/ENVIRONMENT.md)设置 `work/config.local.ps1`。准备 FFmpeg、ffprobe、视觉和配音服务，指定独立草稿目录 `JY_DRAFT_ROOT`。默认方式需要单独授权的剪映后台组件、匹配的剪映安装和字幕字体。用运行脚本的账号打开剪映，完成首次设置。
+**第三步，配好电脑再试剪。** 在本机给千问 `qwen3.8-flash` 配置 `JY_QWEN_BASE_URL` 和 `JY_QWEN_API_KEY`，用于独立复核。按[安装步骤](docs/quickstart.md)和[环境说明](packages/video-v1.6.0/ENVIRONMENT.md)设置 `work/config.local.ps1`。准备 FFmpeg、ffprobe、视觉和配音服务，指定独立草稿目录 `JY_DRAFT_ROOT`。默认方式需要单独授权的剪映后台组件、匹配的剪映安装和字幕字体。用运行脚本的账号打开剪映，完成首次设置。
 
 ```powershell
 . ./work/config.local.ps1
@@ -150,7 +161,7 @@ uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py env
 ```
 
 - `HEADLESS_ROOT_REQUIRED` 表示要把 `JIANYING_HEADLESS_ROOT` 指向已授权的组件目录。如果机器用[后台兼容写稿方式](docs/windows-pipeline.md)，设置 `JY_BACKGROUND_DRAFTS_ONLY=1`，去掉显式指定的 `JY_DRAFT_BACKEND=headless`。
-- `VISION_CONFIGURATION_MISSING` 表示需按[视觉服务说明](docs/model-and-vision.md)补齐配置。默认服务的密钥从 `ARK_API_KEY` 或 `JY_VOLC_API_KEY` 读取。
+- `VISION_CONFIGURATION_MISSING` 表示需按[视觉服务说明](docs/model-and-vision.md)补齐配置。按示例配置千问直连，检查 `JY_QWEN_BASE_URL`、`JY_QWEN_MODEL` 和 `JY_QWEN_API_KEY`。
 
 **环境检查返回 `READY` 后，再运行下面这条。** 实际剪辑会把相关画面和文案发给配置的服务，可能产生费用。只用获准的服务，把密钥、素材和任务记录留在本机私有目录。
 

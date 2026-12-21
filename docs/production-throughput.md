@@ -4,23 +4,21 @@
 
 ## 正常入口
 
-查表初稿可直接提交正式队列。系统读取稿件实际使用的媒体和时间线，逐句执行独立质检，通过后完成分发和回填。[查表初稿的正式交付](windows-pipeline.md#查表初稿的正式交付)
+剪辑助手按[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)提交各单的原片和时间窗。相同商品共用已核实的原片信息。程序只读选中的原片，完成配音、剪映写稿和独立复核。
 
-从活包根运行，先把示例策略复制到私有配置目录，再设置所有入口共用的 `JY_CONCURRENCY_POLICY_FILE`。起始配置：制作4、媒体准备2、每任务API20、账户API20，请求360秒、QC阶段900秒、单任务14400秒。子进程不能用自己的环境变量扩大该策略。账户容量未知时保持20。
+从活包根运行，先把示例策略复制到私有配置目录，再设置所有入口共用的 `JY_CONCURRENCY_POLICY_FILE`。起始配置：制作4、每任务API20、账户API20，请求360秒、QC阶段900秒、单任务14400秒。子进程不能用自己的环境变量扩大该策略。账户容量未知时保持20。
 
 ```powershell
-uv sync --frozen
+uv sync --locked
 $env:JY_CONCURRENCY_POLICY_FILE = (Resolve-Path work/concurrency-policy.json).Path
-uv run --frozen python -m tools.batch_dispatch run --queue work/batch_queue.json --dry-run
-uv run --frozen python -m tools.batch_dispatch run --queue work/batch_queue.json
+uv run --locked python -m tools.batch_dispatch run --queue work/batch_queue.json --dry-run
+uv run --locked python -m tools.batch_dispatch run --queue work/batch_queue.json
 # 单条任务仍通过同一条正式入口。
 pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId <record>
-uv run --frozen python -m tools.batch_dispatch resume --record-id <record> --stage qc
+uv run --locked python -m tools.batch_dispatch resume --record-id <record> --stage qc
 ```
 
-`batch_worker.py` 的旧单条选择、重试/skip入口保留，但选完后进入统一调度。内部 `process_task` 只接受已准入的 worker；旧脚本直接调用它会明确报错，需改用正式入口。所有入口共享账户槽目录下的监督锁和制作槽；另一轮正运行时返回可重试的忙碌状态。旧异步提交文件保留待核对，不能自动重放。
-
-已有草稿的 QC 优先，然后运行已准备就绪的任务。新产品在独立准备池执行。同产品完成全部采样后确定拼图批次，每张拼图完成即可进入请求池。包装读字等整批视觉初识通过后再开始。等待共享缓存的任务不占制作名额，不同产品可以交错准备、请求和制作。同级 FIFO，提交任务按记录去重。
+各入口共享监督锁和制作槽。已有草稿优先复核，其余按队列顺序进入制作，同一记录去重。缺清单的订单单独阻断，其他记录继续。另一轮正在运行时报告忙碌。旧的异步提交文件保留待核对。
 
 ## 请求与缓存
 
@@ -28,7 +26,7 @@ uv run --frozen python -m tools.batch_dispatch resume --record-id <record> --sta
 
 `thinking=enabled`、`reasoning_effort=low`、初始 `max_tokens=16384`。只有接入点兼容性确认后才启用 `JY_VISION_LENGTH_RETRY_VERIFIED=1`，允许一次32768预算重试。不能把所有空响应归因于思考预算。
 
-公共缓存先于切镜/抽帧，按源文件 stat 和准备参数增量复用窗口、帧及拼图。视觉成功独立保存；旧缓存缺文字时只补两次文字复核，热缓存不再请求视觉或OCR。负观察保持不可匹配。候选8/16帧媒体跨任务共享，文案相关判断只复用完全相同的输入。
+每条任务只探测入选媒体。多镜使用同一原片时共享完整素材。只改剪口的修订复用已核实的配音和音乐。历史性能记录中的整批素材准备已退出生产流程。
 
 QC逐批保存已验证响应和当前最终切片输入，阶段超时保留草稿；恢复只补缺失批次。相同源与时间的既有QC帧也复用，源变化会失效。请求上限360秒，QC独立900秒，父进程额外保留30秒清理。补镜没有新候选、窗口或观察时停止整稿重建。
 
@@ -43,9 +41,9 @@ QC逐批保存已验证响应和当前最终切片输入，阶段超时保留草
 每轮进度重置，完整运行记录在 `work/dispatch_runs/`。请求账本及账户槽目录内的每日请求事件记录结束原因、token、等待与耗时、客户端在途采样，不保存密钥、图片正文或思考文本。统计只增加本轮新完成的、独立QC为PASS且已验证交付的草稿（不是已导出MP4）；预览、历史OK标记或失败子进程不能增加合格产量。
 
 ```powershell
-uv run --frozen python -m tools.throughput_calibration --run work/dispatch_runs/<run>.json
+uv run --locked python -m tools.throughput_calibration --run work/dispatch_runs/<run>.json
 # 仅在套餐账户容量已确认时比较下一档；工具自身不调用模型或改配置。
-uv run --frozen python -m tools.throughput_calibration --run <run20.json> --run <run40.json> --confirmed-account-capacity 40
+uv run --locked python -m tools.throughput_calibration --run <run20.json> --run <run40.json> --confirmed-account-capacity 40
 ```
 
 使用本来就要生产的任务分层比较缓存冷热、产品与文案。先固定账户20观察正确性/缓存收益，已确认额度后逐档20→40→80；固定API档位再比较媒体1/2/4。选择合格交付吞吐最高且失败率不恶化的观察，持平取较低并发。不要清空生产缓存或重复付费压测。

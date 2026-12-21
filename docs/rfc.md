@@ -14,22 +14,18 @@
 
 ## 2. 端到端流水线
 
+按 [ADR 0020](adr/0020-sentence-cut-plan.md) 执行。剪辑助手用同款历史信息和指定片段核对口播，填写[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)。队列接收 `catalog_draft.plan` 或已定剪的正式时间线。新单缺清单就停在该记录。
+
 ```
-环境注入 → manifest → 通用工具链与所选写稿后端预检
-  → shot_analyzer / vision_analyzer
-  → ai_editor（描述召回 → 候选实际抽帧复审 → 整稿编排）
-  → shot_analyzer / timing_contract（实际源窗、证据与音频分配重验）
-  → OrchestrationEngine 顺序闸门
-  → headless_production → 单独安装的无头后端写原生草稿
-  → draft_visual_qc v5 / diagnostics
-  → closed_loop / draft_delivery / NAS 分发
+订单与逐句原片窗口 → scheduled / batch_dispatch 校验清单与环境
+  → edit_plan 取得真实逐句配音和背景音乐，计算每镜播放时长
+  → catalog_intake 写入完整原片、出入点、音轨和字幕
+  → catalog_draft 回读原片与实际剪口
+  → catalog_cut_qc 逐句和跨句独立复核
+  → 正式工程通过四项验收后按订单交付，预览保留在本机
 ```
 
-引擎闸门形态统一为 `Optional[dict]`：`None` 放行，`dict` 终止并带原因。新增闸门必须带「必拦样例」测试。
-
-默认视觉后端为火山 Ark GLM-5.3-Flash（`glm-5.3-flash`）。运行时只保留 GLM（`volc_glm` / `glm` / `volc`）与 Qwen（`qwen` / `qwen_compatible`）直连；Codex CLI、Anthropic 和 CCSwitch 通道已移除，旧值和未知值明确拒绝。文字复核与 `JY_AI_EDITOR_QWEN` 保留。模型名称与覆盖优先级见[模型说明](model-and-vision.md)。显式 `legacy` 沿用旧 Top3、场景换镜和 QC v3；默认 AI 的单源分相可以复用 `phase_timing`，历史无角色计划可用旧词表作召回，但必须重新看图并取得完整组认证。新计划按语义角色分组，不能靠关键词裁决支持。QC v3 不能认证新模式草稿。
-
-本次候选将已有展示价值与主体可读观察并入既有候选排序，仍须证据检查及独立 QC；卫品吸水组的倒液、吸收、纸巾验证均可按需加速，须用实际成片证明三段齐全。“几秒吸完”等吸收速度措辞按可见变化与结果验收。普通 AI 窗口遵守共享播放规则。新队列冻结自然句备注与素材复用策略，历史无版本恢复保留原合同；连续组按每个实际源各计一次，整稿复用超限不得交付。见 [ADR 0002](adr/0002-ai-selection.md)、[ADR 0007](adr/0007-experiment-groups.md)、[ADR 0009](adr/0009-frozen-input-recovery.md)。
+成稿复核使用千问直连 `qwen3.8-flash`。商品目录只作路径边界，不作为素材清单。无论首次运行、纠错还是恢复，都不枚举商品目录。单片诊断只接受一条明确指定的文件。通用客户端配置和历史证据说明见[模型说明](model-and-vision.md)。
 
 ## 3. Formal vs Preview
 
@@ -128,7 +124,7 @@
 
 开发按模块定向检查，独立审阅收敛后对最终代码全量一次；发版在干净解压候选完成该轮，安装仅验证必要执行面。CI 两套完整 discover 并行并以稳定检查名失败关闭聚合，PR/main/手动均保留全量。详见 [ADR 0011](adr/0011-layered-offline-validation.md)。
 
-## 有界素材恢复补充（2026-11-10）
+## 历史素材证据与恢复设计（2026-11-10，生产调度已由 0020 取代）
 
 [ADR 0012](adr/0012-bounded-material-recovery.md)规定确证非视频、少量不可审计回答的有界恢复与候选剔除，并细化实验事件与放置源帧边界。同一批的商品和有序素材清单一致时共享一次准备，冷源并行、按清单序汇总；默认入口仍沿用素材准备、选镜、独立QC与正式PASS交付链。
 
@@ -138,7 +134,7 @@
 
 初选及补选的首看定位、动作结果复核和按失败切片恢复见 [ADR 0002](adr/0002-ai-selection.md)。
 
-默认 AI 剪辑使用按原片时间建立的素材表，并参考同产品已经使用的实际片段。剪辑只读文字，图像核对在入库和独立成稿质检时进行。[ADR 0016](adr/0016-window-catalog.md)
+历史选镜使用按原片时间建立的素材表，并参考同产品已使用的窗口。新单由剪辑助手查阅已知片段并提交清单。
 
 口播时长约束可选窗口。模型可以联合编排相邻句，引用邻镜实际放入成片的事实。具体卖点缺口保留在试剪报告里。[查表选镜](subsystems/visual-matching.md)
 

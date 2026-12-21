@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261221-plan-only 缺少选镜信息时不要扩大素材范围
+
+- status: OPEN
+- hits: 1
+- 只改正常队列仍可能让验收工具或诊断命令枚举原片。目录只限定范围，队列、定时任务、验收和单片观察分别验证缺清单或多文件会被拦住。参见 `tests/test_edit_plan.py` 和 `tests/test_eval_bootstrap.py`。
+
 ### L-20261214-recovery-history 调度信息不改变原任务预算
 
 - status: OPEN
