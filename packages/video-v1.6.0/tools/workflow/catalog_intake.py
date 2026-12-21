@@ -10,7 +10,8 @@ import tempfile
 import time
 import uuid
 
-from tools import nas_portable
+from tools import edit_plan, nas_portable
+from tools.acceptance.delivery_gate import requested_mode
 from tools.acceptance import catalog_draft
 from tools.acceptance import evaluation as pe
 from tools.acceptance.catalog_draft import (_absolute_file, _integer, QC_VERSION, is_catalog, spec, selected_inputs,
@@ -139,6 +140,15 @@ def revision_allowed(task: dict, task_dir: Path, done: dict) -> bool:
         old_spec, new_spec = old.get("catalog_draft"), task.get("catalog_draft")
         if not isinstance(old_spec, dict) or not isinstance(new_spec, dict):
             return False
+        if edit_plan.planned(old) or edit_plan.planned(task):
+            if not edit_plan.shot_revision(old, task):
+                return False
+            bound = {Path(item["path"]): item["sha256"] for item in active.get("inputs", [])}
+            for cue in old_spec["plan"]:
+                if "audio" in cue:
+                    audio = _absolute_file(cue["audio"], "TTS")
+                    if bound.get(audio) != pe.file_hash(audio):
+                        return False
         keys = ("edl", "draft") if "draft" in old_spec and "draft" in new_spec else ("edl",)
         for key in keys:
             if not old_spec.get(key) or not new_spec.get(key) or Path(old_spec[key]).resolve() == Path(new_spec[key]).resolve():
@@ -191,6 +201,7 @@ def process(task: dict, *, stage: str, worker) -> dict:
     rid = str(task.get("record_id") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
         raise ValueError("CATALOG_RECORD_ID_UNSAFE")
+    mode = requested_mode(task)
     task_dir = worker.WORK / rid
     task_dir.mkdir(parents=True, exist_ok=True)
     report_root = task_dir / "report"
@@ -202,7 +213,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
     previous = worker._read_json(task_dir / "done.json")
     parent = str(previous.get("run_id") or "").strip() or None
     runtime = worker._runtime_facts(task)
-    runtime["delivery_mode"] = "formal"
+    runtime["delivery_mode"] = mode
+    runtime["selection"] = "planned_cuts" if edit_plan.planned(task) else "explicit_edl"
     frozen_path = task_dir / "eval" / "active_contract.json"
     output = None
     reports = []
@@ -225,6 +237,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 pe.verify_contract(active)
                 if active.get("task_sha256") != pe.digest(task) and not revision_allowed(task, task_dir, previous):
                     raise ValueError("CATALOG_REVISION_NOT_ALLOWED")
+            if edit_plan.planned(task):
+                edit_plan.compile_edl(task, worker.WORK)
             output = adopt(task, task_dir, worker.DRAFTS)
             frozen = _activate(task, task_dir, run_id, worker, previous)
             activated = True
@@ -260,18 +274,22 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 "eval_receipt", "distribution_receipts", "nas_links", "closed_loop_receipts",
                 "table_update_receipt", "failure_notification", "error"}}
         payload = dict(previous, **receipt, record_id=rid, status="PARTIAL" if status != "PASS" else "PREVIEW_READY",
-                       delivery_mode="formal", drafts=[output.name], local_only_drafts=[output.name],
+                       delivery_mode=mode, drafts=[output.name], local_only_drafts=[output.name],
                        qc_reports=reports, failures=qc_failures,
                        distribution_status=previous.get("distribution_status") or "PENDING_ACCEPTANCE",
                        catalog_windows_check=checked, finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
-        if status == "PASS":
+        if mode == "preview":
+            payload.update(distribution_status="LOCAL_ONLY", resume_stage="qc" if status == "UNCERTIFIED" else None)
+            if status == "PASS":
+                payload["terminal_state"] = "PREVIEW_LOCAL_ONLY"
+        elif status == "PASS":
             payload.update(resume_stage="delivery", terminal_state="QC_READY_FOR_DELIVERY")
         atomic_write_text(task_dir / "done.json", json.dumps(payload, ensure_ascii=False, indent=2))
         pending_path = task_dir / "catalog_revision_pending.json"
         pending = worker._read_json(pending_path)
         if pending.get("status") == "PENDING" and pending.get("run_id") == run_id:
             atomic_write_text(pending_path, json.dumps(dict(pending, status="COMPLETED"), ensure_ascii=False, indent=2))
-        if status == "PASS" and not worker.SKIP_SHIP:
+        if mode == "formal" and status == "PASS" and not worker.SKIP_SHIP:
             result = worker.finalize_closed_loop(task_dir, task, [output.name], reports)
             payload = worker._read_json(task_dir / "done.json")
             if result.get("ok"):
@@ -309,7 +327,7 @@ def process(task: dict, *, stage: str, worker) -> dict:
             task_id=str(task.get("task_id") or rid), manifest_sha256=worker._payload_sha256(task),
             runtime=runtime, task_log=str(report_root))
         payload = dict(previous, **receipt, record_id=rid, status=state,
-                       delivery_mode="formal", drafts=retained, local_only_drafts=retained,
+                       delivery_mode=mode, drafts=retained, local_only_drafts=retained,
                        qc_reports=reports, failures=[failure], error=str(exc),
                        finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         if not (stage == "build" and prior_active and not activated):
@@ -319,6 +337,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
         atomic_write_text(result_dir / "result.json", json.dumps(payload, ensure_ascii=False, indent=2))
         atomic_write_text(result_dir / "events.jsonl", json.dumps({"event": "task_finished", "run_id": run_id,
             "status": payload["status"], "ts": time.time()}, ensure_ascii=False) + "\n")
-        return previous if stage == "build" and prior_active and not activated else payload
+        if stage == "build" and prior_active and not activated:
+            return {**previous, "attempt_error": str(exc)}
+        return payload
     finally:
         worker._release_record_lock(lock, lock_id)

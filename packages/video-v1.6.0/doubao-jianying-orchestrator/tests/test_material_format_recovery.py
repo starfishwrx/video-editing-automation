@@ -51,7 +51,7 @@ class MaterialFormatTests(_ProductBase):
         return vision_client._parse_response(json.dumps(payload).encode(), status, {"x-request-id": "test"}, validator)
 
     def product(self):
-        return material_cache.analyze_product(self.manifest, self.root, self.root / "product")
+        return material_cache.analyze_source(self.manifest, self.root, self.root / "product")
 
     def assert_excluded(self, result):
         self.assertTrue(result["material_cache"]["ready"])
@@ -88,8 +88,9 @@ class MaterialFormatTests(_ProductBase):
         self.assertIn("列", retry["messages"][1]["content"])
         sha = next(x["source_sha256"] for x in result["shots"] if x["shot_id"] == BAD_ID)
         with closing(sqlite3.connect(os.environ["JY_MATERIAL_EVIDENCE_DB"])) as db:
-            self.assertEqual(db.execute("SELECT grade,json_extract(payload,'$.text_pass') FROM observations "
-                "WHERE sha=? AND grade IN ('visual','label')", (sha,)).fetchall(), [("visual", "failed")])
+            self.assertCountEqual(db.execute("SELECT grade,json_extract(payload,'$.text_pass') FROM observations "
+                "WHERE sha=? AND grade IN ('visual','label')", (sha,)).fetchall(),
+                [("visual", "hires"), ("visual", "failed")])
         self.calls.clear()
         self.assert_excluded(self.product())
         self.assertEqual(self.calls, [])
@@ -142,7 +143,7 @@ class MaterialFormatTests(_ProductBase):
 
     def test_source_replaced_with_same_stat_reopens_exclusion_and_resamples_pixels(self):
         self.assert_excluded(self.product())
-        path = self.videos[1]
+        path = self.video
         before = path.stat()
         path.write_bytes(b"x" * before.st_size)
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
@@ -169,7 +170,7 @@ class MaterialFormatTests(_ProductBase):
         self.assertEqual(evidence_store.portable_text(self.manifest, row)["pointed_agreed"], self.good_text)
         os.environ["JY_VISION_CACHE_DIR"] = str(self.root / "other-cache")
         self.calls.clear()
-        rebuilt = material_cache.analyze_product(self.manifest, self.root, self.root / "other-product")
+        rebuilt = material_cache.analyze_source(self.manifest, self.root, self.root / "other-product")
         self.assertEqual(next(s for s in rebuilt["shots"] if s["shot_id"] == BAD_ID)["text_pass"], "hires")
         self.assertFalse(any(sid == BAD_ID for sid, _, _ in self.calls))
 
@@ -193,11 +194,11 @@ class MaterialFormatTests(_ProductBase):
         for entry in cached.values():
             entry.pop("source_sha256", None)
         path.write_text(json.dumps(cached), encoding="utf-8")
-        source = self.videos[1]
+        source = self.video
         before = source.stat()
         source.write_bytes(b"x" * before.st_size)
         os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
         self.calls.clear()
-        rebuilt = material_cache.analyze_product(self.manifest, self.root, self.root / "new-product")
+        rebuilt = material_cache.analyze_source(self.manifest, self.root, self.root / "new-product")
         self.assertTrue(rebuilt["material_cache"]["ready"])
         self.assertIn((BAD_ID, "vision"), [(sid, phase) for sid, phase, _ in self.calls])

@@ -309,28 +309,21 @@ def cmd_scan(args) -> int:
     return _emit({"status": "SCANNED", "metadata": str(out)})
 
 
-def _analyze_material_sources(inputs, base, report_dir, *, vision, refresh=False, **options):
+def _analyze_source(inputs, base, report_dir, *, vision, **options):
     from ..vision import material_cache, material_catalog, source_library, window_catalog
+    from ..selection import shot_analyzer
+    paths = shot_analyzer.manifest_sources(inputs, base)
+    if len(paths) != 1 or not paths[0].is_file():
+        return {"ok": False, "shots": [], "pending_items": [{"type": "SINGLE_VIDEO_FILE_REQUIRED"}]}
     collect = material_catalog.enabled(inputs) and vision
-    known, unseen, aliases = source_library.partition(inputs, base) if collect else ([], [], [])
-    if known and not unseen:
-        return window_catalog.combine_sources(known, None, report_dir, inputs)
-    env = environment_report(refresh=True) if refresh else environment_report()
-    scope = {**inputs, "material_sources": unseen} if known or aliases else inputs
-    result = material_cache.analyze_product(scope, base, report_dir, ffmpeg=env.get("ffmpeg"),
-        ffprobe=env.get("ffprobe"), vision=vision, **options)
-    if not collect:
-        return result
-    fresh = window_catalog.publish(result, report_dir, scope)
-    for original, signature, sha, index in aliases:
-        rows = [s for s in fresh.get("shots", []) if s.get("video") == original and s.get("source_sha256") == sha]
-        if not rows or not source_library.same_source(signature):
-            fresh.setdefault("pending_items", []).append({"type":"CATALOG_ALIAS_UNCONFIRMED", "source":signature["path"]})
-            fresh["ok"] = False
-            continue
-        known.extend({**s, "shot_id":f"alias_{index}_{s['shot_id']}", "video":signature["path"],
-                      "source_identity":signature} for s in rows)
-    return window_catalog.combine_sources(known, fresh, report_dir, inputs) if known or aliases else fresh
+    if collect:
+        known, unseen, _ = source_library.partition(inputs, base)
+        if known and not unseen:
+            return window_catalog.combine_sources(known, None, report_dir, inputs)
+    env = environment_report()
+    result = material_cache.analyze_source(inputs, base, report_dir, ffmpeg=env.get("ffmpeg"),
+                                           ffprobe=env.get("ffprobe"), vision=vision, **options)
+    return window_catalog.publish(result, report_dir, inputs) if collect else result
 
 
 def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> dict:
@@ -354,41 +347,18 @@ def _run_shot_analysis(manifest: dict, input_path: Path, report_dir: Path) -> di
         published = window_catalog.reviewed_product(manifest, input_path.parent)
         if published is not None:
             return published
-    from .. import ai_editor_contract
-    if (manifest.get("recovery_stage") == "semantic_match" and ai_editor_contract.selection_mode(manifest) == "ai_editor"):
-        return {"ok": False, "pending_items": [{"type": "CATALOG_INGEST_REQUIRED",
-                "message": "旧素材概要缺少逐窗事实；请单独运行 analyze-shots，再使用 material_catalog.json 恢复选镜。"}]}
-    prior = analysis
-    if prior is None and (report_dir / "shot_candidates.json").is_file():
-        try:
-            prior = _read(report_dir / "shot_candidates.json")
-        except (OSError, ValueError):
-            pass
-    if isinstance(prior, dict):
-        from ..selection import ai_editor
-        ai_editor.snapshot_previous_analysis(prior, report_dir)
-    from ..vision import material_catalog
-    frozen_legacy = (manifest.get("recovery_stage") == "semantic_match" and isinstance(analysis, dict)
-                     and not material_catalog.enabled(analysis)
-                     and not any(material_catalog.enabled(r) for r in analysis.get("shots") or [] if isinstance(r, dict)))
-    observation_input = manifest if frozen_legacy else material_catalog.inputs(manifest)
-    if analysis is None:
-        return _analyze_material_sources(observation_input, input_path.parent, report_dir,
-                                         vision=bool(manifest.get("vision_analysis", True)), refresh=True)
-    env = environment_report(refresh=True)
+        return {"ok": False, "pending_items": [{"type": "EDIT_PLAN_REQUIRED",
+                "message": "需要逐句选镜清单或已保存的镜头证据。"}]}
+    # A frozen report can be inspected, but missing observations are never regenerated here.
+    from ..selection import ai_editor
+    ai_editor.snapshot_previous_analysis(analysis, report_dir)
     from ..vision import material_cache
+    env = environment_report(refresh=True)
     try:
-        analysis = material_cache.refresh_external_analysis(
+        return material_cache.refresh_external_analysis(
             analysis, input_path.parent, ffmpeg=env.get("ffmpeg"), ffprobe=env.get("ffprobe"))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         return {"ok": False, "pending_items": [{"type": "MATERIAL_DURATION_RECHECK_FAILED", "message": str(exc)}]}
-    if not bool(manifest.get("vision_analysis", True)):
-        return analysis
-    from ..vision import vision_analyzer
-    result = vision_analyzer.enrich_with_vision(observation_input, analysis, report_dir, ffmpeg=env.get("ffmpeg"))
-    if material_catalog.enabled(observation_input):
-        return window_catalog.publish(result, report_dir, observation_input)
-    return result
 
 
 _PROBE_CACHE: dict = {}
@@ -1233,9 +1203,9 @@ def cmd_analyze_shots(args) -> int:
     report_dir = Path(args.report_dir).expanduser().resolve()
     from ..vision import material_catalog, window_catalog
     inputs = material_catalog.inputs(manifest)
-    result = _analyze_material_sources(inputs, input_path.parent, report_dir, threshold=args.threshold,
+    result = _analyze_source(inputs, input_path.parent, report_dir, threshold=args.threshold,
                                        min_shot_s=args.min_shot_s, vision=not args.no_vision)
-    if material_catalog.enabled(inputs) and not args.no_vision:
+    if result.get('ok') and material_catalog.enabled(inputs) and not args.no_vision:
         result["catalog_file"] = str(report_dir / window_catalog.FILENAME)
     ready = bool(result.get("ok")) and bool(result.get("shots"))
     result.update({"status": "SHOT_ANALYSIS_READY" if ready else "SHOT_ANALYSIS_PENDING",
@@ -1308,7 +1278,7 @@ def cmd_match_shots(args) -> int:
             result = catalog_editor.match(manifest, analysis, report_dir, **match_options)
         elif manifest["selection_mode"] == "ai_editor":
             result = {"ok": False, "manifest": manifest, "segments": [], "reason": "CATALOG_INGEST_REQUIRED",
-                      "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "请先用 analyze-shots 完成素材时间表。"}]}
+                      "pending_items": [{"type": "CATALOG_INGEST_REQUIRED", "message": "请提供已保存的素材时间表。"}]}
         elif window_catalog.is_table(analysis):
             result = {"ok": False, "reason": "CATALOG_SELECTION_MODE_INVALID", "segments": []}
         else:
@@ -1942,8 +1912,8 @@ def main(argv=None) -> int:
     sc.add_argument("--report-dir", default=".jy_run")
     sc.set_defaults(func=cmd_scan)
 
-    sa = sub.add_parser("analyze-shots", help="对当前任务素材分镜抽帧，默认调用视觉模型补充观察")
-    sa.add_argument("--input", required=True, help="含 material_sources/videos 的 manifest.json")
+    sa = sub.add_parser("analyze-shots", help="只对一条点名原片分镜抽帧")
+    sa.add_argument("--input", required=True, help="仅含一条原片的 manifest.json")
     sa.add_argument("--report-dir", default=".jy_run")
     sa.add_argument("--threshold", type=float, default=0.30, help="ffmpeg 场景切换阈值")
     sa.add_argument("--min-shot-s", type=float, default=0.45, help="最短候选镜头秒数")

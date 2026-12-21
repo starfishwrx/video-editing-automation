@@ -55,7 +55,7 @@ if ($RecordId) { $arguments += @('--record-id', $RecordId) }
 if ($DryRun) { $arguments += '--dry-run' }
 Push-Location -LiteralPath $packageRoot
 try {
-    & $PythonPath @arguments
+    & uv run --locked --no-sync -- $PythonPath @arguments
     $pipelineExit = $LASTEXITCODE
 } finally {
     Pop-Location

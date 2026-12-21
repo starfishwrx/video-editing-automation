@@ -15,10 +15,10 @@ class CatalogTests(_ProductBase):
         def observe(sheet, prompt, output, **kwargs):
             self.assertNotIn("private script", prompt)
             self.assertNotIn("action_complete", prompt)
-            rows = [{"shot_id": f"source_{i:03}_shot_001", "description": desc, "visual_tags": [desc],
+            rows = [{"shot_id": f"source_001_shot_{i:03}", "description": desc, "visual_tags": [desc],
                      "confidence": 0.8, "action_segments": [], "result": None}
                     for i, desc in enumerate(["空椅", "手刚碰到封口，结果看不清"], 1)
-                    if f"source_{i:03}_shot_001" in prompt]
+                    if f"source_001_shot_{i:03}" in prompt]
             response = {"shots": rows}
             kwargs["validator"](response)
             return True, json.dumps(response)
@@ -28,9 +28,9 @@ class CatalogTests(_ProductBase):
                 mock.patch.object(vision, "_orientation", return_value="portrait"), \
                 mock.patch.object(vision, "_write_sheet", return_value=True), \
                 mock.patch.object(vision, "_run_vision_with_retry", side_effect=observe) as call:
-            cold = material_cache.analyze_product(first, self.root, self.root / "cold")
+            cold = material_cache.analyze_source(first, self.root, self.root / "cold")
             call.reset_mock()
-            warm = material_cache.analyze_product(second, self.root, self.root / "warm")
+            warm = material_cache.analyze_source(second, self.root, self.root / "warm")
             call.assert_not_called()
         for report in (cold, warm):
             self.assertTrue(report["ok"], report.get("pending_items"))
@@ -44,7 +44,7 @@ class CatalogTests(_ProductBase):
         self.stack.enter_context(mock.patch.dict(os.environ, {"JY_WORK_ROOT": str(self.root)}))
         manifest = {**self.manifest, "batch_id": "A", "record_id": "one",
                     "usage_ledger_path": str(self.root / ".cache" / "pool.json")}
-        video = str(self.videos[0])
+        video = str(self.video)
         cut = {"video": video, "source_start": 1, "source_end": 2}
         def record(draft, **kw):
             usage_ledger.record({**manifest, "draft_name": draft, **kw}, [], placed_cuts=[cut])
@@ -67,7 +67,7 @@ class CatalogTests(_ProductBase):
         self.assertNotIn("batch_drafts", edit_history.candidate_history(query, shots)["overlap"][0])
 
     def test_requested_review_uses_only_the_named_source_window(self):
-        shot = {"video": str(self.videos[0]), "source_start": 3.0, "source_end": 9.0}
+        shot = {"video": str(self.video), "source_start": 3.0, "source_end": 9.0}
         known = {"one": shot, "two": shot}
         result = ai_editor._requested_displays([
             {"shot_id": "unknown"}, {"shot_id": "two", "start_us": 0, "end_us": 4_000_000},
@@ -84,7 +84,7 @@ class CatalogTests(_ProductBase):
         (record / "task.json").write_text(json.dumps({"manifest": self.manifest}))
         (record / "done.json").write_text(json.dumps({"distribution_status": "VERIFIED",
             "distribution_receipts": [{"draft_name": "earlier draft", "distribution_verified": True}]}))
-        window = {"video": str(self.videos[0]), "start_us": 200_000, "end_us": 800_000}
+        window = {"video": str(self.video), "start_us": 200_000, "end_us": 800_000}
         (folder / "shot_usage_oldpool.json").write_text(json.dumps({"shots": {"scene": [
             {"task": "earlier", "draft": "earlier draft", "windows": [window]}]}}))
         manifest = {**self.manifest, "usage_ledger_path": str(folder / "shot_usage_newpool.json")}

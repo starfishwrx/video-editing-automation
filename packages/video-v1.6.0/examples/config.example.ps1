@@ -8,10 +8,10 @@ $env:JY_DRAFTS_ROOT = $exampleDraftRoot
 $env:JY_PROJECTS_ROOT = $exampleDraftRoot
 # Optional background-only writer. Omit for the default headless backend.
 # $env:JY_BACKGROUND_DRAFTS_ONLY = '1'
-$env:JY_VISION_TRANSPORT = 'volc_glm'
-$env:JY_VISION_MODEL = 'glm-5.3-flash'
-$env:JY_VOLC_BASE_URL = 'https://ark.cn-beijing.volces.com/api/plan/v3'
-
+# Independent review of the actual cuts. Supply the endpoint and key privately
+# through JY_QWEN_BASE_URL and JY_QWEN_API_KEY in the host environment.
+$env:JY_VISION_TRANSPORT = 'qwen'
+$env:JY_QWEN_MODEL = 'qwen3.8-flash'
 
 $env:JY_TASK_WORKERS = '3'
 $env:JY_BUILD_TIMEOUT_S = '7200'

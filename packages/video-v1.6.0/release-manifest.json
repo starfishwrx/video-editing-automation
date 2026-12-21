@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 522,
+  "file_count": 525,
   "files": [
     {
       "path": ".gitignore"
@@ -702,6 +702,9 @@
       "path": "doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md"
     },
     {
+      "path": "doubao-jianying-orchestrator/references/edit_plan.md"
+    },
+    {
       "path": "doubao-jianying-orchestrator/references/preview_gap_and_pitfalls.md"
     },
     {
@@ -1332,6 +1335,9 @@
       "path": "tests/test_draft_delivery.py"
     },
     {
+      "path": "tests/test_edit_plan.py"
+    },
+    {
       "path": "tests/test_eval_bootstrap.py"
     },
     {
@@ -1474,6 +1480,9 @@
     },
     {
       "path": "tools/draft_delivery.py"
+    },
+    {
+      "path": "tools/edit_plan.py"
     },
     {
       "path": "tools/eval_bootstrap.py"

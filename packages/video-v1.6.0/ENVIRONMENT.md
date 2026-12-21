@@ -87,7 +87,11 @@ normal successful table write fills `BGM名称`.
 (default `bot`). Use the same identity verified by a read-only record query;
 per-task table/base identifiers take precedence over host defaults.
 
-## Vision defaults
+## Independent review for planned cuts
+
+The queue template sets `JY_VISION_TRANSPORT=qwen` and `JY_QWEN_MODEL=qwen3.8-flash`. Supply `JY_QWEN_BASE_URL` and `JY_QWEN_API_KEY` privately. These settings are required for independent final-cut review. A missing plan or missing review configuration blocks the job. See [cut plans](doubao-jianying-orchestrator/references/edit_plan.md).
+
+## Diagnostic vision client defaults
 
 The exact default model is **GLM-5.3-Flash**, API ID `glm-5.3-flash`.
 GLM-5.3 and ChatGLM3 are different models. The implementation sends contact-sheet

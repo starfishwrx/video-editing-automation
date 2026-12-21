@@ -1,6 +1,4 @@
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
-import copy
 import json
 import os
 from pathlib import Path
@@ -42,91 +40,6 @@ class MaterialCacheTests(unittest.TestCase):
             "source_start": 0, "source_end": 9.4, "frame_exists": True,
             "frame_path": str(frame), "frame_paths": [str(frame)], "status": "pending_analysis"}], "issues": []}
 
-    def test_concurrent_cold_media_is_prepared_once_before_observation(self):
-        other = self.root / "other.mp4"
-        other.write_bytes(b"second source")
-        sources = [str(self.video), str(other)]
-        manifest = {**self.manifest, "material_sources": sources}
-        tasks_ready = threading.Barrier(2)
-        second_finished = threading.Event()
-
-        def run(index):
-            tasks_ready.wait(5)
-            return material_cache.analyze_product(manifest, self.root, self.root / f"task{index}", vision=False)
-
-        def prepare(manifest, *args, **kwargs):
-            if manifest["material_sources"] == [sources[0]]:
-                self.assertTrue(second_finished.wait(5), "second source never ran in parallel")
-            result = self.raw(manifest, *args, **kwargs)
-            if manifest["material_sources"] == [sources[1]]:
-                second_finished.set()
-            return result
-
-        with mock.patch.dict(os.environ, {"JY_VISION_PREP_SLOTS": "2"}), \
-                mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=prepare) as cut, \
-                ThreadPoolExecutor(2) as pool:
-            results = list(pool.map(run, (1, 2)))
-        self.assertCountEqual([c.args[0]["material_sources"][0] for c in cut.call_args_list], sources)
-        self.assertEqual(sorted(r["material_cache"]["sources_hit"] for r in results), [0, 2])
-        for result in results:
-            self.assertTrue(result["material_cache"]["ready"])
-            self.assertEqual([row["video"] for row in result["shots"]], sources)
-            self.assertEqual([row["shot_id"] for row in result["shots"]],
-                             ["source_001_shot_001", "source_002_shot_001"])
-
-    def test_failed_parallel_source_can_resume_from_completed_peer(self):
-        other = self.root / "other.mp4"
-        other.write_bytes(b"second source")
-        queued = self.root / "last.mp4"
-        queued.write_bytes(b"queued source")
-        sources = [str(self.video), str(other), str(queued)]
-        manifest = {**self.manifest, "material_sources": sources}
-        report = self.root / "product"
-        draining = threading.Event()
-
-        class ObservedPool(ThreadPoolExecutor):
-            def shutdown(self, *args, **kwargs):
-                draining.set()
-                return super().shutdown(*args, **kwargs)
-
-        def fail_one(manifest, *args, **kwargs):
-            source = manifest["material_sources"][0]
-            if source == str(other):
-                raise TimeoutError("source failed")
-            self.assertEqual(source, str(self.video), "queued source started after failure")
-            self.assertTrue(draining.wait(5), "failure hidden behind slower first source")
-            return self.raw(manifest, *args, **kwargs)
-
-        with mock.patch.dict(os.environ, {"JY_VISION_PREP_SLOTS": "2"}), \
-                mock.patch.object(material_cache, "ThreadPoolExecutor", ObservedPool), \
-                mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=fail_one) as cut, \
-                mock.patch.object(vision, "enrich_with_vision") as enrich:
-            with self.assertRaisesRegex(TimeoutError, "source failed"):
-                material_cache.analyze_product(manifest, self.root, report)
-            self.assertCountEqual([c.args[0]["material_sources"][0] for c in cut.call_args_list], sources[:2])
-            enrich.assert_not_called()
-        self.assertFalse((report / "shot_candidates.json").exists())
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=self.raw) as retry:
-            recovered = material_cache.analyze_product(manifest, self.root, report, vision=False)
-        self.assertTrue(recovered["ok"])
-        self.assertEqual(recovered["material_cache"]["sources_hit"], 1)
-        self.assertCountEqual([c.args[0]["material_sources"][0] for c in retry.call_args_list], sources[1:])
-
-    def test_source_change_only_prepares_changed_source(self):
-        other = self.root / "other.mp4"
-        other.write_bytes(b"other source")
-        manifest = {**self.manifest, "material_sources": [str(self.video), str(other)]}
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=self.raw) as prepare:
-            material_cache.analyze_product(manifest, self.root, self.root / "a", vision=False)
-            warm = material_cache.analyze_product(manifest, self.root, self.root / "b", vision=False)
-            self.assertEqual(prepare.call_count, 2)
-            other.write_bytes(b"changed other source")
-            changed = material_cache.analyze_product(manifest, self.root, self.root / "c", vision=False)
-        self.assertEqual(prepare.call_count, 3)
-        self.assertEqual(warm["material_cache"]["sources_hit"], 2)
-        self.assertEqual(changed["material_cache"]["sources_hit"], 1)
-        self.assertEqual(len({row["shot_id"] for row in changed["shots"]}), 2)
-
     def test_warm_product_skips_cutting_frames_and_all_observation_calls(self):
         def response(sheet, *args, **kwargs):
             return _text(["80抽"]) if sheet.name.startswith("text_") else (True, _first_pass())
@@ -136,10 +49,10 @@ class MaterialCacheTests(unittest.TestCase):
                 mock.patch.object(vision, "_orientation", return_value="portrait"), \
                 mock.patch.object(vision, "_write_sheet", return_value=True), \
                 mock.patch.object(vision, "_run_vision_with_retry", side_effect=response) as api:
-            first = material_cache.analyze_product(self.manifest, self.root, self.root / "a")
-            warm = material_cache.analyze_product(self.manifest, self.root, self.root / "b")
+            first = material_cache.analyze_source(self.manifest, self.root, self.root / "a")
+            warm = material_cache.analyze_source(self.manifest, self.root, self.root / "b")
             vision._vision_cache_path(self.root / "a").write_text("{}", encoding="utf8")
-            retained = material_cache.analyze_product(self.manifest, self.root, self.root / "a")
+            retained = material_cache.analyze_source(self.manifest, self.root, self.root / "a")
             self.assertTrue(retained["material_cache"]["ready"])
         self.assertEqual(prepare.call_count, 1)
         self.assertEqual(frames.call_count, 1)
@@ -166,9 +79,9 @@ class MaterialCacheTests(unittest.TestCase):
                 mock.patch.object(vision, "_write_sheet", return_value=True), \
                 mock.patch.object(vision, "_run_vision_with_retry", side_effect=response) as api, \
                 mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=confirmed_probe) as probe:
-            first = material_cache.analyze_product(self.manifest, self.root, self.root / "a")
-            warm = material_cache.analyze_product(self.manifest, self.root, self.root / "b", ffprobe="ffprobe")
-            again = material_cache.analyze_product(self.manifest, self.root, self.root / "c", ffprobe="ffprobe")
+            first = material_cache.analyze_source(self.manifest, self.root, self.root / "a")
+            warm = material_cache.analyze_source(self.manifest, self.root, self.root / "b", ffprobe="ffprobe")
+            again = material_cache.analyze_source(self.manifest, self.root, self.root / "c", ffprobe="ffprobe")
             recovered = material_cache.refresh_external_analysis(warm, self.root, ffprobe="ffprobe", ffmpeg=None)
         self.assertEqual((prepare.call_count, frames.call_count, api.call_count, probe.call_count), (1, 1, 3, 1))
         self.assertEqual(first["shots"][0]["source_end"], warm["shots"][0]["source_end"])
@@ -177,40 +90,19 @@ class MaterialCacheTests(unittest.TestCase):
         self.assertEqual(warm["shots"][0]["analysis_cache_key"], first["shots"][0]["analysis_cache_key"])
         self.assertEqual(again["material_cache"]["sources_hit"], 1)
 
-    def test_large_duration_change_reprepares_only_affected_source(self):
-        other = self.root / "other.mp4"
-        other.write_bytes(b"other source")
-        manifest = {**self.manifest, "material_sources": [str(self.video), str(other)]}
-        def fresh(*args, **kwargs):
-            result = self.raw(*args, **kwargs)
-            result["shots"][0].update(source_end=9.3, material_duration_us=9_300_000,
-                                      material_duration_confidence="HIGH")
-            return result
-        def probe(source, **kwargs):
-            return {"duration_us": 9_300_000 if Path(source).name == self.video.name else 9_399_667,
-                    "source": "ffprobe_video_stream", "confidence": "HIGH"}
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=self.raw):
-            material_cache.analyze_product(manifest, self.root, self.root / "a", vision=False)
-        with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=fresh) as prepare, \
-                mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=probe):
-            result = material_cache.analyze_product(manifest, self.root, self.root / "b", ffprobe="ffprobe", vision=False)
-        self.assertEqual(prepare.call_count, 1)
-        self.assertEqual(result["material_cache"]["sources_hit"], 1)
-        self.assertEqual([row["material_duration_us"] for row in result["shots"]], [9_300_000, 9_399_667])
-
     def test_unconfirmed_duration_or_changed_source_cannot_refresh_cache(self):
         with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=self.raw):
-            material_cache.analyze_product(self.manifest, self.root, self.root / "a", vision=False)
+            material_cache.analyze_source(self.manifest, self.root, self.root / "a", vision=False)
         with mock.patch.object(timing_contract, "probe_material_duration_us", return_value={
                 "duration_us": 9_399_667, "source": "container_duration", "confidence": "LOW"}), \
                 self.assertRaisesRegex(ValueError, "MATERIAL_DURATION_BOUND_UNCONFIRMED"):
-            material_cache.analyze_product(self.manifest, self.root, self.root / "b", ffprobe="ffprobe", vision=False)
+            material_cache.analyze_source(self.manifest, self.root, self.root / "b", ffprobe="ffprobe", vision=False)
         def changed(*args, **kwargs):
             self.video.write_bytes(b"source changed during probing")
             return {"duration_us": 9_399_667, "source": "ffprobe_video_stream", "confidence": "HIGH"}
         with mock.patch.object(timing_contract, "probe_material_duration_us", side_effect=changed), \
                 self.assertRaisesRegex(ValueError, "MATERIAL_SOURCE_CHANGED_DURING_PREPARATION"):
-            material_cache.analyze_product(self.manifest, self.root, self.root / "c", ffprobe="ffprobe", vision=False)
+            material_cache.analyze_source(self.manifest, self.root, self.root / "c", ffprobe="ffprobe", vision=False)
 
     def test_low_duration_with_incomplete_preparation_never_calls_vision(self):
         def incomplete(*args, **kwargs):
@@ -221,7 +113,7 @@ class MaterialCacheTests(unittest.TestCase):
         with mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=incomplete), \
                 mock.patch.object(vision, "enrich_with_vision") as api, \
                 self.assertRaisesRegex(ValueError, "MATERIAL_DURATION_BOUND_UNCONFIRMED"):
-            material_cache.analyze_product(self.manifest, self.root, self.root / "a", ffprobe="ffprobe")
+            material_cache.analyze_source(self.manifest, self.root, self.root / "a", ffprobe="ffprobe")
         api.assert_not_called()
 
     def test_inline_and_recovery_file_both_refresh_exact_duration_before_selection(self):
@@ -300,7 +192,7 @@ class MaterialCacheTests(unittest.TestCase):
                 mock.patch.object(material_cache, "_duration_protocol", return_value="reader-one"), \
                 mock.patch.object(shot_analyzer, "analyze_manifest", side_effect=prepare), \
                 mock.patch.object(timing_contract, "probe_material_duration_us") as live:
-            prepared = material_cache.analyze_product(self.manifest, self.root, self.root / "report",
+            prepared = material_cache.analyze_source(self.manifest, self.root, self.root / "report",
                                                       ffprobe="ffprobe", vision=False)
             refreshed = material_cache.refresh_external_analysis(prepared, self.root,
                                                                  ffprobe="ffprobe", ffmpeg=None)
@@ -390,8 +282,8 @@ class MaterialCacheTests(unittest.TestCase):
                 mock.patch.object(vision, "_orientation", return_value="portrait"), \
                 mock.patch.object(vision, "_write_sheet", return_value=True), \
                 mock.patch.object(vision, "_run_vision_with_retry", return_value=(True, json.dumps(response))) as api:
-            first = material_cache.analyze_product(self.manifest, self.root, self.root / "a")
-            warm = material_cache.analyze_product(self.manifest, self.root, self.root / "b")
+            first = material_cache.analyze_source(self.manifest, self.root, self.root / "a")
+            warm = material_cache.analyze_source(self.manifest, self.root, self.root / "b")
         self.assertEqual(api.call_count, 1)
         self.assertTrue(first["material_cache"]["ready"] and warm["material_cache"]["ready"])
         for result in (first, warm):

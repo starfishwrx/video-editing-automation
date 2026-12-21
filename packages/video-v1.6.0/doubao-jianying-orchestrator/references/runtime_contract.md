@@ -2,14 +2,13 @@
 
 Normative keywords follow [requirement levels and scope](requirement_levels.md). Defaults and explicit overrides retain their existing precedence.
 
-MUST read this source package's tool, orchestrator and editor version from [VERSION](../../VERSION); MUST verify the active installed version and actual files on the deployment host separately. Visual policy is defined by [RULES.md](../../RULES.md). Remote vision defaults to Volc Ark `glm-5.3-flash` direct HTTP, with concurrency governed by the runtime policy. GPU decode SHOULD remain preferred across codecs, with CPU fallback on resource or slot limits and existing measured CPU paths retained. Formal no-settled gates remain; see CHANGELOG and [production_quality_and_lessons.md](production_quality_and_lessons.md). Preview fills remain uncertified.
+New orders use the [sentence cut plan](edit_plan.md). The assistant supplies the cuts. The worker reads only selected video files, measures narration and writes an editable draft. The independent reviewer requires Qwen `qwen3.8-flash`. Missing cuts block the order. Never enumerate the product tree, retry with product analysis, or split a library into individual analysis requests.
 
-The full model name is **GLM-5.3-Flash**, distinct from GLM-5.3 and ChatGLM3.
-The default `ai_editor` rechecks candidate pixels, plans the full script and
-uses independent final-cut QC v5. Old v4 reports MUST NOT certify current drafts.
-Explicit `legacy` retains the old Top3,
-scene-swap and QC v3 contracts; its reports MUST NOT certify an AI-editor draft.
-All selection modes, including `rule_then_ai` and `legacy`, use GLM
+Read [VERSION](../../VERSION) for the actual package version. Verify the deployment separately. Follow [RULES.md](../../RULES.md) and the [quality requirements](production_quality_and_lessons.md) for acceptance. A preview stays local.
+
+## Diagnostics for retained evidence
+
+The following selection settings describe historical reports and isolated media diagnostics. Standalone observation accepts just one named video. The diagnostic vision client supports GLM
 (`volc_glm` / `glm` / `volc`) or Qwen (`qwen` / `qwen_compatible`) direct HTTP.
 Codex CLI, Anthropic and CCSwitch runtime calls have been removed. Removed
 transport names and unknown values MUST be rejected explicitly, without fallback.

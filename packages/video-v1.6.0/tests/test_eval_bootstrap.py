@@ -24,7 +24,7 @@ class EvalBootstrapTests(unittest.TestCase):
         self.task = {
             "record_id": "rec-test", "task_id": "task-test", "script": "真实文案",
             "product": "棉柔巾", "material_dir": r"\\nas\素材\棉柔巾",
-            "material_dir_z": str(self.media), "category": "纸品", "sku": "SKU-A",
+            "material_sources": ["clip.mp4"], "material_dir_z": str(self.media), "category": "纸品", "sku": "SKU-A",
         }
         self.mapping = {"records": {"rec-test": {
             "product": "棉柔巾", "material_dir": self.task["material_dir"],
@@ -57,7 +57,7 @@ class EvalBootstrapTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PRODUCT_OR_SOURCE_BINDING_DRIFT"):
             eval_bootstrap.resolve_identity(second, self.mapping)
 
-    def test_standard_queue_material_directory_is_frozen(self):
+    def test_only_named_inputs_are_frozen(self):
         del self.task["material_dir_z"]
         self.task["material_dir"] = str(self.media)
         self.mapping["records"]["rec-test"]["material_dir"] = str(self.media)
@@ -70,16 +70,15 @@ class EvalBootstrapTests(unittest.TestCase):
         frozen = eval_bootstrap.pe.read(self.root / "eval" / "active_contract.json")
         self.assertEqual([entry["path"] for entry in frozen["inputs"]],
                          [str((self.media / "clip.mp4").absolute())])
-        self.assertEqual(eval_bootstrap.source_files(
-            {"material_dir": str(self.media), "material_dir_z": "  "}, ROOT, None),
-            [self.media / "clip.mp4"])
+        with self.assertRaisesRegex(ValueError, "EDIT_PLAN_REQUIRED"):
+            eval_bootstrap.source_files({"material_dir": str(self.media)})
 
     def test_missing_material_directory_never_uses_current_directory(self):
         old_cwd = Path.cwd()
         self.addCleanup(os.chdir, old_cwd)
         os.chdir(self.media)
         with self.assertRaisesRegex(ValueError, "MATERIAL_DIRECTORY_MISSING"):
-            eval_bootstrap.source_files({}, ROOT, None)
+            eval_bootstrap.source_files({})
 
     def test_freeze_is_before_generation_and_reuses_only_identical_inputs(self):
         runtime = {"tool_version": "1.5.0", "visual_policy_version": "1.4.1",

@@ -107,73 +107,6 @@ def _active_task(task_dir: Path) -> bool:
     return True
 
 
-def _interrupted_selection_parent(task: dict, work: Path, prior: dict) -> str | None:
-    """Find the parent of a vanished worker with an unspent selection recovery."""
-    from tools.acceptance import evaluation
-    from tools.process_liveness import assert_process_alive
-
-    rid = task["record_id"]
-    directory = work / rid
-    name = str(task.get("title") or rid).strip()
-    if (str(task.get("delivery_mode") or "").strip().lower() != "formal"
-            or not _safe_name(name) or int(task.get("count") or 1) != 1
-            or task.get("force_rebuild") or task.get("parent_run_id")
-            or int(prior.get("build_attempts", 0)) != 1 or prior.get("last_stage") != "build"
-            or prior.get("input_key") != _input_key(task) or (directory / "done.json").exists()):
-        return None
-    report = directory / "report" / name
-    if not report.resolve().is_relative_to(directory.resolve()):
-        return None
-    if any((report / artifact).exists() for artifact in ("selection_recovery_state.json", "last_result.json")):
-        return None
-    try:
-        worker = _read(directory / ".task_run.lock")
-        inner = _read(report / ".task_run.lock")
-        if not worker.get("process_created_at"):
-            # Legacy outer locks do not establish an exact process identity.
-            return None
-        for owner in (worker, inner):
-            if int(owner["pid"]) <= 0 or not _safe_name(owner.get("run_id")):
-                return None
-            try:
-                assert_process_alive(int(owner["pid"]), owner.get("process_created_at"))
-            except ProcessLookupError:
-                pass
-            else:
-                return None
-        contract = _read(directory / "eval" / "active_contract.json")
-        evaluation.verify_contract(contract)
-        frozen_task = _read(directory / "task.json")
-        if (contract["mode"] != "enforce" or contract["run_id"] != worker["run_id"]
-                or contract["task_id"] != (task.get("task_id") or rid)
-                or frozen_task.get("record_id") != rid
-                or contract["task_sha256"] != evaluation.digest(frozen_task)):
-            return None
-        snapshot = _read(report / "selection_resume.json")
-        if (snapshot.get("run_id") != inner["run_id"] or not snapshot.get("audio_files")
-                or not isinstance(snapshot.get("input_manifest"), dict)
-                or not isinstance(snapshot.get("manifest"), dict) or not isinstance(snapshot.get("timing"), dict)):
-            return None
-        plan = _read(report / "ai_editor" / "plan.json")
-        if (plan.get("attempt_run_id") != inner["run_id"] or plan.get("ok") is not False
-                or plan.get("phase") not in {"selection_candidate_review", "selection_edit"}
-                or plan.get("issues") != []):
-            return None
-        journal = report / "tasks" / inner["run_id"] / "events.jsonl"
-        with journal.open(encoding="utf-8-sig") as stream:
-            events = [json.loads(line) for line in stream if line.strip()]
-        if (not events or not all(isinstance(event, dict) for event in events)
-                or events[0].get("event") != "task_started" or events[0].get("run_id") != inner["run_id"]
-                or any(event.get("event") == "task_finished" for event in events)):
-            return None
-        analysis = _read(report / "shot_candidates.json")
-        if analysis.get("ok") is True and analysis.get("shots"):
-            return worker["run_id"]
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
-    return None
-
-
 def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
     rid = task["record_id"]
     directory = work / rid
@@ -201,6 +134,14 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
         pending = _read(pending_path) if pending_path.is_file() else {}
         differs = _input_key(frozen_task) != _input_key(task)
         if (differs or pending.get("status") == "PENDING") and catalog_intake.revision_allowed(task, directory, done):
+            return "build", "CATALOG_NEW_DRAFT_REVISION"
+    if (done.get("status") == "ERROR" and not done.get("drafts")
+            and str(done.get("error", "")).startswith("EDIT_PLAN_WINDOW_OUT_OF_RANGE:")
+            and not (directory / "eval" / "active_contract.json").exists()):
+        from tools import edit_plan
+        candidate = directory / "catalog_candidate.json"
+        old = _read(candidate) if candidate.is_file() else {}
+        if prior.get("input_key") == _input_key(old) and edit_plan.shot_revision(old, task):
             return "build", "CATALOG_NEW_DRAFT_REVISION"
     amendment = None
     if prior and prior.get("input_key") != _input_key(task):
@@ -236,23 +177,13 @@ def _plan(task: dict, work: Path, prior: dict) -> tuple[str | None, str]:
             return None, "QC_RETRY_LIMIT"
         return "qc", "REUSE_LOCAL_DRAFTS"
     attempts = int(prior.get("build_attempts", 0))
-    if not done and attempts == 1 and _interrupted_selection_parent(task, work, prior):
-        return "build", "RESUME_INTERRUPTED_SELECTION"
-    repair = False
     if done or attempts:
         retryable = done.get("retryable") is True or prior.get("retryable") is True or bool(amendment)
         if not retryable:
-            from tools.workflow import selection_recovery
-            name = str(task.get("title") or rid).strip()
-            # A missing scheduling ledger cannot be treated as a fresh retry.
-            if attempts == 1 and int(task.get("count") or 1) == 1 and _safe_name(name):
-                repair = selection_recovery.classification_repair_requested(directory / "report" / name)
-            if not repair:
-                return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
+            return None, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY"
     if attempts >= MAX_BUILD_ATTEMPTS:
         return None, "BUILD_RETRY_LIMIT"
     return "build", ("OPERATOR_BGM_AUTO_AFTER_PREFLIGHT" if amendment else
-                     "OPERATOR_CLASSIFICATION_REPAIR" if repair else
                      "NEW_TASK" if not attempts else "BOUNDED_TRANSIENT_RETRY")
 
 
@@ -305,6 +236,10 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             prior = records.get(rid.casefold()) or {}
             if not isinstance(prior, dict):
                 raise ValueError("TASK_STATE_INVALID")
+            from tools import edit_plan
+            task = edit_plan.bind(task, work)
+            if edit_plan.planned(task):
+                row["selection"] = "planned_cuts"
             stage, reason = _plan(task, work, prior)
             if reason == "NEW_SCRIPT_REVISION":
                 from tools.first_pass import revision_work_root
@@ -313,6 +248,9 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 _execute(queue_path, revision_root, revised, dispatcher, record_id=rid, history_root=history_root)
                 row.update(revised["tasks"][0], revision_work_root=str(revision_root))
                 summary["dispatch_results"].extend(revised["dispatch_results"])
+                continue
+            if stage == "build" and "catalog_draft" not in task:
+                row.update(status="ERROR", stage=stage, reason="EDIT_PLAN_REQUIRED")
                 continue
             row.update(stage=stage, reason=reason)
             if stage:
@@ -328,18 +266,12 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             continue
         rows_by_id = {task["record_id"]: row for task, row in selected}
         tasks_by_id = {task["record_id"]: task for task, _ in selected}
-        def record_start(task, actual_stage, phase="worker"):
+        def record_start(task, actual_stage):
             rid = task["record_id"]
             row = rows_by_id[rid]
-            if phase == "material":
-                row["material_started"] = True
             if "attempt" in row:
                 return
             prior = records.setdefault(rid.casefold(), {"input_key": _input_key(tasks_by_id[rid])})
-            if row.get("reason") == "RESUME_INTERRUPTED_SELECTION":
-                parent = _interrupted_selection_parent(tasks_by_id[rid], work, prior)
-                if phase != "worker" or not parent or row.get("parent_run_id") != parent:
-                    raise ValueError("INTERRUPTED_SELECTION_CHANGED")
             if row.get("reason") == "OPERATOR_BGM_AUTO_AFTER_PREFLIGHT":
                 from tools.workflow.bgm_preflight_recovery import authorized_amendment
                 amendment = authorized_amendment(tasks_by_id[rid], work, prior)
@@ -358,14 +290,7 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             kwargs = {"work": work}
             if stage in {"qc", "delivery"}:
                 kwargs["resume_stage"] = stage
-            dispatch_tasks = []
-            for task, row in selected:
-                if row.get("reason") == "RESUME_INTERRUPTED_SELECTION":
-                    row["parent_run_id"] = _interrupted_selection_parent(task, work, records[task["record_id"].casefold()])
-                    if not row["parent_run_id"]:
-                        raise ValueError("INTERRUPTED_SELECTION_CHANGED")
-                    task = dict(task, parent_run_id=row["parent_run_id"])
-                dispatch_tasks.append(task)
+            dispatch_tasks = [task for task, _ in selected]
             if dispatcher is _default_dispatcher:
                 kwargs["on_task_start"] = record_start
             else:
@@ -384,14 +309,12 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                 prior = records.setdefault(task["record_id"].casefold(), {"input_key": _input_key(task)})
                 prior["retryable"] = any(
                     item.get("retryable") is True for item in outcomes)
-                control_outcomes = [item for item in outcomes if not (
-                    item.get("stage") == "material" and item.get("status") == "READY")]
-                if (control_outcomes and all((item.get("stage") == "preflight" and item.get("status") == "BLOCKED")
+                if (outcomes and all((item.get("stage") == "preflight" and item.get("status") == "BLOCKED")
                         or (item.get("preflight_only") is True and item.get("status") == "ERROR")
-                        for item in control_outcomes)):
+                        for item in outcomes)):
                     prior = records[task["record_id"].casefold()]
                     attempt_key = stage + "_attempts"
-                    if "attempt" in row and not row.get("material_started"):
+                    if "attempt" in row:
                         prior[attempt_key] = max(0, int(prior.get(attempt_key, 0)) - 1)
                     prior["retryable"] = True
                     row["preflight_only"] = True

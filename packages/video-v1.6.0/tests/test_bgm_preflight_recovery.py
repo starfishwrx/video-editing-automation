@@ -23,7 +23,8 @@ class BgmPreflightRecoveryTests(unittest.TestCase):
         self.work = Path(self.temp.name) / "work"
         self.task_dir = self.work / "record"
         self.task_dir.mkdir(parents=True)
-        self.original = {"record_id": "record", "task_id": "record", "script": "script", "bgm": "unavailable"}
+        self.original = {"record_id": "record", "task_id": "record", "script": "script", "bgm": "unavailable",
+                         "catalog_draft": {"edl": "fixture"}}
         self.revised = dict(self.original, bgm=None, parent_run_id="record-deferred-123")
         self.prior = {"input_key": scheduled._input_key(self.original), "retryable": False}
         self.deferred = {"status": "DEFERRED", "terminal_state": "DEFERRED", "deferred_reason": "operator_skip_current",

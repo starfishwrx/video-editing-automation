@@ -456,13 +456,12 @@ class CatalogIntakeTests(unittest.TestCase):
 
     def test_dispatch_does_not_prepare_or_scan_catalog_task(self):
         policy = RuntimePolicy(task_workers=1, prep_workers=1, slot_dir=str(self.root / "slots"))
-        prepare = mock.Mock(side_effect=AssertionError("product pool must not be scanned"))
         runner = mock.Mock(return_value={"status": "PARTIAL"})
         with mock.patch.object(batch_dispatch, "_production_preflight", return_value={"ready": True, "runtime": {}}):
             result = batch_dispatch.dispatch([self.task], work=self.root / "work", policy=policy,
-                                             preparer=prepare, runner=runner)
+                                             runner=runner)
         self.assertEqual(len(result), 1)
-        prepare.assert_not_called()
+        self.assertFalse((self.root / "work" / "products").exists())
         runner.assert_called_once()
 
     def test_external_draft_import_is_reusable_and_does_not_overwrite(self):
@@ -585,12 +584,13 @@ class CatalogIntakeTests(unittest.TestCase):
             runner = mock.Mock(return_value={"status": "PARTIAL"})
             with mock.patch.object(batch_dispatch, "_production_preflight", return_value={"ready": True, "runtime": {}}):
                 rows = batch_dispatch.dispatch([task2], work=work, policy=policy,
-                    preparer=lambda *args: self.fail("revision must not scan the product pool"), runner=runner)
+                    runner=runner)
             self.assertEqual(rows[0]["stage"], "build")
             self.assertEqual(runner.call_args.args[1], "build")
             with mock.patch.object(batch_worker, "_save_frozen_task", side_effect=OSError("interrupted")):
                 retained = catalog_flow.process(task2, stage="build", worker=batch_worker)
             self.assertEqual(retained["run_id"], old_run)
+            self.assertEqual(retained["attempt_error"], "interrupted")
             self.assertEqual(evaluation.read(td / "done.json")["run_id"], old_run)
             self.assertEqual(evaluation.read(td / "catalog_revision_pending.json")["status"], "PENDING")
             self.assertEqual(scheduled._plan(task2, work.resolve(), {"input_key": scheduled._input_key(task2)})[0], "build")
