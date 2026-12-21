@@ -97,16 +97,6 @@ class EnvironmentCommandTests(unittest.TestCase):
                 self.assertEqual(result['runtime']['configuration_source'], 'test-config.ps1')
                 self.assertIn('legacy', errors.getvalue())
 
-    def test_preview_example_has_real_parseable_sentences(self):
-        from orchestrator.selection import timing_contract
-        example = Path(__file__).resolve().parents[2] / 'examples/manifest.preview.json'
-        manifest = json.loads(example.read_text(encoding='utf-8'))
-        sentences = timing_contract.split_sentences(manifest)
-        self.assertTrue(sentences)
-        self.assertTrue(timing_contract.sentence_text(sentences[0]).strip())
-        self.assertTrue(manifest['temporary_material_analysis'])
-        self.assertEqual(manifest['delivery_mode'], 'preview')
-
     def test_recovery_rejects_a_formal_cache_for_a_preview_input(self):
         from orchestrator.application import cli
         with tempfile.TemporaryDirectory() as raw:

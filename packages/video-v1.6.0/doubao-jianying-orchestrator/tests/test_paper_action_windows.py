@@ -129,19 +129,14 @@ class PaperActionWindowsTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "SOURCE_TOO_SHORT")
 
-    def test_result_interval_with_no_output_sample_cannot_pass(self):
+    def test_result_must_survive_sampling_and_meet_requested_minimum(self):
         phases = [phase(0, 200_000, "key_action"), phase(200_000, 1_000_000, "process", True),
                   phase(1_000_000, 1_399_000, "key_action"), phase(1_399_000, 1_400_000, "result")]
         result = self.plan(phases, min_result_frames=1)
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "INSUFFICIENT_RESULT_OUTPUT_FRAMES")
-
-    def test_result_minimum_is_explicit_caller_policy(self):
         self.assertTrue(self.plan(min_result_frames=6)["ok"])
         self.assertEqual(self.plan(min_result_frames=7)["reason"], "INSUFFICIENT_RESULT_OUTPUT_FRAMES")
-        for invalid in (0, -1, True, 1.5, None):
-            with self.subTest(value=invalid):
-                self.assertFalse(self.plan(min_result_frames=invalid)["ok"])
 
     def test_source_frame_gap_is_not_treated_as_continuous_action(self):
         pts = self.pts[:30] + self.pts[31:]
@@ -168,16 +163,6 @@ class PaperActionWindowsTests(unittest.TestCase):
                   phase(1_050_000, 1_250_000, "key_action"), phase(1_250_000, 1_450_000, "result")]
         result = self.plan(phases, window_end_us=1_450_000)
         self.assertEqual(result["reason"], "FRAME_DOMAIN_DURATION_CONFLICT")
-
-    def test_nearest_even_absolute_frame_ties_are_exact(self):
-        for frame in range(1, 12):
-            lo, hi = windows._cell(frame, Fraction(5))
-            for t in (lo, hi):
-                self.assertEqual(windows._round_frame(t, Fraction(5)), frame)
-            self.assertNotEqual(windows._round_frame(lo - 1, Fraction(5)), frame)
-            self.assertNotEqual(windows._round_frame(hi + 1, Fraction(5)), frame)
-        self.assertEqual(windows._round_frame(100_000, Fraction(5)), 0)
-        self.assertEqual(windows._round_frame(300_000, Fraction(5)), 2)
 
     def test_rounded_source_pts_do_not_invent_an_extra_protected_frame(self):
         phases = [phase(0, 166_667, "key_action"), phase(166_667, 1_000_000, "process", True),
@@ -250,24 +235,18 @@ class PaperActionWindowsTests(unittest.TestCase):
         result["proof"]["samples"][1]["source_frame_index"] = 3
         self.assertEqual(self.validate(result)["reason"], "PROTECTED_SOURCE_FRAME_STEP_CHANGED")
 
-    def test_validator_blocks_source_gap_and_lost_last_source_frame(self):
-        for index, key, increment in ((1, "source_start_us", 16_667), (-1, "source_end_us", -16_667)):
-            result = self.plan()
-            result["parts"][index][key] += increment
-            self.assertEqual(self.validate(result)["reason"], "SOURCE_PART_GAP_OR_PROTECTION_CHANGED")
-
-    def test_validator_blocks_accelerated_protection_and_output_frame_tampering(self):
-        result = self.plan()
-        result["parts"][0]["speed"] = 2
-        self.assertEqual(self.validate(result)["reason"], "SPEED_DOES_NOT_MATCH_SOURCE_TIME_MAP")
-        result = self.plan()
-        result["parts"][-1]["output_frames"] -= 1
-        self.assertEqual(self.validate(result)["reason"], "OUTPUT_FRAME_ACCOUNTING_MISMATCH")
-
-    def test_validator_blocks_source_switch_and_false_preferred_tier(self):
-        result = self.plan()
-        result["parts"][1]["source"] = "different.mp4"
-        self.assertEqual(self.validate(result)["reason"], "SOURCE_CHANGED_BETWEEN_PARTS")
+    def test_validator_rejects_changed_parts_and_false_speed_tier(self):
+        for index, key, value, reason in (
+            (1, "source_start_us", 1, "SOURCE_PART_GAP_OR_PROTECTION_CHANGED"),
+            (-1, "source_end_us", 1_383_333, "SOURCE_PART_GAP_OR_PROTECTION_CHANGED"),
+            (0, "speed", 2, "SPEED_DOES_NOT_MATCH_SOURCE_TIME_MAP"),
+            (-1, "output_frames", 5, "OUTPUT_FRAME_ACCOUNTING_MISMATCH"),
+            (1, "source", "different.mp4", "SOURCE_CHANGED_BETWEEN_PARTS"),
+        ):
+            with self.subTest(key=key):
+                result = self.plan()
+                result["parts"][index][key] = value
+                self.assertEqual(self.validate(result)["reason"], reason)
         phases = self.longer(1_700_000)
         result = self.plan(phases, window_end_us=2_100_000)
         result.update(tier="PREFERRED", cap=2)

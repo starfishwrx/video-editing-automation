@@ -34,6 +34,19 @@ class BatchDispatchTests(unittest.TestCase):
                                {"text": script, "shots": [{"source": "demo.mp4", "start_s": 0}]}]}})
         return dispatch.dispatch(orders, **kwargs)
 
+    def test_existing_dispatcher_resume_build_forwards_explicit_force(self):
+        from tools import batch_dispatch
+        queue = self.root / 'queue.json'
+        queue.write_text(json.dumps([{'record_id': 'one', 'force_rebuild': True},
+                                     {'record_id': 'other'}]), encoding='utf-8')
+        with patch.object(batch_dispatch, 'dispatch', return_value=[]) as dispatched, \
+                patch('builtins.print'):
+            code = batch_dispatch.main(['resume', '--queue', str(queue), '--work-root', str(self.root),
+                                        '--record-id', 'one', '--stage', 'build'])
+        self.assertEqual(code, 0)
+        self.assertEqual(dispatched.call_args.args[0], [{'record_id': 'one', 'force_rebuild': True}])
+        self.assertEqual(dispatched.call_args.kwargs['resume_stage'], 'build')
+
     def test_task_speed_cap_is_forwarded_from_top_level_and_nested_manifest(self):
         from tools.queueing.contracts import task_runtime_overrides
         self.assertEqual(task_runtime_overrides({'max_absorb_demo_speed': 1.5,
@@ -133,36 +146,21 @@ class BatchDispatchTests(unittest.TestCase):
             self.assertEqual(errors, ['JY_QWEN_BASE_URL_INVALID'])
             self.assertNotIn(address, str(errors))
 
-    def test_unidentified_old_submission_is_retained_for_manual_recovery(self):
-        spool = Path(self.policy.slot_dir) / 'batch_submissions'
+    def test_legacy_spool_blocks_replay_and_preserves_original(self):
+        spool = Path(self.policy.slot_dir) / "batch_submissions"
         spool.mkdir(parents=True)
-        old = spool / 'old.json'
-        contents = json.dumps({'tasks': [{'record_id': 'old'}], 'work_root': str(self.root)})
-        old.write_text(contents, encoding='utf-8')
-        rows = self.dispatch_orders([], work=self.root, policy=self.policy,
-            runner=lambda *args: self.fail('old task must not start'))
-        self.assertTrue(old.exists())
-        self.assertEqual(old.read_text(encoding='utf-8'), contents)
-        self.assertEqual(rows[0]['error'], 'LEGACY_SUBMISSION_REQUIRES_RECOVERY')
-
-    def test_corrupt_old_submission_is_retained_and_reported_as_blocked(self):
-        spool = Path(self.policy.slot_dir) / 'batch_submissions'
-        spool.mkdir(parents=True)
-        old = spool / 'damaged.json'
-        old.write_text('{not-json', encoding='utf-8')
-        rows = self.dispatch_orders([], work=self.root, policy=self.policy)
-        self.assertEqual(rows[0]['status'], 'BLOCKED')
-        self.assertEqual(Path(rows[0]['submission']), old)
-        self.assertEqual(old.read_text(encoding='utf-8'), '{not-json')
-
-    def test_old_spool_blocks_a_new_task_before_it_can_be_replayed(self):
-        spool = Path(self.policy.slot_dir) / 'batch_submissions'
-        spool.mkdir(parents=True)
-        (spool / 'old.json').write_text(json.dumps({'tasks': [{'record_id': 'same'}]}), encoding='utf-8')
-        rows = self.dispatch_orders([{'record_id': 'same'}], work=self.root, policy=self.policy,
-            runner=lambda *args: self.fail('legacy spool must block a duplicate build'))
-        self.assertTrue(rows)
-        self.assertTrue(all(row['status'] == 'BLOCKED' for row in rows))
+        path = spool / "old.json"
+        payload = json.dumps({"tasks": [{"record_id": "same"}], "work_root": str(self.root)})
+        for data, tasks in ((payload, []), ("{not-json", []), (payload, [{"record_id": "same"}])):
+            with self.subTest(data=data, tasks=tasks):
+                path.write_text(data, encoding="utf-8")
+                rows = self.dispatch_orders(tasks, work=self.root, policy=self.policy,
+                                            runner=lambda *args: self.fail("legacy spool replayed"))
+                self.assertTrue(rows)
+                self.assertTrue(all(row["status"] == "BLOCKED" for row in rows))
+                self.assertEqual(Path(rows[0]["submission"]), path)
+                self.assertEqual(rows[0]["error"], "LEGACY_SUBMISSION_REQUIRES_RECOVERY")
+                self.assertEqual(path.read_text(encoding="utf-8"), data)
 
     def test_qc_priority_then_fifo_and_duplicate_record_is_once(self):
         ran = []
@@ -238,16 +236,6 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertEqual(task["verified_draft_deliveries"], 2)
         self.assertIsNone(task["final_mp4_deliveries"])
         self.assertEqual(task["queue_wait_origin"], "supervisor_admission")
-
-    def test_legacy_submission_is_not_replayed_automatically(self):
-        submitted_at = dispatch.time.time() - 30
-        with patch.object(dispatch.time, "time", return_value=submitted_at):
-            path = dispatch.submit([{"record_id": "late"}], work=self.root, policy=self.policy,
-                                   resume_stage="qc")
-        rows = self.dispatch_orders([], work=self.root, policy=self.policy,
-            runner=lambda *args: self.fail("legacy task must not replay"))
-        self.assertEqual(rows[0]['error'], 'LEGACY_SUBMISSION_REQUIRES_RECOVERY')
-        self.assertTrue(path.is_file())
 
     def test_ok_or_preview_flags_without_certified_delivery_never_count(self):
         for status in ("OK", "PREVIEW_READY", "ERROR"):

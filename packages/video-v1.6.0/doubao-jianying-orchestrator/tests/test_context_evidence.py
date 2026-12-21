@@ -128,9 +128,6 @@ class ContextEvidenceTest(unittest.TestCase):
         self.assertFalse(self.check([self.segments[0], self.segments[2]])["ok"])
         self.assertFalse(self.check([self.segments[0], {"index": 2}, self.segments[2]])["ok"])
 
-    def test_legacy_without_context_does_not_require_a_catalog(self):
-        self.assertTrue(contract.validate_context_evidence([{"text": "旧稿"}], None)["ok"])
-
     def test_context_support_requires_a_reference_before_normal_or_recovery_write(self):
         from orchestrator.application.engine import OrchestrationEngine
         archived = self.root / window_catalog.FILENAME

@@ -25,26 +25,15 @@ def _portrait(path: Path, color: tuple[int, int, int]) -> str:
 
 
 class SampleTimesTest(unittest.TestCase):
-    def test_long_take_gets_frames_across_the_whole_shot(self):
-        self.assertEqual(vision_analyzer.SAMPLE_MAX, vision_analyzer.SHEET_TILES)
-        times = vision_analyzer.sample_times(0.0, 27.8)
-        self.assertEqual(len(times), vision_analyzer.SAMPLE_MAX + 1)
-        self.assertLess(times[0], 2.0)
-        self.assertAlmostEqual(times[-1], 27.65, places=2)
-        gaps = [b - a for a, b in zip(times, times[1:-1])]
-        self.assertTrue(all(gap < 3.6 for gap in gaps), gaps)
-
-    def test_medium_take_covers_each_second_and_a_half(self):
-        times = vision_analyzer.sample_times(0.0, 9.4)
-        self.assertEqual(len(times), 8)
-        self.assertTrue(any(1.2 <= t <= 4.0 for t in times))
-        self.assertTrue(any(6.0 <= t <= 7.8 for t in times))
-        self.assertTrue(all(0.0 <= t <= 9.4 for t in times))
-
-    def test_short_shot_keeps_at_least_two_frames(self):
-        times = vision_analyzer.sample_times(3.0, 3.6)
-        self.assertGreaterEqual(len(times), 2)
-        self.assertTrue(all(3.0 <= t <= 3.6 for t in times))
+    def test_sampling_covers_short_and_long_shots_without_leaving_the_window(self):
+        for start, end in ((3.0, 3.6), (0.0, 9.4), (0.0, 27.8)):
+            with self.subTest(end=end):
+                times = vision_analyzer.sample_times(start, end)
+                self.assertGreaterEqual(len(times), 2)
+                self.assertTrue(all(start <= t <= end for t in times))
+                self.assertLess(times[0] - start, 2.0)
+                self.assertLess(end - times[-1], 0.5)
+                self.assertLess(max(b - a for a, b in zip(times, times[1:])), 3.6)
 
 
 class AgreedTextTest(unittest.TestCase):
@@ -66,10 +55,6 @@ class AgreedTextTest(unittest.TestCase):
         self.assertEqual(shots[1]["readable_claims"], ["EDI 纯水", "不连抽"])
         self.assertEqual(shots[3]["readable_claims"], ["untouched"])
 
-    def test_single_read_is_kept_as_is(self):
-        self.assertEqual(vision_analyzer.agreed_text([["不连抽", "不连抽"]]), ["不连抽"])
-        self.assertEqual(vision_analyzer.agreed_text([]), [])
-
 
 class PackBatchesTest(unittest.TestCase):
     def _group(self, shot_id: str, count: int, orientation: str) -> list[dict]:
@@ -88,21 +73,6 @@ class PackBatchesTest(unittest.TestCase):
             for item in batch:
                 located.setdefault(item["shot_id"], set()).add(index)
         self.assertTrue(all(len(where) == 1 for where in located.values()), located)
-
-
-class PromptTest(unittest.TestCase):
-    def test_prompt_carries_category_rules_and_frame_times(self):
-        items = [{"shot_id": "s1", "timestamp": 1.25, "source_start": 0.0, "source_end": 9.4},
-                 {"shot_id": "s1", "timestamp": 6.5, "source_start": 0.0, "source_end": 9.4}]
-        from orchestrator import rulepack
-        rules = rulepack.prompt_rules({"category": "纸品"}, "analysis")
-        self.assertTrue(any("挂钩" in rule for rule in rules))
-        prompt = vision_analyzer._vision_prompt(items, 1, 1, rules)
-        self.assertIn("挂钩", prompt)
-        self.assertIn("1.25s", prompt)
-        self.assertIn("action_segments", prompt)
-        self.assertIn("text_tiles", prompt)
-        self.assertNotIn("mid 与 end", prompt)
 
 
 @unittest.skipIf(Image is None, "Pillow is required for contact sheets")

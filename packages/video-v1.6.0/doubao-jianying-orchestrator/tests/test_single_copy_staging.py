@@ -92,17 +92,13 @@ class SingleCopyTests(unittest.TestCase):
         self.assertEqual(paths[1].read_bytes(), b"other source")
 
     @offline_host
-    def test_same_size_modified_cached_copy_is_not_reused(self):
-        one = Path(self.engine._stage(self.source, self.media))
-        old = one.stat().st_mtime_ns
-        one.write_bytes(b'x' * self.source.stat().st_size)
-        os.utime(one, ns=(old + 1000000000, old + 1000000000))
-        recovered = Path(self.engine._stage(self.source, self.media))
-        self.assertEqual(recovered.read_bytes(), self.source.read_bytes())
-
-    @offline_host
-    def test_truncated_cached_copy_is_replaced(self):
-        one = Path(self.engine._stage(self.source, self.media))
-        one.write_bytes(b'bad')
-        recovered = Path(self.engine._stage(self.source, self.media))
-        self.assertEqual(recovered.read_bytes(), self.source.read_bytes())
+    def test_staging_replaces_truncated_or_same_size_modified_cache(self):
+        original = self.source.read_bytes()
+        for corrupt in (b"bad", b"x" * len(original)):
+            with self.subTest(size=len(corrupt)):
+                cached = Path(self.engine._stage(self.source, self.media))
+                changed = cached.stat().st_mtime_ns + 1_000_000_000
+                cached.write_bytes(corrupt)
+                os.utime(cached, ns=(changed, changed))
+                restored = Path(self.engine._stage(self.source, self.media))
+                self.assertEqual(restored.read_bytes(), original)

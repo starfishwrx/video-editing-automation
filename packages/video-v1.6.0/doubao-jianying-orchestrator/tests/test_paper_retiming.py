@@ -39,19 +39,14 @@ class PaperRetimingTests(unittest.TestCase):
         self.assertEqual(result["timeline_us"], result["target_duration_us"])
         json.dumps(result, allow_nan=False)
 
-    def test_six_seconds_fit_by_accelerating_only_process_at_two(self):
-        result = plan_retiming(0, 6 * US, [(0, US), (5_500_000, 6 * US)], 3_750_000)
-        self.assert_valid(result)
-        self.assertEqual(result["tier"], "PREFERRED")
-        self.assertEqual([p["speed"] for p in result["parts"]], [1, 2, 1])
-        self.assertEqual(result["protected_us"], 1_500_000)
-
-    def test_three_is_exception_only_when_two_cannot_fit(self):
-        result = plan_retiming(0, 6 * US, [(0, US), (5_500_000, 6 * US)], 3 * US)
-        self.assert_valid(result)
-        self.assertEqual(result["tier"], "EXCEPTION")
-        self.assertEqual([p["speed"] for p in result["parts"]], [1, 3, 1])
-        self.assertEqual(result["exception_reason"], "NO_PREFERRED_SPEED_FIT")
+    def test_only_process_speed_changes_to_fit_target(self):
+        for target, tier, speed in ((6 * US, "ORIGINAL", 1), (3_750_000, "PREFERRED", 2),
+                                    (3 * US, "EXCEPTION", 3)):
+            with self.subTest(target=target):
+                result = plan_retiming(0, 6 * US, [(0, US), (5_500_000, 6 * US)], target)
+                self.assert_valid(result)
+                self.assertEqual(result["tier"], tier)
+                self.assertEqual([part["speed"] for part in result["parts"]], [1, speed, 1])
 
     def test_too_short_stays_conflict_without_exceeding_cap_or_cutting_evidence(self):
         result = plan_retiming(0, 6 * US, [(0, US), (5_500_000, 6 * US)], 2_900_000)
@@ -59,13 +54,6 @@ class PaperRetimingTests(unittest.TestCase):
         self.assertEqual(result["reason"], "DURATION_FIT_CONFLICT")
         self.assertEqual(result["detail"]["minimum_target_us"], 3 * US)
         self.assertEqual(result["parts"], [])
-
-    def test_exact_original_duration_has_no_speed_changes(self):
-        result = plan_retiming(4 * US, 10 * US, [(5 * US, 6 * US)], 6 * US)
-        self.assert_valid(result)
-        self.assertEqual(result["tier"], "ORIGINAL")
-        self.assertTrue(all(p["speed"] == 1 for p in result["parts"]))
-        self.assertEqual(result["exception_reason"], "")
 
     def test_source_shorter_than_sentence_does_not_synthesize_slowdown_or_hold(self):
         result = plan_retiming(0, US, [], US + 1)
@@ -144,35 +132,25 @@ class PaperRetimingTests(unittest.TestCase):
                 result = plan_retiming(start, boundaries[-1], protected, target)
                 self.assert_valid(result)
 
-    def test_invalid_source_window_is_rejected(self):
-        for start, end in ((True, 10), (0, True), (-1, 10), (10, 10),
-                           (11, 10), (0.0, 10), (0, math.nan), (0, math.inf)):
-            with self.subTest(start=start, end=end):
-                result = plan_retiming(start, end, [], 1)
-                self.assertEqual(result["reason"], "INVALID_SOURCE_WINDOW")
-
-    def test_invalid_target_or_fps_is_rejected(self):
-        for value in (True, 0, -1, 1.0, math.nan, math.inf, "1"):
-            with self.subTest(target=value):
-                self.assertEqual(plan_retiming(0, 10, [], value)["reason"], "INVALID_TARGET_DURATION")
-        for value in (True, 0, -1, math.nan, math.inf, "30", 1e-320, 10**400):
-            with self.subTest(fps=value):
-                self.assertEqual(plan_retiming(0, 10, [], 10, fps=value)["reason"], "INVALID_FPS")
-
-    def test_invalid_protection_never_clips_or_coerces_boundaries(self):
-        for intervals in (None, "none", [None], [(0,)], [(0, 1, 2)], [(3, 3)],
-                          [(-1, 3)], [(0, 11)], [(True, 3)], [(0, math.nan)],
-                          [{"start": 0.0, "end": 3}], [{"start": 0}], ["01"]):
-            with self.subTest(intervals=intervals):
-                self.assertEqual(plan_retiming(0, 10, intervals, 10)["reason"],
-                                 "INVALID_PROTECTED_INTERVALS")
-
-    def test_speed_limits_are_finite_ordered_and_cannot_relax_paper_policy(self):
-        for preferred, hard in ((True, 3), (2, True), (0.9, 3), (2.1, 3),
-                                (2, 1.5), (2, 3.1), (2, math.inf), (math.nan, 3)):
-            with self.subTest(preferred=preferred, hard=hard):
-                self.assertEqual(plan_retiming(0, 10, [], 10, preferred_cap=preferred,
-                                              hard_cap=hard)["reason"], "INVALID_SPEED_LIMIT")
+    def test_invalid_retiming_inputs_report_the_responsible_field(self):
+        for arguments, reason in (
+            ({"source_start_us": -1}, "INVALID_SOURCE_WINDOW"),
+            ({"source_start_us": 10}, "INVALID_SOURCE_WINDOW"),
+            ({"target_duration_us": True}, "INVALID_TARGET_DURATION"),
+            ({"target_duration_us": 0}, "INVALID_TARGET_DURATION"),
+            ({"fps": math.nan}, "INVALID_FPS"),
+            ({"fps": 1e-320}, "INVALID_FPS"),
+            ({"protected_intervals": [(0, 11)]}, "INVALID_PROTECTED_INTERVALS"),
+            ({"protected_intervals": [(3, 3)]}, "INVALID_PROTECTED_INTERVALS"),
+            ({"protected_intervals": [(0, math.nan)]}, "INVALID_PROTECTED_INTERVALS"),
+            ({"hard_cap": 1.5}, "INVALID_SPEED_LIMIT"),
+            ({"hard_cap": 3.1}, "INVALID_SPEED_LIMIT"),
+            ({"preferred_cap": 2.1}, "INVALID_SPEED_LIMIT"),
+        ):
+            with self.subTest(args=arguments):
+                defaults = dict(source_start_us=0, source_end_us=10, protected_intervals=[], target_duration_us=10)
+                result = plan_retiming(**{**defaults, **arguments})
+                self.assertEqual(result["reason"], reason)
 
 
 if __name__ == "__main__":

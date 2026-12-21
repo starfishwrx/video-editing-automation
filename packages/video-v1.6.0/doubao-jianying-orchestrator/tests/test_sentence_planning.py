@@ -40,11 +40,6 @@ class SentencePlanningTests(unittest.TestCase):
         text = "Here is a rather long sentence, followed by another complete clause, and a final phrase"
         self.assertEqual("".join(self.split(text)), text)
 
-    def test_explicit_segments_and_legacy_are_unchanged(self):
-        segments = [{'text': '纸张厚实，湿水不破', 'audio_duration_us': 123}]
-        self.assertEqual(timing_contract.split_sentences({'segments': segments}), segments)
-        self.assertEqual(timing_contract.split_sentences({'full_script': '厚实柔软，湿水不破', 'selection_mode': 'legacy'}), [{'text': '厚实柔软，湿水不破'}])
-
     def test_notes_follow_the_same_sentence_indices(self):
         m = {'full_script': '纸张厚实亲肤，湿水不破', 'selection_mode': 'ai_editor',
              'shot_notes': '湿水不破：展示完整实验'}

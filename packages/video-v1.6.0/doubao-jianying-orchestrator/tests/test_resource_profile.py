@@ -19,27 +19,12 @@ def _env(**values):
 
 
 class ChooseProfileTests(unittest.TestCase):
-    def test_env_override_beats_manifest_and_detection(self):
-        with _env(JY_EXECUTION_PROFILE="gpu_balanced"), \
-                mock.patch.object(resource_profile, "is_jianying_running", return_value=False), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=False):
-            profile = choose_profile({"execution_profile": "performance"})
-        self.assertEqual(profile.name, "gpu_balanced")
-        self.assertEqual((profile.analysis_workers, profile.tts_concurrency,
-                          profile.staging_workers, profile.process_priority),
-                         (2, 3, 1, "below_normal"))
-
-    def test_invalid_env_falls_back_to_manifest(self):
-        with _env(JY_EXECUTION_PROFILE="turbo"), \
-                mock.patch.object(resource_profile, "is_jianying_running", return_value=True):
-            self.assertEqual(choose_profile({"execution_profile": "performance"}).name, "performance")
-
-    def test_manifest_override(self):
-        with _env(), mock.patch.object(resource_profile, "is_jianying_running", return_value=False), \
-                mock.patch.object(resource_profile, "gpu_decode_available", return_value=True):
-            profile = choose_profile({"execution_profile": "background_friendly"})
-        self.assertEqual(profile.name, "background_friendly")
-        self.assertEqual(profile.analysis_workers, 1)
+    def test_profile_priority_uses_valid_environment_then_manifest(self):
+        for override, expected in (("gpu_balanced", "gpu_balanced"), ("turbo", "performance"), ("", "performance")):
+            with self.subTest(override=override), _env(JY_EXECUTION_PROFILE=override), \
+                    mock.patch.object(resource_profile, "is_jianying_running", return_value=True), \
+                    mock.patch.object(resource_profile, "gpu_decode_available", return_value=False):
+                self.assertEqual(choose_profile({"execution_profile": "performance"}).name, expected)
 
     def test_profile_depends_on_editor_and_cuda_availability(self):
         for running, cuda, expected in (
@@ -69,20 +54,12 @@ class ChooseProfileTests(unittest.TestCase):
 
 
 class GpuAvailabilityTests(unittest.TestCase):
-    def test_gpu_disable_short_circuits_probe(self):
-        with _env(JY_GPU_DISABLE="1"), \
-                mock.patch("orchestrator.video_decode.gpu_decode_args") as probe:
-            self.assertFalse(resource_profile.gpu_decode_available())
-        probe.assert_not_called()
-
-    def test_gpu_disable_makes_running_editor_friendly(self):
+    def test_disabled_gpu_skips_probe_and_protects_running_editor(self):
         with _env(JY_GPU_DISABLE="1"), \
                 mock.patch.object(resource_profile, "is_jianying_running", return_value=True), \
-                mock.patch("orchestrator.platform_env.find_ffmpeg",
-                           return_value=(Path("ffmpeg.exe"), Path("ffprobe.exe"))), \
-                mock.patch("orchestrator.video_decode.gpu_decode_args",
-                           return_value=["-hwaccel", "cuda"]):
+                mock.patch("orchestrator.video_decode.gpu_decode_args") as probe:
             self.assertEqual(choose_profile({}).name, "background_friendly")
+            probe.assert_not_called()
 
     def test_cuda_probe_result_is_used(self):
         with _env(), mock.patch("orchestrator.platform_env.find_ffmpeg",

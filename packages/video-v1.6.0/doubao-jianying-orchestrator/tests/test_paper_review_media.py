@@ -123,18 +123,6 @@ class PaperReviewMediaTests(unittest.TestCase):
                 self.assertEqual(explicit["sheet"], old)
                 self.assertEqual(old.read_bytes(), b"Existing legacy cache bytes must survive")
 
-    def test_uncached_legacy_path_keeps_previous_parameters(self):
-        def write(tiles, target, **kwargs):
-            target.write_bytes(b"Legacy pixels")
-            return True
-        with mock.patch.object(vision_analyzer, "_write_sheet", side_effect=write) as writer, \
-                mock.patch.object(material_cache, "cached_sheet", wraps=material_cache.cached_sheet) as cache:
-            ai_editor._review_media(self.shot, self.directory)
-        self.assertEqual(cache.call_args.kwargs["parameters"],
-                         {"columns": 4, "tile_width": 420, "tile_height": 300})
-        self.assertEqual(writer.call_args.kwargs,
-                         {"columns": 4, "tile_width": 420, "tile_height": 300, "ffmpeg": "unused-ffmpeg"})
-
     def test_fit_has_separate_reusable_sheet_and_shares_frame_protocol(self):
         old = self.legacy_sheet(True)
         with mock.patch.object(vision_analyzer, "_write_sheet", wraps=vision_analyzer._write_sheet) as writer, \

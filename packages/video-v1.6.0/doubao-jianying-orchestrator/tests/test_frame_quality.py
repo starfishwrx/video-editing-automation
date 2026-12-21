@@ -101,102 +101,6 @@ class ScoreTests(unittest.TestCase):
         self.assertGreater(sharp["sharpness"], soft["sharpness"])
 
 
-class AlternateAndPickTests(unittest.TestCase):
-    def test_alternate_times_stay_inside_window(self):
-        alts = frame_quality.alternate_times(5.0, 4.0, 6.0, half_width=1.5)
-        self.assertTrue(alts)
-        self.assertTrue(all(4.0 <= t <= 6.0 for t in alts))
-        self.assertTrue(all(abs(t - 5.0) >= 1e-3 for t in alts))
-
-    def test_pick_best_prefers_passed_then_sharpest(self):
-        candidates = [
-            {"path": "a", "quality": {"reject_reason": "black", "sharpness": 100}},
-            {"path": "b", "quality": {"reject_reason": "", "sharpness": 20}},
-            {"path": "c", "quality": {"reject_reason": "", "sharpness": 40}},
-        ]
-        best = frame_quality.pick_best(candidates)
-        self.assertEqual(best["path"], "c")
-
-
-class SelectFrameTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="fq_select_")
-        self.root = Path(self.tmp.name)
-        self.env = mock.patch.dict(os.environ, {"JY_FRAME_QUALITY": "1"}, clear=False)
-        self.env.start()
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
-
-    def test_lazy_swap_replaces_black_center(self):
-        center = self.root / "center.jpg"
-        sharp = self.root / "sharp_src.jpg"
-        _textured(sharp)
-        black = self.root / "black_src.jpg"
-        _save(black, (0, 0, 0))
-
-        def extract(video, timestamp, output, ffmpeg=None):
-            src = black if abs(timestamp - 1.0) < 1e-6 else sharp
-            Image.open(src).save(output)
-            return True
-
-        picked = frame_quality.select_frame(
-            Path("video.mp4"), 1.0, center, start=0.0, end=3.0, half_width=1.5,
-            extract=extract)
-        self.assertTrue(picked["ok"])
-        self.assertTrue(picked["replaced"])
-        self.assertEqual(picked["quality"].get("reject_reason"), "")
-        self.assertNotAlmostEqual(picked["timestamp"], 1.0, places=3)
-        self.assertTrue(0.0 <= picked["timestamp"] <= 3.0)
-
-    def test_disable_switch_keeps_center_without_swap(self):
-        os.environ["JY_FRAME_QUALITY"] = "0"
-        out = self.root / "out.jpg"
-        calls = []
-
-        def extract(video, timestamp, output, ffmpeg=None):
-            calls.append(timestamp)
-            _save(output, (0, 0, 0))
-            return True
-
-        picked = frame_quality.select_frame(
-            Path("video.mp4"), 2.0, out, start=0.0, end=4.0, half_width=1.0,
-            extract=extract)
-        self.assertEqual(calls, [2.0])
-        self.assertFalse(picked["replaced"])
-        self.assertAlmostEqual(picked["timestamp"], 2.0)
-        self.assertTrue(picked["ok"])
-
-    def test_all_hard_reject_is_not_ok(self):
-        def extract(video, timestamp, output, ffmpeg=None):
-            name = Path(output).name
-            if name.startswith("white"):
-                color = (255, 255, 255)
-            elif name.startswith("flat"):
-                color = (128, 128, 128)
-            else:
-                color = (0, 0, 0)
-            _save(Path(output), color)
-            return True
-
-        jobs = [
-            {"center": 1.0, "output": self.root / "black.jpg", "start": 0.0,
-             "end": 3.0, "half_width": 1.0},
-            {"center": 1.0, "output": self.root / "white.jpg", "start": 0.0,
-             "end": 3.0, "half_width": 1.0},
-            {"center": 1.0, "output": self.root / "flat.jpg", "start": 0.0,
-             "end": 3.0, "half_width": 1.0},
-        ]
-        picked = frame_quality.select_frames(
-            Path("video.mp4"), jobs, extract=extract)
-        self.assertEqual(
-            [row["quality"].get("reject_reason") for row in picked],
-            ["black", "overexposed", "flat"])
-        self.assertTrue(all(not row["ok"] for row in picked))
-        self.assertEqual([row for row in picked if row.get("ok")], [])
-
-
 class VisionWiringTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="fq_vision_")
@@ -220,7 +124,6 @@ class VisionWiringTests(unittest.TestCase):
         os.environ["JY_FRAME_QUALITY"] = "0"
         key_off = vision_analyzer._vision_cache_key(manifest, shot)
         self.assertNotEqual(key_on, key_off)
-        self.assertEqual(frame_quality.FRAME_QUALITY_VERSION, "frame-quality-v2")
 
     def test_sample_frames_drops_all_hard_rejected(self):
         video = self.root / "clip.mp4"

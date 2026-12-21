@@ -29,22 +29,18 @@ class BusinessAudioGateTests(unittest.TestCase):
         for value in (None, "", {}, "  "):
             self.assertEqual(meeting_bgm_spec(value), {"auto": True})
 
-    def test_wrong_task_does_not_begin_audio_or_create_output(self):
-        with tempfile.TemporaryDirectory() as raw, patch.object(final_bgm, "prepare_task_bgm") as music:
-            root = Path(raw)
-            with self.assertRaisesRegex(TimelineError, "TASK_IDENTITY_MISMATCH"):
-                prepare_headless_task(example(), {"record_id": "different"}, render_dir=root,
-                    report_dir=root / "out", state_dir=root / "state")
-            music.assert_not_called()
-            self.assertFalse((root / "out").exists())
-
-    def test_changed_script_does_not_begin_audio(self):
-        with tempfile.TemporaryDirectory() as raw, patch.object(final_bgm, "prepare_task_bgm") as music:
-            root = Path(raw)
-            with self.assertRaisesRegex(TimelineError, "TASK_SCRIPT_MISMATCH"):
-                prepare_headless_task(example(), {"task_id": "synthetic-export", "script": "changed"},
-                    render_dir=root, report_dir=root / "out", state_dir=root / "state")
-            music.assert_not_called()
+    def test_task_or_script_mismatch_stops_before_audio_and_output(self):
+        for task, reason in (
+            ({"record_id": "different"}, "TASK_IDENTITY_MISMATCH"),
+            ({"task_id": "synthetic-export", "script": "changed"}, "TASK_SCRIPT_MISMATCH"),
+        ):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as raw, \
+                    patch.object(final_bgm, "prepare_task_bgm") as music:
+                root = Path(raw)
+                with self.assertRaisesRegex(TimelineError, reason):
+                    prepare_headless_task(example(), task, render_dir=root, report_dir=root / "out", state_dir=root / "state")
+                music.assert_not_called()
+                self.assertFalse((root / "out").exists())
 
     def test_missing_bgm_candidate_blocks_instead_of_creating_silent_success(self):
         with tempfile.TemporaryDirectory() as raw, patch.object(final_bgm.bgm_selector, "select_bgm", return_value=[]):

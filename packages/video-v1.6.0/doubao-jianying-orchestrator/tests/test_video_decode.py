@@ -44,46 +44,32 @@ class DecodeSelectionTests(unittest.TestCase):
     def tearDown(self):
         video_decode.clear_decode_cache()
 
-    def test_parse_hwaccel_names(self):
-        text = "\n".join([
-            "Hardware acceleration methods:",
-            "cuda",
-            "dxva2",
-            "d3d11va",
-        ])
-        self.assertEqual(
-            video_decode.parse_hwaccel_names(text),
-            {"cuda", "dxva2", "d3d11va"},
-        )
+    def test_decode_enables_cuda_only_when_ffmpeg_lists_it(self):
+        original = ["ffmpeg", "-nostdin", "-ss", "0", "-i", "a.mov", "-f", "null", "-"]
+        for has_cuda in (False, True):
+            listing = "Hardware acceleration methods:\ndxva2\nd3d11va\n" + ("cuda\n" if has_cuda else "")
+            available = video_decode.parse_hwaccel_names(listing)
+            with self.subTest(cuda=has_cuda), mock.patch.object(video_decode, "probe_hwaccels", return_value=available):
+                cmd = video_decode.with_gpu_decode(original.copy())
+                if has_cuda:
+                    self.assertEqual(cmd[:5], ["ffmpeg", "-threads", "1", "-hwaccel", "cuda"])
+                    self.assertLess(cmd.index("-hwaccel"), cmd.index("-i"))
+                else:
+                    self.assertEqual(cmd, original)
 
-    def test_cuda_args_are_threads_and_hwaccel(self):
-        with mock.patch.object(video_decode, "probe_hwaccels", return_value={"cuda", "d3d11va"}):
-            cmd = video_decode.with_gpu_decode(
-                ["ffmpeg", "-nostdin", "-ss", "0", "-i", "a.mov", "-f", "null", "-"])
-        self.assertEqual(cmd[:5], ["ffmpeg", "-threads", "1", "-hwaccel", "cuda"])
-        self.assertIn("-i", cmd)
-        self.assertLess(cmd.index("-hwaccel"), cmd.index("-i"))
-
-    def test_missing_cuda_keeps_cpu_command(self):
-        with mock.patch.object(video_decode, "probe_hwaccels", return_value={"d3d11va"}):
-            original = ["ffmpeg", "-i", "a.mov"]
-            self.assertEqual(video_decode.with_gpu_decode(original), original)
-            self.assertEqual(video_decode.gpu_decode_args("ffmpeg"), [])
-
-    def test_success_does_not_retry(self):
-        calls = []
-
-        def fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            return _proc(0, "Selecting decoder 'hevc' because of requested hwaccel method cuda\n")
-
-        with mock.patch.object(video_decode, "probe_hwaccels", return_value={"cuda"}), \
-                mock.patch.object(video_decode.subprocess, "run", side_effect=fake_run), \
-                redirect_stdout(io.StringIO()) as out:
-            video_decode.run_ffmpeg_decode(["ffmpeg", "-i", "a.mov", "-f", "null", "-"])
-        self.assertEqual(len(calls), 1)
-        self.assertIn("-hwaccel", calls[0])
-        self.assertIn("cuda hwaccel", out.getvalue())
+    def test_success_never_decodes_twice_even_after_internal_cpu_fallback(self):
+        for message, device in (
+            ("Selecting decoder 'hevc' because of requested hwaccel method cuda", "cuda hwaccel"),
+            ("Failed setup for format cuda: hwaccel initialisation returned error.", "CPU"),
+        ):
+            with self.subTest(device=device), \
+                    mock.patch.object(video_decode, "probe_hwaccels", return_value={"cuda"}), \
+                    mock.patch.object(video_decode.subprocess, "run", return_value=_proc(0, message)) as run, \
+                    redirect_stdout(io.StringIO()) as output:
+                video_decode.run_ffmpeg_decode(["ffmpeg", "-i", "a.mov"])
+                run.assert_called_once()
+                self.assertIn("-hwaccel", run.call_args.args[0])
+                self.assertIn(device, output.getvalue())
 
     def test_nonzero_retries_without_hwaccel(self):
         calls = []
@@ -101,20 +87,6 @@ class DecodeSelectionTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn("-hwaccel", calls[1])
         self.assertEqual(calls[1], ["ffmpeg", "-ss", "0", "-i", "a.mov"])
-
-    def test_silent_cpu_fallback_is_not_decoded_twice(self):
-        calls = []
-
-        def fake_run(cmd, **kwargs):
-            calls.append(list(cmd))
-            return _proc(0, "Failed setup for format cuda: hwaccel initialisation returned error.")
-
-        with mock.patch.object(video_decode, "probe_hwaccels", return_value={"cuda"}), \
-                mock.patch.object(video_decode.subprocess, "run", side_effect=fake_run), \
-                redirect_stdout(io.StringIO()) as out:
-            video_decode.run_ffmpeg_decode(["ffmpeg", "-i", "a.mov"])
-        self.assertEqual(len(calls), 1)
-        self.assertIn("CPU", out.getvalue())
 
 
 if __name__ == "__main__":

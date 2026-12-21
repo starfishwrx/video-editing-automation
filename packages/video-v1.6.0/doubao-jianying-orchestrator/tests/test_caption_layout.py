@@ -67,13 +67,6 @@ class CaptionLayoutTests(unittest.TestCase):
             self.assertEqual(row['lines'][-1], '真的很难不爱啊')
             self.assert_safe(row)
 
-    def test_english_brand_and_effect_phrase_stay_intact(self):
-        row = layout_subtitle('Hello Kitty联名的云感洗脸巾用起来柔软又舒服', 1080, 1920)
-        self.assertEqual(row['lines'], ['Hello Kitty联名的云感洗脸巾', '用起来柔软又舒服'])
-        row = layout_subtitle('一次抽取一张不会连抽用起来特别省心', 1080, 1920)
-        self.assertIn('用起来特别省心', row['text'])
-        self.assert_safe(row)
-
     def test_relative_clause_stays_with_its_product_noun(self):
         text = '是哪个大冤种还在用那种擦完脸就泛红的杂牌洗脸巾啊'
         row = layout_subtitle(text, 1080, 1920)
@@ -89,17 +82,15 @@ class CaptionLayoutTests(unittest.TestCase):
         self.assertEqual(row['text'].replace('\n', ''), text)
         self.assert_safe(row)
 
-    def test_existing_punctuation_is_a_preferred_sentence_boundary(self):
-        text = '这款洗脸巾柔软亲肤，吸水性也很好'
-        row = layout_subtitle(text, 1080, 1920)
-        self.assertEqual(row['lines'], ['这款洗脸巾柔软亲肤，', '吸水性也很好'])
-        self.assert_safe(row)
-
-    def test_intro_quantified_feature_and_action_result_are_complete(self):
-        cases = [('关键是没有荧光增白剂给宝宝用也放心', ['关键是没有荧光增白剂', '给宝宝用也放心']),
-                 ('一包有120抽四层加厚一箱足足有24包', ['一包有120抽四层加厚', '一箱足足有24包']),
-                 ('把水倒上去很快就吸收了按压也不反渗', ['把水倒上去很快就吸收了', '按压也不反渗']),
-                 ('这种柔软又厚实的抽纸擦完脸也不掉絮', ['这种柔软又厚实的抽纸', '擦完脸也不掉絮'])]
+    def test_subtitle_breaks_keep_phrases_and_punctuation_intact(self):
+        cases = [
+            ('Hello Kitty联名的云感洗脸巾用起来柔软又舒服', ['Hello Kitty联名的云感洗脸巾', '用起来柔软又舒服']),
+            ('这款洗脸巾柔软亲肤，吸水性也很好', ['这款洗脸巾柔软亲肤，', '吸水性也很好']),
+            ('关键是没有荧光增白剂给宝宝用也放心', ['关键是没有荧光增白剂', '给宝宝用也放心']),
+            ('一包有120抽四层加厚一箱足足有24包', ['一包有120抽四层加厚', '一箱足足有24包']),
+            ('把水倒上去很快就吸收了按压也不反渗', ['把水倒上去很快就吸收了', '按压也不反渗']),
+            ('这种柔软又厚实的抽纸擦完脸也不掉絮', ['这种柔软又厚实的抽纸', '擦完脸也不掉絮']),
+        ]
         for text, lines in cases:
             with self.subTest(text=text):
                 row = layout_subtitle(text, 1080, 1920)

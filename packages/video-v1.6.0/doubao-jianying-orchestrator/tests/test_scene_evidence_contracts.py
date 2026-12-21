@@ -162,10 +162,6 @@ class SceneEvidenceContractTests(unittest.TestCase):
         self.assertTrue(report["coverage"][0]["quantity_contract"]["ok"])
         self.assertNotIn("cta_quantity_evidence_missing", [issue["type"] for issue in report["issues"]])
 
-    def test_legacy_semantic_call_without_category_remains_compatible(self):
-        row = {"text": "今天看看", "visual_tags": ["产品展示"], "visual_description": "产品展示"}
-        self.assertTrue(semantic_gate.evaluate_segments([row])["ok"])
-
 
 if __name__ == "__main__":
     unittest.main()

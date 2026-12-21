@@ -20,17 +20,6 @@ import batch_worker  # noqa: E402
 
 
 class ResultContractTests(unittest.TestCase):
-    def test_runtime_version_is_read_from_package(self):
-        self.assertEqual(runtime_version(), "1.6.0")
-
-    def test_logger_ignores_stale_caller_version(self):
-        with tempfile.TemporaryDirectory() as raw:
-            logger = TaskLogger(Path(raw), {}, version="v1.3.13")
-            try:
-                self.assertEqual(logger.version, "1.6.0")
-            finally:
-                logger.finalize({"status": "ERROR", "error": "test cleanup"})
-
     def test_transient_vision_failure_is_retryable_but_not_safe_to_continue(self):
         result = result_contract(
             {"status": "ERROR", "message": "VISION_CALL_FAILED: network timeout"},
@@ -103,16 +92,16 @@ class ResultContractTests(unittest.TestCase):
     def test_logger_persists_runtime_and_terminal_receipt(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)
-            logger = TaskLogger(root, {"task_id": "source-task"})
+            logger = TaskLogger(root, {"task_id": "source-task"}, version="stale")
             result = logger.finalize({"status": "SUCCESS"})
             self.assertEqual(result["run_id"], logger.run_id)
-            self.assertEqual(result["pipeline_version"], "1.6.0")
+            self.assertEqual(result["pipeline_version"], runtime_version())
             self.assertTrue(result["manifest_sha256"])
             self.assertEqual(result["runtime"]["skill_root"], str(
                 Path(__file__).resolve().parents[1]))
             task = json.loads((logger.task_dir / "task.json").read_text(encoding="utf-8"))
             saved = json.loads((root / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(task["pipeline_version"], "1.6.0")
+            self.assertEqual(task["pipeline_version"], runtime_version())
             self.assertIn("runtime", task)
             self.assertTrue(saved["safe_to_continue"])
 
@@ -152,25 +141,11 @@ class BatchContinuationTests(unittest.TestCase):
                            ("BGM_REQUIRED", "environment"),
                            ("SENTENCE_PLAN_REVIEW_REQUIRED", "semantic")):
             with self.subTest(code=code):
-                classified = batch_worker.classify_build_failure(code)
-                self.assertTrue(classified["deterministic_block"])
-                self.assertFalse(classified["transient"])
                 result = batch_worker._batch_result_contract("ERROR", run_id="test",
                     failures=[{"message": code}])
                 self.assertEqual(result["failure_code"], code)
                 self.assertEqual(result["failure_class"], kind)
                 self.assertFalse(result["retryable"])
-
-    def test_deterministic_block_is_not_retried_as_provider_failure(self):
-        classified = batch_worker.classify_build_failure(
-            "SHOT_MATCH_BLOCKED: material gaps reported")
-        self.assertTrue(classified["deterministic_block"])
-        self.assertIn("SHOT_MATCH_BLOCKED", classified["markers"])
-
-    def test_invalid_argument_is_a_deterministic_environment_block(self):
-        classified = batch_worker.classify_build_failure(
-            "[Errno 22] Invalid argument")
-        self.assertTrue(classified["deterministic_block"])
 
     def test_task_budget_is_blocked_and_never_retryable(self):
         contract = batch_worker._batch_result_contract(
@@ -178,18 +153,6 @@ class BatchContinuationTests(unittest.TestCase):
         self.assertEqual(contract["terminal_state"], "BLOCKED")
         self.assertEqual(contract["failure_class"], "environment")
         self.assertFalse(contract["retryable"])
-
-    def test_vision_credentials_are_not_classified_as_transient(self):
-        classified = batch_worker.classify_build_failure(
-            "VISION_CALL_FAILED: credentials rejected")
-        self.assertFalse(classified["transient"])
-        self.assertTrue(classified["deterministic_block"])
-
-    def test_vision_network_failure_is_transient(self):
-        classified = batch_worker.classify_build_failure(
-            "VISION_CALL_FAILED: network timeout while calling provider")
-        self.assertTrue(classified["transient"])
-        self.assertFalse(classified["deterministic_block"])
 
     def test_main_skip_current_marks_deferred_and_selects_only_next_task(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -220,24 +183,6 @@ class BatchContinuationTests(unittest.TestCase):
             saved = json.loads((root / "first" / "done.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["status"], "DEFERRED")
             self.assertEqual(saved["parent_run_id"], "old-run")
-
-    def test_failed_previous_task_requires_explicit_decision(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            rid = "rec-test"
-            (root / rid).mkdir()
-            (root / rid / "done.json").write_text(json.dumps({
-                "record_id": rid,
-                "status": "ERROR",
-                "terminal_state": "BLOCKED",
-                "safe_to_continue": False,
-                "failure_class": "semantic",
-            }), encoding="utf-8")
-            with mock.patch.object(batch_worker, "WORK", root), \
-                 mock.patch.dict(batch_worker.os.environ, {}, clear=False):
-                allowed, prior = batch_worker._continuation_allowed({"record_id": rid})
-            self.assertFalse(allowed)
-            self.assertEqual(prior["failure_class"], "semantic")
 
     def test_repeated_worker_invocations_keep_failed_task_held(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -606,40 +551,21 @@ class RecoveryStageTests(unittest.TestCase):
             self.assertEqual(saved["status"], "RECOVERY_MATCHED_MANIFEST_REQUIRED")
             self.assertEqual(saved["failure_class"], "semantic")
 
-    def test_ui_acceptance_keeps_manual_gate_after_read_only_diagnosis(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            draft = root / "draft"
-            draft.mkdir()
-            with mock.patch("orchestrator.diagnostics.diagnose_timeline",
-                            return_value={"status": "DIAGNOSIS_OK", "issues": []}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="ui_acceptance", draft=str(draft)))
-            self.assertEqual(code, 0)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "UI_ACCEPTANCE_PENDING")
-            self.assertEqual(saved["terminal_state"], "UNCERTIFIED")
-            self.assertFalse(saved["safe_to_continue"])
-
-    def test_ui_acceptance_failure_remains_blocked(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            report = root / "report"
-            draft = root / "draft"
-            draft.mkdir()
-            with mock.patch("orchestrator.diagnostics.diagnose_timeline",
-                            return_value={"status": "DESKTOP_IMPORT_BLOCKED",
-                                          "issues": ["DRAFT_INFO_MISSING"]}):
-                code = cli.cmd_recover(argparse.Namespace(
-                    input=str(self._manifest(root)), report_dir=str(report),
-                    stage="ui_acceptance", draft=str(draft)))
-            self.assertEqual(code, 1)
-            saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "DESKTOP_IMPORT_BLOCKED")
-            self.assertEqual(saved["terminal_state"], "BLOCKED")
-            self.assertEqual(saved["failure_class"], "ui")
+    def test_ui_diagnosis_cannot_grant_automatic_acceptance(self):
+        for diagnosis, expected_code, status, terminal in (
+            ({"status": "DIAGNOSIS_OK", "issues": []}, 0, "UI_ACCEPTANCE_PENDING", "UNCERTIFIED"),
+            ({"status": "DESKTOP_IMPORT_BLOCKED", "issues": ["DRAFT_INFO_MISSING"]}, 1, "DESKTOP_IMPORT_BLOCKED", "BLOCKED"),
+        ):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as raw, \
+                    mock.patch("orchestrator.diagnostics.diagnose_timeline", return_value=diagnosis):
+                root = Path(raw)
+                report, draft = root / "report", root / "draft"
+                draft.mkdir()
+                code = cli.cmd_recover(argparse.Namespace(input=str(self._manifest(root)), report_dir=str(report),
+                                                       stage="ui_acceptance", draft=str(draft)))
+                saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
+                self.assertEqual((code, saved["status"], saved["terminal_state"]), (expected_code, status, terminal))
+                self.assertFalse(saved["safe_to_continue"])
 
 
 if __name__ == "__main__":

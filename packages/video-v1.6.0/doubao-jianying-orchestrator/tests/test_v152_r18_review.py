@@ -47,7 +47,7 @@ def _manifest(text: str, audio_s: float = 2.0, **extra) -> dict:
 
 
 class ContradictionTests(unittest.TestCase):
-    def test_no_drip_sentence_rejects_a_squeeze_shot(self):
+    def test_no_drip_claim_rejects_visible_droplets_or_squeezed_water(self):
         squeeze = {"description": "双手把湿巾里的水挤进碗里，水滴落下", "action": "挤压",
                    "result": "挤出水", "readable_claims": ["70PCS"]}
         contract = _contract("湿度刚刚好不滴水")
@@ -55,6 +55,9 @@ class ContradictionTests(unittest.TestCase):
         self.assertTrue(da.contradiction(squeeze, contract).startswith("moisture"))
         dry = {"description": "手捏湿巾提起，没有水滴落下", "action": "提起", "result": "湿润不滴水"}
         self.assertEqual(da.contradiction(dry, contract), "")
+        drip = {"action": "从袋口抽出湿厕纸", "result": "抽出一张湿厕纸，有水滴落入下方玻璃碗"}
+        self.assertEqual(da.shot_fit(drip, _contract("没有多余水分")), 0)
+        self.assertEqual(da.contradiction(drip, _contract("湿度刚刚好")), "")
 
     def test_negated_label_needs_the_same_direction(self):
         contract = _contract("无酒精")
@@ -70,11 +73,6 @@ class ContradictionTests(unittest.TestCase):
         self.assertEqual(da.shot_fit({"readable_claims": ["70PCS", "10级净化"]}, contract), 2)
         bundle = _contract("一提3包")
         self.assertEqual(da.contradiction({"readable_claims": ["80抽"]}, bundle), "")
-
-    def test_no_excess_water_rejects_a_dripping_shot(self):
-        drip = {"action": "从袋口抽出湿厕纸", "result": "抽出一张湿厕纸，有水滴落入下方玻璃碗"}
-        self.assertEqual(da.shot_fit(drip, _contract("没有多余水分")), 0)
-        self.assertEqual(da.contradiction(drip, _contract("湿度刚刚好")), "")
 
     def test_pull_and_tough_contradictions(self):
         pull = _contract("单手一抽一张不连张")
@@ -126,16 +124,6 @@ class GrazingWindowTests(unittest.TestCase):
                  action_segments=[
                      {"start": 0.0, "end": 5.8, "action": "挂起包装", "result": "挂墙"},
                      {"start": 5.9, "end": 8.0, "action": "单手抽出一张", "result": "抽出一张"}])
-
-    def test_focus_moves_off_a_grazing_interval(self):
-        focused = shot_analyzer.focus_on_topic(self.SHOT, _contract("单手一抽一张不连张"))
-        interval = focused["evidence_intervals"][0]
-        self.assertEqual((interval["start"], interval["end"]), (5.9, 8.0))
-        self.assertEqual(interval["evidence_source"], "topic_segment")
-
-    def test_focus_keeps_an_interval_centred_on_the_topic(self):
-        shot = {**self.SHOT, "evidence_intervals": [{"start": 6.2, "end": 7.8, "frame_time": 7.0}]}
-        self.assertIs(shot_analyzer.focus_on_topic(shot, _contract("单手一抽一张不连张")), shot)
 
     def test_selector_window_covers_the_pull_action(self):
         text = "单手一抽一张不连张"
@@ -267,11 +255,6 @@ class CrossTaskLedgerTests(unittest.TestCase):
         self.assertEqual([s["shot_id"] for s, _ in picked], ["cur", "b2", "a1"])
         demo = _contract("单手一抽一张不连张")
         self.assertEqual(scene_rules._other_uses(shots["a1"], demo, others), 0)
-
-    def test_demo_contract_detection(self):
-        self.assertTrue(da.is_demo_contract(_contract("单手一抽一张不连张")))
-        self.assertFalse(da.is_demo_contract(_contract("EDI纯水配方")))
-        self.assertFalse(da.is_demo_contract(_contract("今天给大家推荐一款宝藏好物")))
 
 
 if __name__ == "__main__":

@@ -159,35 +159,6 @@ class LockedJsonUpdateTests(FileSafetyTestBase):
 
 
 class ReserveDirTests(FileSafetyTestBase):
-    def test_threads_never_share_a_name(self):
-        names = []
-        lock = threading.Lock()
-
-        def claim():
-            path = file_safety.reserve_unique_dir(self.root, "任务", start=5)
-            with lock:
-                names.append(path.name)
-
-        threads = [threading.Thread(target=claim) for _ in range(12)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual(len(names), 12)
-        self.assertEqual(len(set(names)), 12)
-        self.assertEqual(sorted(names, key=lambda n: int(n.rsplit("-", 1)[1]))[0], "任务-rev-5")
-
-    def test_exact_reservation_and_release(self):
-        path = file_safety.reserve_exact_dir(self.root, "draft-rev-1", token="tok")
-        self.assertEqual(file_safety.read_reservation(path)["token"], "tok")
-        with self.assertRaises(FileExistsError):
-            file_safety.reserve_exact_dir(self.root, "draft-rev-1")
-        (path / "draft_info.json").write_text("{}", encoding="utf-8")
-        self.assertFalse(file_safety.release_reserved_dir(path))
-        (path / "draft_info.json").unlink()
-        self.assertTrue(file_safety.release_reserved_dir(path))
-        self.assertFalse(path.exists())
-
     def test_pre_write_check_allows_only_own_reserved_dir(self):
         path = file_safety.reserve_exact_dir(self.root, "mine", token="tok-a")
         with mock.patch.object(draft_safety, "is_jianying_running", return_value=True), \

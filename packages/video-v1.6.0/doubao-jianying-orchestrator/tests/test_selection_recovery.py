@@ -1246,16 +1246,7 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertTrue(editor._assemble(self.manifest, self.analysis, plan,
                           narration_timing=None, verify_sources=True)["ok"])
 
-    def test_absorption_structure_is_shown_by_the_pour_not_a_cutaway(self):
-        from orchestrator.quality import ai_editor_qc
-        self.assertIn("不要求切开看到内部层数", contract.POLICY)
-        self.assertIn("不要求倒液防漏实验", contract.POLICY)
-        self.assertIn("不要求撕开实验", contract.POLICY)
-        prompt = ai_editor_qc.prompt([{"claim": "新升级的7层瞬吸结构", "product": "测试商品",
-                                        "category": "weipin", "index": 1}], 3)
-        self.assertIn("不要求切开看到内部层数", prompt)
-        self.assertIn("不要求倒液防漏实验", prompt)
-        self.assertIn("不要求撕开实验", prompt)
+    def test_absorption_structure_is_not_a_fabric_comfort_claim(self):
         self.assertFalse(editor._fabric_comfort_sentence(
             {"kind": "selling_point", "text": "新升级的7层瞬吸结构", "selling_points": [{"text": "瞬吸"}]}))
         self.assertTrue(editor._fabric_comfort_sentence(
@@ -1353,60 +1344,61 @@ class SelectionRecoveryTests(unittest.TestCase):
                     editor.prepare(self.manifest, self.analysis, self.root)
                 review.assert_called_once()
 
-    def test_default_prepare_links_empty_greeting_without_generic_display(self):
-        self._prepare_empty_greeting()
+    def test_unplaced_greeting_joins_the_first_cut_of_its_neighbor(self):
+        for case in ("empty", "multipart", "infeasible"):
+            with self.subTest(case=case):
+                self._prepare_empty_greeting(case)
 
-    def test_empty_greeting_uses_first_part_of_a_multi_shot_neighbor(self):
-        self._prepare_empty_greeting(multipart=True)
-
-    def test_greeting_can_link_when_its_standalone_window_cannot_fit(self):
-        self._prepare_empty_greeting(infeasible=True)
-
-    def _prepare_empty_greeting(self, *, multipart=False, infeasible=False):
-        self.manifest.pop("selection_mode")
-        self.manifest.pop("tail_pad_s")
-        self.manifest["segments"][0].update(text="姐妹们", audio_duration_us=590_000)
-        self.sentences[0].update(text="姐妹们", kind="hook", selling_points=[], hook_neighbor="next")
+    def _prepare_empty_greeting(self, case):
+        root = self.root / case
+        root.mkdir()
+        manifest, rows, sentences, reviews = copy.deepcopy((self.manifest, self.rows, self.sentences, self.reviews))
+        multipart = case == "multipart"
+        infeasible = case == "infeasible"
+        manifest.pop("selection_mode")
+        manifest.pop("tail_pad_s")
+        manifest["segments"][0].update(text="姐妹们", audio_duration_us=590_000)
+        sentences[0].update(text="姐妹们", kind="hook", selling_points=[], hook_neighbor="next")
         if infeasible:
-            self.rows[0]["parts"][0]["audio_duration_us"] = 590_000
+            rows[0]["parts"][0]["audio_duration_us"] = 590_000
         else:
-            self.rows[0]["parts"] = []
+            rows[0]["parts"] = []
         if multipart:
-            self.rows[1]["parts"][0]["audio_duration_us"] = 500_000
-            self.rows[1]["parts"].append({"shot_id": "shot1", "source_start_us": 2_000_000,
+            rows[1]["parts"][0]["audio_duration_us"] = 500_000
+            rows[1]["parts"].append({"shot_id": "shot1", "source_start_us": 2_000_000,
                                           "audio_duration_us": 500_000})
-            self.reviews["2"].extend(self.reviews["1"])
+            reviews["2"].extend(reviews["1"])
         window = []
 
         def respond(prompt, path, sheet=None):
             if path.name == "inventory.json":
-                return {"sentences": self.sentences, "display_pool_ids": []}
+                return {"sentences": sentences, "display_pool_ids": []}
             if sheet is None:
-                return {"rows": self.rows}
+                return {"rows": rows}
             self.assertIn("hook_neighbor_context", prompt)
-            return {**self.reviews["2"][0], "basis": "product_display", "supported_point_ids": [],
+            return {**reviews["2"][0], "basis": "product_display", "supported_point_ids": [],
                     "hook_link_supported": True, "evidence_intervals_us": [dict(zip(("start", "end"), window))]}
 
         def media(shot, *_args, **_kwargs):
             start, end = shot["source_start"], shot["source_end"]
             window[:] = [round(start * 1e6), round(end * 1e6)]
             return {"start": start, "end": end, "before": contract.source_identity(shot["video"]),
-                    "times": [start, end], "sheet": self.root / "fixture.jpg"}
+                    "times": [start, end], "sheet": root / "fixture.jpg"}
 
-        def pool(manifest, sentence, *args, **kwargs):
+        def pool(_manifest, sentence, *args, **kwargs):
             display = sentence["index"] == 0
             if display and infeasible:
-                review = {**self.reviews["1"][0], "basis": "product_display", "supported_point_ids": [],
+                review = {**reviews["1"][0], "basis": "product_display", "supported_point_ids": [],
                           "evidence_intervals_us": [{"start": 2_000_000, "end": 8_000_000}]}
                 return [review], {"feasible": False, "exhausted": True, "reason": "KNOWN_WINDOWS_INFEASIBLE"}
-            return ([] if display else self.reviews["2"],
+            return ([] if display else reviews["2"],
                     {"feasible": not display, "exhausted": True, "checked": 2, "total": 2})
 
         with patch.object(editor, "_editor_model", return_value="offline"), \
                 patch.object(editor, "_review_pool", side_effect=pool), \
                 patch.object(editor, "_call", side_effect=respond), patch.object(editor, "_review_media", side_effect=media):
-            analysis = editor.prepare(self.manifest, self.analysis, self.root)
-            result = editor.match_manifest(self.manifest, analysis)
+            analysis = editor.prepare(manifest, copy.deepcopy(self.analysis), root)
+            result = editor.match_manifest(manifest, analysis)
         self.assertTrue(result["ok"], result.get("pending_items"))
         greeting, claim = result["segments"]
         self.assertEqual(window, [1_410_000, 2_000_000])
@@ -1415,9 +1407,9 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(greeting["audio_duration_us"], 590_000)
         self.assertEqual(len(claim.get("span_parts") or [claim]), 2 if multipart else 1)
         plan = analysis["ai_editor_plan"]
-        plan["reviews"]["2"].extend(self.reviews["1"])
+        plan["reviews"]["2"].extend(reviews["1"])
         plan["rows"][1]["parts"] = [{"shot_id": "shot1", "audio_duration_us": 1_000_000}]
-        reread = editor.match_manifest(self.manifest, analysis)
+        reread = editor.match_manifest(manifest, analysis)
         self.assertFalse(reread["ok"])
         self.assertIn("AI_EDITOR_NO_SELECTION:1", str(reread["pending_items"]))
 
@@ -1440,17 +1432,15 @@ class SelectionRecoveryTests(unittest.TestCase):
         self.assertEqual(after[1]["video"], after[2]["video"])
         self.assertEqual(after[1]["source_end"], after[2]["source_start"])
 
-    def test_no_source_headroom_keeps_the_standalone_greeting(self):
-        self.shots[1]["source_start"] = 2
-        before, after, reviews = self._initial_hook_edit(1, "姐妹们", "next")
-        self.assertEqual(after, before)
-        self.assertFalse(reviews)
-
-    def test_neighbor_preserves_specific_visual_note(self):
-        self.manifest["segments"][0]["visual_requirements"] = ["包装大字"]
-        before, after, reviews = self._initial_hook_edit(1, "那你看看", "next")
-        self.assertEqual(after, before)
-        self.assertFalse(reviews)
+    def test_hook_skips_review_without_headroom_or_with_explicit_instructions(self):
+        for target, change in (
+            (self.shots[1], {"source_start": 2}),
+            (self.manifest["segments"][0], {"visual_requirements": ["包装大字"]}),
+        ):
+            with self.subTest(change=change), patch.dict(target, change):
+                before, after, reviews = self._initial_hook_edit(1, "那你看看", "next")
+                self.assertEqual(after, before)
+                self.assertFalse(reviews)
 
     def test_neighbor_respects_maximum_source_reuse(self):
         self.manifest["max_source_reuse"] = 1

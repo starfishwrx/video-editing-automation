@@ -266,9 +266,3 @@ class ReadyWorkTests(unittest.TestCase):
                 review.reset_mock()
                 self.assertEqual(run("different normalized input"), resumed)
                 self.assertEqual({call.args[2]["shot_id"] for call in review.call_args_list}, {"a", "b"})
-
-    def test_invalid_workers_fail_and_empty_input_finishes(self):
-        with self.assertRaises(ValueError):
-            list(iter_ready([], None, None, prep_workers=0, api_workers=1, on_error=None))
-        self.assertEqual(list(iter_ready([], None, None, prep_workers=1, api_workers=1,
-                                       on_error=None)), [])

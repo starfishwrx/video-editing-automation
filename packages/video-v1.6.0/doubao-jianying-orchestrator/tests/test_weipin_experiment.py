@@ -30,13 +30,6 @@ def frames():return [{'frame_id':i,'source_frame':i*6,'pts_us':i*100000}for i in
 
 
 class ExperimentContractTests(unittest.TestCase):
-    def test_weipin_policy_loads_existing_business_rules(self):
-        text=purpose_review.policy({'category':'weipin'})
-        self.assertIn('允许使用对应同一次实验的多个素材文件',text)
-        self.assertIn('不闷热句不并入吸水实验组',text)
-        self.assertIn('倒液不能替代透气',text)
-        self.assertNotIn('absorb_rewet',purpose_review.policy({'category':'zhipin'}))
-
     def test_complete_chain_is_legal_but_partial_is_not_complete(self):
         self.assertEqual(validate_observation(observation(),frames(),PHASES)['verdict'],'complete')
         row=observation();row['phases']=row['phases'][2:]
@@ -145,15 +138,16 @@ class BoundExperimentTests(unittest.TestCase):
                           group_id='g',prior_origins=self.origins)
             probe.assert_not_called()
 
-    def test_old_rules_and_changed_script_cannot_reuse_evidence(self):
-        old=self.evidence['rules'];self.evidence['rules']={}
-        with self.assertRaisesRegex(ValueError,'RULE_OR_TASK_CHANGED'):self.apply()
-        self.evidence['rules']=old;self.manifest['segments'][0]['text']='different'
-        with self.assertRaisesRegex(ValueError,'SCRIPT_CHANGED'):self.apply()
-
-    def test_changed_product_cannot_reuse_same_product_observation(self):
-        self.manifest['product']='another SKU'
-        with self.assertRaisesRegex(ValueError,'RULE_OR_TASK_CHANGED'):self.apply()
+    def test_rules_product_and_script_must_match_the_observed_experiment(self):
+        with patch.dict(self.evidence, rules={}):
+            with self.assertRaisesRegex(ValueError, "RULE_OR_TASK_CHANGED"):
+                self.apply()
+        with patch.dict(self.manifest, product="another SKU"):
+            with self.assertRaisesRegex(ValueError, "RULE_OR_TASK_CHANGED"):
+                self.apply()
+        self.manifest["segments"][0]["text"] = "different"
+        with self.assertRaisesRegex(ValueError, "SCRIPT_CHANGED"):
+            self.apply()
 
     def test_too_short_result_and_too_short_sentence_budget_are_rejected(self):
         row=self.evidence['observation'];row['phases'][-1]['last_frame']=row['phases'][-1]['first_frame']

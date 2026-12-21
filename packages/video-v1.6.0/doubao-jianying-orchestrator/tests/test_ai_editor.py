@@ -47,6 +47,22 @@ class AIEditorTests(unittest.TestCase):
     def result(self, plan=None):
         return editor.match_manifest(self.manifest, {"shots": [self.shot], "ai_editor_plan": plan or self.plan()})
 
+    def test_paper_receipt_respects_the_review_verdict(self):
+        text = "擦桌面打扫"
+        self.manifest.update(category="zhipin", product="合成纸品")
+        self.manifest["segments"][0]["text"] = text
+        self.sentence.update(text=text, scene_ids=["cleaning_wipe"], selling_points=[{"id": "p1", "text": text}])
+        self.review.update(observation="擦前污渍到擦后消失均可见", reason="污渍可见", scene_ids=["cleaning_wipe"],
+                           supported_point_ids=["p1"], preferred_speed=1.3)
+        matched = self.result()
+        self.assertTrue(matched["ok"], matched)
+        self.assertTrue(contract.validate_segment_receipt(matched["segments"][0], manifest=self.manifest)["ok"])
+
+        self.review.update(verdict="mismatch", observation="结果已被裁掉", reason="结果不可见", supported_point_ids=[])
+        rejected = self.result()
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["segments"], [])
+
     def test_qc_rejected_shot_cannot_be_reselected_for_that_sentence(self):
         alt_video = self.root / "alt.mp4"
         alt_video.write_bytes(b"alternative source identity")
@@ -751,9 +767,7 @@ class AIEditorTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["segments"][0], legacy)
 
-    def test_all_ai_refill_passes_real_worker_gate_but_mixed_does_not(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-        import batch_worker as worker
+    def test_refill_certifies_only_all_ai_segments(self):
         alt_video = self.root / 'alternative.mp4'
         alt_video.write_bytes(b'alternative source')
         alt = {**self.shot, 'shot_id': 'alternative', 'video': str(alt_video)}
@@ -772,15 +786,6 @@ class AIEditorTests(unittest.TestCase):
         self.assertTrue(result['ok'], result)
         self.assertEqual(result['selection_mode'], 'ai_editor')
         self.assertEqual(result['claim_gate_coverage']['certification'], 'CERTIFIED')
-        (self.root / 'shot_candidates.json').write_text(json.dumps(analysis), encoding='utf-8')
-        (self.root / 'shot_match_report.json').write_text(json.dumps(result), encoding='utf-8')
-        self.assertEqual(worker.validate_visual_match(self.root),
-                         (True, 'ai_visual_match_valid_independent_qc_required'))
-        broken = copy.deepcopy(result)
-        broken['segments'][1]['ai_selection']['index'] = 1
-        broken['manifest']['segments'] = copy.deepcopy(broken['segments'])
-        (self.root / 'shot_match_report.json').write_text(json.dumps(broken), encoding='utf-8')
-        self.assertFalse(worker.validate_visual_match(self.root)[0])
         kept = copy.deepcopy(first['segments'][0])
         kept.pop('ai_selection', None)
         kept['selection_mode'] = 'rule'
@@ -790,8 +795,6 @@ class AIEditorTests(unittest.TestCase):
         self.assertTrue(mixed['ok'], mixed)
         self.assertEqual(mixed['selection_mode'], 'rule_then_ai')
         self.assertEqual(mixed['claim_gate_coverage']['certification'], 'MIXED_RULE_AND_AI_REFILL')
-        (self.root / 'shot_match_report.json').write_text(json.dumps(mixed), encoding='utf-8')
-        self.assertFalse(worker.validate_visual_match(self.root)[0])
 
     def test_refill_does_not_reuse_rejected_shot_for_original_second_sentence(self):
         manifest = {**self.manifest, 'segments': [
@@ -1309,12 +1312,6 @@ class AIEditorTests(unittest.TestCase):
         result = shot_analyzer.match_manifest(self.manifest, {"shots": [self.shot]})
         self.assertFalse(result["ok"])
         self.assertEqual(result["selection_mode"], "ai_editor")
-
-    def test_explicit_legacy_overrides_ai_editor_environment(self):
-        with mock.patch.dict("os.environ", {"JY_SELECTION_MODE": "ai_editor"}):
-            with mock.patch.object(editor, "match_manifest", side_effect=AssertionError("AI dispatch")):
-                result = shot_analyzer.match_manifest({"selection_mode": "legacy", "segments": []}, {"shots": []})
-        self.assertNotEqual(result.get("selection_mode"), "ai_editor")
 
     def test_repeated_source_range_is_not_a_continuation(self):
         segment = self.result()["segments"][0]

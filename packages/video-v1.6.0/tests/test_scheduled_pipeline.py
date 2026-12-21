@@ -37,6 +37,22 @@ class ScheduledPipelineTests(unittest.TestCase):
             (target.parent / "eval" / "active_contract.json").write_text("{}")
         target.write_text(json.dumps(payload), encoding="utf-8")
 
+    def test_exhausted_recovery_is_not_scheduled_as_another_build(self):
+        from tools.queueing import contracts
+        base = {"message": "VISION_CALL_FAILED:DEADLINE_EXCEEDED", "resume_stage": "semantic_match"}
+        def receipt(failure):
+            return contracts.batch_result_contract("ERROR", task_id="offline", run_id="offline",
+                parent_run_id=None, pipeline_version="test", manifest_sha256="test", runtime={}, failures=[failure])
+        self.assertTrue(receipt(base)["retryable"])
+        stopped = receipt({**base, "stage_retry_exhausted": True})
+        self.assertFalse(stopped["retryable"])
+        task_dir = self.root / "record"
+        task_dir.mkdir()
+        (task_dir / "done.json").write_text(json.dumps({"status": "ERROR", **stopped}), encoding="utf-8")
+        stage, reason = scheduled._plan({"record_id": "record", "delivery_mode": "formal"}, self.root.resolve(), {})
+        self.assertIsNone(stage)
+        self.assertEqual(reason, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+
     def test_revised_copy_runs_in_its_own_root_and_retains_each_original_receipt(self):
         from tools.first_pass import revision
         for rid, state in (("finished", "OK"), ("partial", "PARTIAL")):
@@ -279,24 +295,19 @@ class ScheduledPipelineTests(unittest.TestCase):
         self.assertEqual(first["status"], "ERROR")
         self.assertEqual(second["tasks"][0]["reason"], "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
 
-    def test_changed_task_cannot_reset_attempt_budget(self):
-        self.queue_tasks([{"record_id": "new", "script": "first"}])
-        scheduled.run_once(self.queue, self.work, dispatcher=lambda *a, **k: [{"record_id": "new"}])
-        self.queue_tasks([{"record_id": "new", "script": "changed"}])
-        result = scheduled.run_once(self.queue, self.work,
-            dispatcher=lambda *a, **k: self.fail("changed task was regenerated"))
-        self.assertEqual(result["tasks"][0]["reason"], "TASK_INPUT_CHANGED_REQUIRES_RESET")
-
-    def test_record_case_change_cannot_reset_attempt_budget_across_ticks(self):
-        self.queue_tasks([{"record_id": "MiXeD"}])
-        scheduled.run_once(self.queue, self.work, dispatcher=lambda *a, **k: [{"record_id": "MiXeD"}])
-        self.queue_tasks([{"record_id": "MIXED"}])
-        result = scheduled.run_once(self.queue, self.work,
-            dispatcher=lambda *a, **k: self.fail("case change bypassed frozen input"))
-        self.assertEqual(result["tasks"][0]["reason"], "TASK_INPUT_CHANGED_REQUIRES_RESET")
-        records = json.loads((self.work / "pipeline_state.json").read_text())["records"]
-        self.assertEqual(list(records), ["mixed"])
-        self.assertEqual(records["mixed"]["build_attempts"], 1)
+    def test_input_or_case_change_cannot_reset_attempt_budget(self):
+        for field, changed in (("script", "revised"), ("record_id", "MIXED")):
+            with self.subTest(field=field):
+                work = self.work / field
+                task = {"record_id": "MiXeD", "script": "first"}
+                self.queue_tasks([task])
+                scheduled.run_once(self.queue, work, dispatcher=lambda *a, **k: [{"record_id": "MiXeD"}])
+                self.queue_tasks([{**task, field: changed}])
+                result = scheduled.run_once(self.queue, work, dispatcher=lambda *a, **k: self.fail("attempt reset"))
+                self.assertEqual(result["tasks"][0]["reason"], "TASK_INPUT_CHANGED_REQUIRES_RESET")
+                records = json.loads((work / "pipeline_state.json").read_text())["records"]
+                self.assertEqual(list(records), ["mixed"])
+                self.assertEqual(records["mixed"]["build_attempts"], 1)
 
     def test_invalid_queue_or_state_refuses_all_dispatch(self):
         self.queue_tasks({"tasks": "invalid"})

@@ -44,9 +44,6 @@ class VramTests(unittest.TestCase):
             self.assertTrue(gpu_runtime.vram_ok())
             self.assertTrue(gpu_runtime.vram_ok())
         self.assertEqual(run.call_count, 1)
-        args = run.call_args[0][0]
-        self.assertEqual(args[0], "nvidia-smi")
-        self.assertEqual(run.call_args[1]["timeout"], 5)
 
     def test_missing_or_garbled_nvidia_smi_allows_gpu(self):
         with mock.patch.object(gpu_runtime.subprocess, "run", side_effect=FileNotFoundError):
@@ -306,14 +303,13 @@ class DecodeRouteTests(unittest.TestCase):
         with mock.patch.object(gpu_runtime, "probe_video_codec", return_value=codec):
             return gpu_runtime.decode_route(cmd)
 
-    def test_hevc_and_unknown_codecs_keep_gpu_attempt(self):
-        for codec in ("hevc", None):
+    def test_decode_routing_respects_codec_filter(self):
+        cmd = ["ffmpeg", "-i", "a.mov", "-f", "null", "-"]
+        for codec, route in (("hevc", None), (None, None), ("h264", "codec_cpu")):
             with self.subTest(codec=codec):
-                self.assertIsNone(self._route(["ffmpeg", "-i", "a.mov", "-f", "null", "-"], codec))
-
-    def test_h264_goes_to_cpu_when_codecs_narrowed(self):
-        self.assertEqual(self._route(["ffmpeg", "-i", "a.mp4", "-f", "null", "-"], "h264"),
-                         "codec_cpu")
+                self.assertEqual(self._route(cmd, codec), route)
+        with mock.patch.dict(os.environ, {"JY_GPU_DECODE_CODECS": "*"}):
+            self.assertIsNone(self._route(cmd, "h264"))
 
     def test_single_frame_defaults_to_gpu_unless_disabled(self):
         cmd = ["ffmpeg", "-ss", "1", "-i", "a.mov", "-frames:v", "1", "o.jpg"]
@@ -331,10 +327,6 @@ class DecodeRouteTests(unittest.TestCase):
                 ["ffmpeg", "-i", "a.mp4", "-f", "null", "-"], "h264"))
             self.assertIsNone(self._route(
                 ["ffmpeg", "-ss", "1", "-i", "a.mov", "-frames:v", "1", "o.jpg"], "hevc"))
-
-    def test_wildcard_allows_all_codecs(self):
-        with mock.patch.dict(os.environ, {"JY_GPU_DECODE_CODECS": "*"}):
-            self.assertIsNone(self._route(["ffmpeg", "-i", "a.mp4", "-f", "null", "-"], "h264"))
 
     def test_routed_decode_runs_once_on_cpu_and_is_counted(self):
         calls = []

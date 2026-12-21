@@ -33,21 +33,11 @@ class NonVideoSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "picture.MOV"
             Image.new("RGB", (90, 160), "red").save(path, format="JPEG")
-            self.assertTrue(shot_analyzer._decodable_single_image(path))
-            path.write_bytes(path.read_bytes()[:300])
-            self.assertFalse(shot_analyzer._decodable_single_image(path))
             with mock.patch.object(shot_analyzer.subprocess, "run", return_value=_probe(JPEG_AS_MOV)):
+                result = shot_analyzer.classify_non_video_source(path, ffprobe="ffprobe")
+                self.assertEqual(result["reason"], "still_image")
+                path.write_bytes(path.read_bytes()[:300])
                 self.assertIsNone(shot_analyzer.classify_non_video_source(path, ffprobe="ffprobe"))
-
-    def test_jpeg_thumbnail_named_mov_is_still_image(self):
-        result = self.classify(JPEG_AS_MOV)
-        self.assertEqual(result["reason"], "still_image")
-        self.assertEqual(result["format_name"], "jpeg_pipe")
-
-    def test_damaged_mjpeg_movie_header_stays_blocking(self):
-        payload = {"streams": [{"codec_type": "video", "codec_name": "mjpeg", "width": 90, "height": 160}],
-                   "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}}
-        self.assertIsNone(self.classify(payload))
 
     def test_audio_only_file_has_no_video_stream(self):
         result = self.classify({"streams": [{"codec_type": "audio", "codec_name": "aac"}],
@@ -61,6 +51,8 @@ class NonVideoSourceTests(unittest.TestCase):
         self.assertIsNone(self.classify({"streams": [], "format": {}}))
         broken_video = {"streams": [{"codec_type": "video", "codec_name": "hevc"}],
                         "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}}
+        self.assertIsNone(self.classify(broken_video))
+        broken_video["streams"][0]["codec_name"] = "mjpeg"
         self.assertIsNone(self.classify(broken_video))
         motion_jpeg = {"streams": [{"codec_type": "video", "codec_name": "mjpeg", "nb_frames": "120",
                                     "duration": "4.0"}], "format": {"format_name": "avi", "duration": "4.0"}}

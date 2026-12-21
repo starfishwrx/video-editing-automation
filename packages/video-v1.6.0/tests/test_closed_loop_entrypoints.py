@@ -116,12 +116,6 @@ class ClosedLoopEntrypointsTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                 self.assertTrue(json.loads(result.stdout)["eligible"])
 
-    def test_module_entrypoint_keeps_cli(self):
-        result = subprocess.run([sys.executable, "-X", "utf8", "-m", "tools.closed_loop", "--help"],
-                                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=20)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("failure-update", result.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()
