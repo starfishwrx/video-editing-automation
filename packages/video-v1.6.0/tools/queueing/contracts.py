@@ -3,16 +3,6 @@ from __future__ import annotations
 import pathlib
 import re
 
-TRANSIENT_BUILD_MARKERS = (
-    "402", "502", "503", "429", "Too Many Requests", "temporarily unavailable",
-    "Insufficient Balance", "timed out", "SHOT_ANALYSIS_PENDING",
-    "VISION_CALL_FAILED", "SHOT_MATCH_BLOCKED", "Connection reset",
-    "VISION_JSON_INVALID",
-    "Connection refused", "could not resolve host", "network",
-    "vision analysis incomplete", "empty description",
-)
-
-
 def task_runtime_overrides(task: dict) -> dict:
     nested = task.get("manifest")
     if nested is None:
@@ -20,8 +10,7 @@ def task_runtime_overrides(task: dict) -> dict:
     if not isinstance(nested, dict):
         raise ValueError("INVALID_TASK_MANIFEST")
     result = {}
-    for key in ("selection_mode", "draft_backend", "subtitle_font_path", "max_absorb_demo_speed", "max_source_reuse",
-                "sentence_visual_approvals", "material_catalog_file", "allow_partial_selling_points"):
+    for key in ("draft_backend", "subtitle_font_path", "max_absorb_demo_speed", "sentence_visual_approvals"):
         value = task.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
             value = nested.get(key)
@@ -78,40 +67,6 @@ def meeting_bgm_spec(value: object, *, base_dir: pathlib.Path | None = None) -> 
         target = pathlib.Path(str(result["path"])).expanduser()
         result["path"] = str((target if target.is_absolute() else base_dir / target).resolve())
     return result
-
-
-def safe_manifest_stem(name: str) -> str:
-    stem = re.sub(r"[\\/:*?\"<>|\r\n\t]+", "_", str(name)).strip(" .")
-    return stem or "draft"
-
-
-def is_reusable_analysis_row(row: object) -> bool:
-    if not isinstance(row, dict) or row.get("excluded_from_pool") is True:
-        return False
-    empty_rejection = (row.get("visual_observation_complete") is True
-                       and row.get("action_complete") is False
-                       and row.get("status") == "pending_analysis"
-                       and row.get("evidence_tags") == [])
-    observation = (row.get("material_protocol") == "material-observations-v1"
-                   and row.get("visual_observation_complete") is True
-                   and row.get("status") == "ready_for_matching")
-    if not (str(row.get("description") or "").strip()
-            and row.get("visual_tags") and (observation or row.get("evidence_tags") or empty_rejection)):
-        return False
-    try:
-        return float(row.get("analysis_confidence") or 0) > 0
-    except (TypeError, ValueError):
-        return False
-
-
-def parallel_pair_safe(left: dict, right: dict) -> bool:
-    left_title = str(left.get("title") or left.get("record_id") or "").strip().casefold()
-    right_title = str(right.get("title") or right.get("record_id") or "").strip().casefold()
-    left_material = str(left.get("material_dir") or "").strip().casefold()
-    right_material = str(right.get("material_dir") or "").strip().casefold()
-    return bool(left_title and right_title and left_title != right_title
-                and left_material and right_material
-                and left_material != right_material)
 
 
 def batch_result_contract(status: str, *, pipeline_version: str, run_id: str, failures: list[dict] | None = None,
@@ -216,45 +171,6 @@ def batch_result_contract(status: str, *, pipeline_version: str, run_id: str, fa
         "runtime": runtime,
         "task_log": task_log,
         "resume_stage": first.get("resume_stage") if retryable else None,
-    }
-
-
-def classify_build_failure(text: str, *, transient_markers=TRANSIENT_BUILD_MARKERS) -> dict:
-    blob = text or ""
-    lower_blob = blob.lower()
-    hits = [m for m in transient_markers if m.lower() in lower_blob]
-    transient_signals = (
-        "502", "503", "429", "too many requests", "temporarily unavailable",
-        "timed out", "timeout", "connection reset", "connection refused",
-        "could not resolve host", "network", "provider unavailable",
-        "deadline_exceeded", "request_timeout", "connect_timeout",
-    )
-    transient = any(marker in lower_blob for marker in transient_signals)
-    credential_or_input_block = any(marker in lower_blob for marker in (
-        "credential", "unauthorized", "forbidden", "invalid api key",
-        "insufficient balance", "401", "403", "invalid path", "path not found",
-        "file not found", "no such file", "encoding error", "unicode decode",
-    ))
-    material_duration_block = any(marker in lower_blob for marker in (
-        "material_duration_", "material_geometry_requires_reanalysis",
-        "material_source_changed_during_preparation", "material_source_missing"))
-    deterministic_block = material_duration_block or any(marker.lower() in lower_blob for marker in (
-        "VISUAL_MATCH_BLOCKED", "SHOT_MATCH_BLOCKED", "AUDIO_VIDEO_MISMATCH",
-        "TASK_BUDGET", "Invalid argument", "INVALID_ARGUMENT",
-        "DESKTOP_IMPORT_BLOCKED", "DRAFT_INVALID", "VOICE_SELECTION_REQUIRED",
-        "BGM_REQUIRED", "SENTENCE_PLAN_REVIEW_REQUIRED",
-        "SELECTION_STAGE_RETRY_EXHAUSTED", "SELECTION_RECOVERY_INPUT_CHANGED",
-        "FIXED_NARRATION_", "SELECTION_AUDIO_CHANGED", "SELECTION_RECOVERY_AUDIO_CHANGED",
-        "SELECTION_RECOVERY_BGM_", "BGM_CHANGED_DURING_", "BGM_SOURCE_AUDIO_INVALID", "MATERIAL_SOURCE_LIST_", "FILE_CHANGED_DURING_HASH",
-    )) or credential_or_input_block or ("vision_call_failed" in lower_blob and not transient)
-    vision_hard = ("draft_visual_qc_blocked" in lower_blob) or (
-        "no auditable visual top1" in lower_blob) or (
-        "visual_match_blocked" in lower_blob and not hits)
-    return {
-        "transient": bool(hits and transient and not credential_or_input_block and not material_duration_block),
-        "vision_hard": vision_hard,
-        "deterministic_block": deterministic_block,
-        "markers": hits,
     }
 
 

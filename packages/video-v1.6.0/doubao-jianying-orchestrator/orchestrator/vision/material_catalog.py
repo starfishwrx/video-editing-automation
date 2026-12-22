@@ -1,5 +1,3 @@
-from .. import ai_editor_contract
-
 PROTOCOL = "material-observations-v1"
 
 INSTRUCTIONS = """按编号和素材时间观察每个镜头。逐条记录能看见的主体、机位、景别、手势、动作变化及可见结果。
@@ -10,8 +8,6 @@ action_segments（每项为原片秒数 start、end、action、result）、confi
 
 
 def inputs(manifest):
-    if ai_editor_contract.selection_mode(manifest) != "ai_editor":
-        return manifest
     fields = ("product", "product_key", "product_id", "brand", "sku", "category",
               "material_sources", "videos", "record_id")
     result = {k: manifest[k] for k in fields if k in manifest}

@@ -145,7 +145,8 @@ class VisualQcDeliveryContractTests(unittest.TestCase):
                 mock.patch.object(worker, "DRAFTS", self.drafts), \
                 mock.patch.object(worker, "SKIP_SHIP", True), \
                 mock.patch.object(worker, "run_post_draft_qc", return_value={"status": "PASS", "output": "qc.json"}) as review, \
-                mock.patch.object(worker, "run_build", side_effect=AssertionError("unexpected rebuild")):
+                mock.patch("tools.workflow.catalog_intake._write_draft", side_effect=AssertionError("unexpected rebuild")), \
+                mock.patch("tools.edit_plan._speech", side_effect=AssertionError("unexpected synthesis")):
             result = worker.resume_task_qc(self.task)
         self.assertEqual(review.call_count, 1)
         self.assertEqual(result["resume_stage"], "delivery")

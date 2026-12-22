@@ -5,14 +5,10 @@ Labels are evaluation data only. They never override formal evidence gates.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -123,134 +119,6 @@ def collect(raw: dict, binding: dict, ledger: Path, *, source_hashes=None, resol
             'reviews': rows, 'production_rules_modified': False}
 
 
-def freeze(contract_path: Path, manifest_path: Path, analysis_path: Path,
-           semantic_path: Path, timing_path: Path, output: Path,
-           draft_paths: list[Path] | None = None) -> dict:
-    contract = pe.read(contract_path)
-    pe.verify_contract(contract)
-    paths = {'manifest': manifest_path, 'analysis': analysis_path,
-             'semantic': semantic_path, 'timing': timing_path}
-    bundle = {'schema_version': 1, 'task_id': contract['task_id'], 'run_id': contract['run_id'],
-              'task_sha256': contract['task_sha256'],
-              'contract_hash': contract['contract_hash'],
-              'output_sha256': pe.output_identity(draft_paths)['sha256'] if draft_paths else None,
-              'source_identity': contract['inputs'],
-              'inputs': {name: pe.read(path) for name, path in paths.items()},
-              'input_refs': {name: {'path': str(path.absolute()), 'sha256': pe.file_hash(path)}
-                             for name, path in paths.items()},
-              'scope': 'deterministic selector only; historical observations and semantic responses fixed'}
-    bundle['frozen_sha256'] = pe.digest(bundle)
-    pe.write_once(output, bundle)
-    return {'status': 'SELECTOR_INPUT_FROZEN', 'path': str(output), 'frozen_sha256': bundle['frozen_sha256']}
-
-
-def _verify_frozen(bundle: dict) -> None:
-    body = dict(bundle)
-    supplied = body.pop('frozen_sha256', None)
-    if supplied != pe.digest(body):
-        raise ValueError('FROZEN_INPUT_HASH_MISMATCH')
-    for source in bundle['source_identity']:
-        _sha(source['sha256'])
-    _sha(bundle.get('task_sha256'))
-    _sha(bundle.get('output_sha256'))
-    for ref in bundle.get('input_refs', {}).values():
-        path = Path(ref['path'])
-        if not path.is_file() or pe.file_hash(path) != ref.get('sha256'):
-            raise ValueError('FROZEN_INPUT_SOURCE_DRIFT')
-
-
-def _normalized_path(value: str) -> str:
-    return str(value).replace('\\', '/').casefold()
-
-
-def replay(bundle: dict, skill_root: Path) -> dict:
-    _verify_frozen(bundle)
-    skill_root = skill_root.resolve()
-    package_root = skill_root.parent
-    inputs = [package_root / 'VERSION', package_root / 'WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json']
-    files = sorted(path for path in (skill_root / 'orchestrator').rglob('*.py') if '__pycache__' not in path.parts)
-    files.extend(path for path in inputs if path.is_file())
-    if not files:
-        raise ValueError('SELECTOR_PACKAGE_MISSING')
-    package_hash = pe.digest([{'path': path.relative_to(package_root).as_posix(), 'sha256': pe.file_hash(path)}
-                              for path in files])
-    with tempfile.TemporaryDirectory(prefix='sentence-replay-') as temporary:
-        temporary_path = Path(temporary)
-        payload_path = temporary_path / 'input.json'
-        output_path = temporary_path / 'result.json'
-        pe.write_once(payload_path, {'bundle': bundle, 'skill_root': str(skill_root),
-                                    'temporary': str(temporary_path), 'output': str(output_path)})
-        worker = r'''import json, os, sys
-from pathlib import Path
-payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-tmp = Path(payload["temporary"]).resolve()
-media = {".mp4", ".mov", ".m4v", ".mkv", ".avi", ".wav", ".mp3", ".m4a", ".png", ".jpg", ".jpeg"}
-def inside(path):
-    try: Path(path).resolve().relative_to(tmp); return True
-    except (ValueError, OSError, TypeError): return False
-def guard(event, args):
-    if event == "open":
-        path = args[0]
-        if isinstance(path, (str, bytes, os.PathLike)):
-            path = os.fsdecode(path)
-            mode = args[1] if len(args) > 1 else "r"
-            flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
-            writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or bool(flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND))
-            if writing and not inside(path): raise RuntimeError("REPLAY_WRITE_OUTSIDE_TEMP_BLOCKED")
-            if not writing and Path(path).suffix.lower() in media: raise RuntimeError("REPLAY_MEDIA_ACCESS_BLOCKED")
-    if event in {"subprocess.Popen", "os.system", "socket.connect", "socket.bind", "socket.sendto"}:
-        raise RuntimeError("REPLAY_EXTERNAL_SIDE_EFFECT_BLOCKED:" + event)
-    if event in {"os.remove", "os.unlink", "os.mkdir", "os.rmdir", "os.chmod", "os.chown", "os.truncate"} and args and not inside(args[0]):
-        raise RuntimeError("REPLAY_WRITE_OUTSIDE_TEMP_BLOCKED")
-    if event in {"os.rename", "os.replace"} and any(not inside(x) for x in args[:2]):
-        raise RuntimeError("REPLAY_WRITE_OUTSIDE_TEMP_BLOCKED")
-sys.addaudithook(guard)
-sys.path.insert(0, payload["skill_root"])
-from orchestrator import shot_analyzer
-bundle = payload["bundle"]
-manifest, analysis = bundle["inputs"]["manifest"], bundle["inputs"]["analysis"]
-if manifest.get("selection_mode") != "ai_editor":
-    analysis["semantic_matches"] = bundle["inputs"]["semantic"].get("matches", [])
-ledger = tmp / "empty-usage.json"
-ledger.write_text(json.dumps({"schema":"shot-usage-v1","shots":{},"drafts":{}}), encoding="utf-8")
-if manifest.get("selection_mode") != "ai_editor":
-    manifest["usage_ledger_path"] = str(ledger)
-result = shot_analyzer.match_manifest(manifest, analysis, topk=int(manifest.get("shot_topk",3) or 3), auto_accept_top1=bool(manifest.get("auto_accept_top1",True)), narration_timing=bundle["inputs"]["timing"])
-Path(payload["output"]).write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-'''
-        env = os.environ.copy()
-        env['PYTHONDONTWRITEBYTECODE'] = '1'
-        completed = subprocess.run([sys.executable, '-I', '-B', '-c', worker, str(payload_path)],
-                                   cwd=temporary_path, env=env, capture_output=True, text=True, timeout=90)
-        if completed.returncode:
-            raise ValueError('OFFLINE_REPLAY_FAILED:' + (completed.stderr[-2000:] or str(completed.returncode)))
-        result = pe.read(output_path)
-    sources = {_normalized_path(row['path']): row['sha256'] for row in bundle['source_identity']}
-    available = list(result.get('segments') or [])
-    rows = []
-    for recommendation in result.get('recommendations') or []:
-        text, index = recommendation.get('text'), recommendation['index']
-        position = next((p for p, segment in enumerate(available) if segment.get('text') == text), None)
-        segment = available.pop(position) if position is not None else {}
-        pending = [item for item in result.get('pending_items') or [] if item.get('index') == index]
-        window = segment.get('window_solution') or {}
-        start = round(float(window.get('source_start', segment.get('source_start', 0))) * 1_000_000)
-        end = round(float(window.get('source_end', segment.get('source_end', 0))) * 1_000_000)
-        duration = max(0, end - start)
-        rows.append({'index': index, 'text': text, 'shot_id': segment.get('temporary_shot_id'),
-                     'source_sha256': sources.get(_normalized_path(segment.get('video', ''))),
-                     'source_window_us': {'start': int(start), 'duration': int(duration)},
-                     'blocked': bool(pending or segment.get('formal_rejected') or not segment or segment.get('visual_missing')),
-                     'pending': pending, 'multi_shot': bool(segment.get('multi_shot'))})
-    receipt = {'schema_version': 1, 'task_id': bundle['task_id'], 'run_id': bundle['run_id'],
-            'contract_hash': bundle['contract_hash'], 'task_sha256': bundle['task_sha256'],
-            'output_sha256': bundle['output_sha256'], 'frozen_sha256': bundle['frozen_sha256'],
-            'package_sha256': package_hash, 'rows': rows,
-            'scope': bundle['scope'], 'scene_planning_applied': False, 'empty_usage_ledger': True}
-    receipt['result_sha256'] = pe.digest(receipt)
-    return receipt
-
-
 def _matches(choice: dict, allowed: dict, *, reject=False) -> bool:
     if choice.get('multi_shot') or any(choice.get(key) != allowed.get(key) for key in ('shot_id', 'source_sha256')):
         return False
@@ -320,14 +188,6 @@ def main() -> int:
     collect_parser.add_argument('--ledger', type=Path, required=True)
     collect_parser.add_argument('--draft', type=Path, action='append', required=True,
                                 help='actual output draft directories, repeated for multi-draft output')
-    frozen = sub.add_parser('freeze')
-    for name in ('contract', 'manifest', 'analysis', 'semantic', 'timing', 'output'):
-        frozen.add_argument('--' + name, type=Path, required=True)
-    frozen.add_argument('--draft', type=Path, action='append', required=True,
-                        help='actual output draft directory, repeated for multi-draft output')
-    replay_parser = sub.add_parser('replay')
-    for name in ('frozen', 'skill-root', 'output'):
-        replay_parser.add_argument('--' + name, type=Path, required=True)
     compare = sub.add_parser('compare')
     for name in ('ledger', 'baseline', 'current', 'output'):
         compare.add_argument('--' + name, type=Path, required=True)
@@ -344,12 +204,6 @@ def main() -> int:
         result = collect(raw, binding, args.ledger,
                          source_hashes={row['sha256'] for row in contract['inputs']},
                          script_text=str(task.get('script') or ''))
-    elif args.command == 'freeze':
-        result = freeze(args.contract, args.manifest, args.analysis, args.semantic,
-                        args.timing, args.output, draft_paths=args.draft)
-    elif args.command == 'replay':
-        result = replay(pe.read(args.frozen), args.skill_root)
-        pe.write_once(args.output, result)
     else:
         baseline, current = pe.read(args.baseline), pe.read(args.current)
         for receipt in (baseline, current):

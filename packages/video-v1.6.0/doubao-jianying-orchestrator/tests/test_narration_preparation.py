@@ -15,8 +15,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.audio import narration_preparation as prep, voice_tts
 from orchestrator.policy.production_parameters import silence_edges, gap_errors
-from orchestrator import cli, engine, task_log
-from orchestrator.application import recovery_audio
+from orchestrator import cli, task_log
+
 from orchestrator.runtime.file_safety import content_identity
 from orchestrator.runtime.platform_env import find_ffmpeg
 
@@ -63,24 +63,6 @@ class NarrationBoundaryUnitTests(unittest.TestCase):
                 self.assertEqual((r['terminal_state'],r['failure_class'],r['next_action']),('BLOCKED',kind,action))
                 self.assertFalse(r['retryable']);self.assertFalse(r['safe_to_continue'])
 
-    def test_paper_gate_rejects_empty_missing_silent_and_real_gap(self):
-        with tempfile.TemporaryDirectory() as td:
-            e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-            e.m={'category':'zhipin'};e.report_dir=Path(td);e.ffmpeg='fake'
-            self.assertEqual(e._narration_gap_gate([])['status'],'NARRATION_GAP_UNVERIFIED')
-            c=engine.Clip('v',0,1,text='voice',audio_mode='tts')
-            self.assertEqual(e._narration_gap_gate([c])['status'],'NARRATION_GAP_UNVERIFIED')
-            c.tts_path='voice.wav';c.raw_index=0
-            d=engine.Clip('v',0,1,audio_mode='tts',tts_path='other.wav',raw_index=1,start_us=1000000)
-            with patch('orchestrator.policy.production_parameters.silence_edges',return_value={
-                    'leading_s':.1,'trailing_s':.1,'all_silent':False}):
-                self.assertIsNone(e._narration_gap_gate([c,d]))
-            with patch('orchestrator.policy.production_parameters.silence_edges',return_value={
-                    'leading_s':.2,'trailing_s':.2,'all_silent':False}):
-                self.assertEqual(e._narration_gap_gate([c,d])['status'],'NARRATION_GAP_EXCEEDED')
-            with patch('orchestrator.policy.production_parameters.silence_edges',return_value={'all_silent':True}):
-                self.assertEqual(e._narration_gap_gate([c])['status'],'NARRATION_AUDIO_UNVERIFIED')
-            e.m={'category':'weipin'};self.assertIsNone(e._narration_gap_gate([c,d]))
 
     def test_derivative_identity_distinguishes_exact_tempo_threshold_and_source_bytes(self):
         with tempfile.TemporaryDirectory() as td:
@@ -190,15 +172,6 @@ class NarrationMediaTests(unittest.TestCase):
         self.assertEqual(rows[0]['output'],rows[1]['output'])
         self.assertIsNotNone(prep.prepared(rows[0]['path'],prep.settings({'enabled':False})))
 
-    def test_final_gain_and_duration_are_reused_by_writer_without_second_normalization(self):
-        src=self.root/'source.wav';make_wave(src)
-        r=self.prepare(src)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m={'category':'zhipin'};e.report_dir=self.root;e.ffmpeg=self.ffmpeg;e.ffprobe=self.ffprobe
-        c=engine.Clip('v',0,r['duration_us']/1e6,text='voice',tts_path=r['path'])
-        with patch.object(engine.audio_loudness,'normalize_narration',side_effect=AssertionError('double normalization')):
-            self.assertEqual(e._normalize_narrations([c]),{r['path']:r['path']})
-        self.assertEqual(content_identity(r['path']),r['output'])
 
     def test_pre_synthesis_measures_final_audio_and_checks_it_before_matching(self):
         src=self.root/'source.wav';make_wave(src)
@@ -216,34 +189,6 @@ class NarrationMediaTests(unittest.TestCase):
             with self.assertRaisesRegex(prep.NarrationError,'PREPARATION_FAILED'):
                 cli._pre_synthesize_narration({'category':'zhipin','script':'第一句。'},self.root,None)
 
-    def test_recovery_binds_exact_frozen_audio_and_never_calls_tts_or_edge_repair(self):
-        src=self.root/'frozen.wav';make_wave(src);identity=content_identity(src)
-        rows=[{'key':'s1','index':1,'text':'原句','tts_path':str(src),'audio_duration_us':860000,'timing_certainty':'audio'}]
-        timing=self.root/'timing.json';timing.write_text(json.dumps({'rows':rows}),encoding='utf-8')
-        manifest={'category':'zhipin','narration_timing_file':str(timing),'segments':[{'text':'原句'}]}
-        with patch.object(voice_tts,'generate_batch',side_effect=AssertionError('new TTS')), \
-                patch.object(prep,'prepare',side_effect=AssertionError('changed frozen length')):
-            bound=recovery_audio.bind(manifest)
-        self.assertEqual(bound['segments'][0]['audio'],str(src.resolve()))
-        self.assertEqual(bound['segments'][0]['audio_duration_us'],860000)
-        self.assertEqual(content_identity(src),identity)
-
-    def test_retained_tts_preflight_and_writer_use_same_fixed_length_final_file(self):
-        src=self.root/'retained.wav';make_wave(src,head=.03,tail=.03);before=content_identity(src)
-        manifest={'category':'zhipin','retained_tts_audio':[str(src)],
-                  'segments':[{'text':'原句','audio':str(src),'audio_mode':'file'}]}
-        with patch.object(voice_tts,'generate_batch',side_effect=AssertionError('new synthesis')):
-            timing=cli._pre_synthesize_narration(manifest,self.root,None)
-        final=timing['rows'][0]['tts_path']
-        record=manifest['_paper_fixed_narrations'][str(src.resolve())]
-        self.assertEqual(record['trim_start_samples']+record['trim_end_samples'],0)
-        self.assertEqual(record['duration_us'],660000)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m=manifest;e.report_dir=self.root;e.ffmpeg=self.ffmpeg;e.ffprobe=self.ffprobe
-        c=engine.Clip('v',0,.66,audio_mode='file',audio=str(src),text='原句')
-        with patch.object(engine.audio_loudness,'normalize_narration',side_effect=AssertionError('different audio')):
-            self.assertEqual(e._normalize_narrations([c])[str(src)],final)
-        self.assertEqual(before,content_identity(src))
 
     def test_probe_environment_failure_is_not_reported_as_replan_narration(self):
         src=self.root/'valid.wav';make_wave(src)
@@ -254,13 +199,6 @@ class NarrationMediaTests(unittest.TestCase):
         self.assertEqual(result['status'],'NARRATION_GAP_UNVERIFIED')
         self.assertEqual(result['next_action'],'fix_environment')
 
-    def test_writer_rejects_audio_changed_after_final_gate(self):
-        src=self.root/'source.wav';make_wave(src)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e._paper_audio_overrides={str(src):str(src)}
-        e._paper_audio_signatures={str(src):content_identity(src)}
-        src.write_bytes(b'changed')
-        with self.assertRaisesRegex(ValueError,'CHANGED_AFTER_GAP_GATE'):e._normalize_narrations([])
 
     def test_ffprobe_failure_chain_stops_before_selection_with_environment_action(self):
         src=self.root/'source.wav';make_wave(src)
@@ -274,21 +212,6 @@ class NarrationMediaTests(unittest.TestCase):
                          ('NARRATION_GAP_UNVERIFIED','environment','fix_environment'))
         self.assertFalse(r['safe_to_continue'])
 
-    def test_retained_prepared_audio_reuses_saved_edge_policy_without_processing(self):
-        src=self.root/'source.wav';make_wave(src)
-        record=self.prepare(src)
-        final=record['path'];identity=content_identity(final)
-        manifest={'category':'zhipin','retained_tts_audio':[final],
-                  'segments':[{'text':'原句','audio':final,'audio_mode':'file'}]}
-        with patch.object(engine.audio_loudness,'normalize_narration',side_effect=AssertionError('repeat gain')):
-            timing=cli._pre_synthesize_narration(manifest,self.root,None)
-        self.assertEqual(timing['rows'][0]['tts_path'],final)
-        self.assertEqual(content_identity(final),identity)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m=manifest;e.report_dir=self.root;e.ffmpeg=self.ffmpeg;e.ffprobe=self.ffprobe
-        c=engine.Clip('v',0,record['duration_us']/1e6,text='原句',audio_mode='file',audio=final)
-        with patch.object(engine.audio_loudness,'normalize_narration',side_effect=AssertionError('repeat gain')):
-            self.assertEqual(e._normalize_narrations([c]),{final:final})
 
     def test_retained_audio_with_gain_disabled_preserves_original_bytes_and_length(self):
         src=self.root/'source.wav';make_wave(src,head=.03,tail=.03)
@@ -300,69 +223,6 @@ class NarrationMediaTests(unittest.TestCase):
         self.assertEqual(timing['rows'][0]['tts_path'],str(src))
         self.assertEqual(timing['rows'][0]['audio_duration_us'],660000)
         self.assertEqual(content_identity(src),identity)
-
-    def test_engine_uses_frozen_audio_for_all_parent_slices_without_tts(self):
-        src=self.root/'frozen.wav';make_wave(src,head=.03,tail=.03)
-        timing=self.root/'timing.json';timing.write_text(json.dumps({'rows':[
-            {'key':'s1','index':1,'text':'原句','tts_path':str(src),
-             'audio_duration_us':660000,'timing_certainty':'audio'}]}),encoding='utf-8')
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.logger=None;e.m={'category':'zhipin','narration_timing_file':str(timing),'segments':[{'text':'原句'}]}
-        clips=[engine.Clip('v',0,.33,text='原句',raw_index=i,parent_index=0)for i in range(2)]
-        with patch.object(voice_tts,'generate_batch',side_effect=AssertionError('recomputed frozen TTS')):
-            e.synthesize(clips,None)
-        self.assertEqual([c.audio for c in clips],[str(src.resolve())]*2)
-        self.assertTrue(all(c.audio_mode=='file' and c.tts_path is None for c in clips))
-
-    def test_direct_engine_tts_environment_failure_has_explicit_status(self):
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m={'category':'zhipin'};e.report_dir=self.root;e.profile=SimpleNamespace(tts_concurrency=1)
-        with patch.object(voice_tts,'generate_batch',side_effect=RuntimeError('ffmpeg missing')):
-            with self.assertRaises(prep.NarrationError) as error:
-                e.synthesize([engine.Clip('v',0,1,text='原句')],None)
-        self.assertEqual(error.exception.status,'NARRATION_PREPARATION_FAILED')
-
-    def test_silent_subslice_of_voiced_sentence_is_not_an_all_silent_sentence(self):
-        src=self.root/'split.wav';make_wave(src,head=.1,tail=0,speech=.5)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m={'category':'zhipin'};e.report_dir=self.root;e.ffmpeg=self.ffmpeg
-        clips=[engine.Clip('v',0,.1,text='原句',raw_index=0,parent_index=0,audio_mode='file',audio=str(src)),
-               engine.Clip('v',0,.5,text='原句',raw_index=1,parent_index=0,audio_mode='file',audio=str(src),start_us=100000)]
-        for clip in clips:
-            clip.multi_shot=True
-            clip.audio_clip_start_us=0
-        self.assertIsNone(e._narration_gap_gate(clips))
-        report=json.loads((self.root/'narration_gap_report.json').read_text())
-        self.assertTrue(report['rows'][0]['all_silent'])
-        self.assertFalse(report['rows'][1]['all_silent'])
-        self.assertEqual([row['sentence'] for row in report['rows']],[0,0])
-
-    def _split_boundary(self,side):
-        a=self.root/'a.wav';b=self.root/'b.wav'
-        make_wave(a,head=0,tail=.40 if side=='tail' else 0,speech=.4)
-        make_wave(b,head=.40 if side=='head' else 0,tail=0,speech=.4)
-        e=engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
-        e.m={'category':'zhipin'};e.report_dir=self.root;e.ffmpeg=self.ffmpeg
-        if side=='tail':
-            cuts=[(a,0,0,.50,0),(a,0,.50,.30,.50),(b,1,.80,.4,0)]
-        else:
-            cuts=[(a,0,0,.4,0),(b,1,.4,.30,0),(b,1,.70,.50,.30)]
-        clips=[]
-        for index,(path,parent,start,duration,offset) in enumerate(cuts):
-            c=engine.Clip('v',0,duration,text='A' if parent==0 else 'B',audio_mode='file',audio=str(path),
-                          raw_index=index,parent_index=parent,start_us=round(start*1e6))
-            c.multi_shot=True
-            c.audio_clip_start_us=round((start-offset)*1e6)
-            clips.append(c)
-        result=e._narration_gap_gate(clips)
-        self.assertEqual(result['status'],'NARRATION_GAP_EXCEEDED')
-        self.assertGreater(result['narration_gap']['issues'][0]['gap_frames'],10)
-        self.assertEqual(result['narration_gap']['max_gap_frames'],10)
-
-    def test_boundary_silence_across_multiple_sentence_slices_still_blocks(self):
-        for side in ("head", "tail"):
-            with self.subTest(side=side):
-                self._split_boundary(side)
 
 
 if __name__=='__main__':unittest.main()

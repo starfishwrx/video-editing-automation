@@ -6,16 +6,12 @@ import os
 import platform
 import shutil
 import sys
-import time
 from pathlib import Path
-from typing import Iterable
 
 from .platform_env import jianying_installation_report
 
 
 PROFILE_VERSION = 1
-MIN_SAFE_SOURCE_LIMIT = 13
-SOFT_MEMORY_LIMIT = 1024 * 1024 * 1024
 CRITICAL_MEMORY_LIMIT = 256 * 1024 * 1024
 
 
@@ -82,25 +78,6 @@ def load_profile(path: Path | None = None) -> dict | None:
         return None
 
 
-def save_profile(profile: dict, path: Path | None = None) -> Path:
-    target = Path(path or default_profile_path())
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
-    return target
-
-
-def create_profile(*, last_passing_count: int, storage_path: Path, samples: list[dict]) -> dict:
-    fingerprint = host_fingerprint(storage_path)
-    safe_limit = max(MIN_SAFE_SOURCE_LIMIT, int(last_passing_count * 0.8))
-    return {
-        "schema": PROFILE_VERSION,
-        "host": fingerprint,
-        "last_passing_count": int(last_passing_count),
-        "safe_source_limit": safe_limit,
-        "samples": samples,
-    }
-
-
 def profile_state(profile: dict | None, *, storage_path: Path) -> tuple[str, dict]:
     current = host_fingerprint(storage_path)
     if current["memory_available_bytes"] and current["memory_available_bytes"] < CRITICAL_MEMORY_LIMIT:
@@ -115,82 +92,3 @@ def profile_state(profile: dict | None, *, storage_path: Path) -> tuple[str, dic
     if saved_free and current_free < min(saved_free * 0.6, saved_free - 5 * 1024 ** 3):
         return "stale", current
     return "ready", current
-
-
-def resource_snapshot(storage_path: Path | None = None) -> dict:
-    total, available = _memory_bytes()
-    install = jianying_installation_report()
-    root = Path(storage_path or Path.home())
-    disk = shutil.disk_usage(root)
-    sample = {
-        "ts": time.time(),
-        "memory_total_bytes": total,
-        "memory_available_bytes": available,
-        "disk_free_bytes": disk.free,
-        "disk_total_bytes": disk.total,
-        "jianying_processes": install.get("running_processes", 0),
-        "jianying_version": install.get("version"),
-        "cpu_percent": None,
-        "process_rss_bytes": None,
-    }
-    try:
-        import psutil  # type: ignore
-        proc = psutil.Process(os.getpid())
-        sample["process_rss_bytes"] = proc.memory_info().rss
-        sample["cpu_percent"] = psutil.cpu_percent(interval=0.05)
-    except Exception:
-        pass
-    return sample
-
-
-def memory_pressure(storage_path: Path | None = None, *, minimum_bytes: int = CRITICAL_MEMORY_LIMIT) -> dict | None:
-    sample = resource_snapshot(storage_path)
-    available = sample["memory_available_bytes"]
-    if available and available < minimum_bytes:
-        return {"status": "SYSTEM_RESOURCE_PRESSURE", "available_memory_bytes": available,
-                "minimum_memory_bytes": minimum_bytes,
-                "message": "当前可用内存不足 256 MiB，为避免影响剪映编辑，任务已暂停。释放内存后重新运行即可。",
-                "sample": sample}
-    return None
-
-
-def summarize_sources(paths: Iterable[str | Path]) -> dict:
-    unique: list[Path] = []
-    seen: set[str] = set()
-    total_bytes = 0
-    for raw in paths:
-        path = Path(raw).resolve()
-        key = str(path)
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(path)
-        try:
-            total_bytes += path.stat().st_size
-        except OSError:
-            pass
-    return {"unique_source_count": len(unique), "total_bytes": total_bytes,
-            "paths": [str(p) for p in unique]}
-
-
-def admission_result(paths: Iterable[str | Path], *, storage_path: Path,
-                     profile_path: Path | None = None) -> tuple[dict | None, dict]:
-    summary = summarize_sources(paths)
-    profile = load_profile(profile_path)
-    state, host = profile_state(profile, storage_path=storage_path)
-    detail = {"sources": summary, "profile_state": state, "profile_path": str(profile_path or default_profile_path()),
-              "host": host, "profile": profile}
-    if state in {"missing", "stale"}:
-        return ({"status": "CAPACITY_CALIBRATION_REQUIRED",
-                 "message": "此电脑尚未完成容量校准，已停止生成以避免影响剪映。请先运行容量校准。",
-                 "source_count": summary["unique_source_count"], "profile_state": state}, detail)
-    if state == "resource_pressure":
-        return ({"status": "SYSTEM_RESOURCE_PRESSURE",
-                 "message": "当前可用内存不足 256 MiB，为避免影响剪映编辑，任务已暂停。释放内存后重新运行即可。",
-                 "source_count": summary["unique_source_count"]}, detail)
-    limit = int(profile.get("safe_source_limit", 0))
-    if summary["unique_source_count"] > limit:
-        return ({"status": "MATERIAL_BATCH_LIMIT_EXCEEDED",
-                 "message": f"本机当前最多处理 {limit} 段素材；本次输入 {summary['unique_source_count']} 段。请保留 {limit} 段以下后重新提交。",
-                 "source_count": summary["unique_source_count"], "safe_source_limit": limit}, detail)
-    return None, detail

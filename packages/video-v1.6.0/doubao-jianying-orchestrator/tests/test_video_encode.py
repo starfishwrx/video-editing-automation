@@ -4,13 +4,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator import video_encode
-from orchestrator.engine import OrchestrationEngine
+
 from test_video_decode import isolate_gpu_runtime
 
 
@@ -130,29 +129,6 @@ class EncoderSelectionTests(unittest.TestCase):
             self.assertIn("libx264", text)
             self.assertIn("CPU 回退", text)
             self.assertIn("h264_nvenc", text)
-
-    def test_placeholder_uses_shared_encoder(self):
-        events = []
-
-        def fake_run(ffmpeg, leading, output, trailing=None, timeout=None):
-            Path(output).write_bytes(b"mp4")
-            return "h264_nvenc", mock.Mock()
-
-        with tempfile.TemporaryDirectory() as raw:
-            stub = SimpleNamespace(
-                report_dir=Path(raw),
-                ffmpeg=Path("ffmpeg"),
-                m={"fps": 30},
-                _visual_missing_placeholder_s=0.0,
-                _fps=lambda: 30.0,
-                _event=lambda name, **fields: events.append((name, fields)),
-            )
-            with mock.patch("orchestrator.engine.run_h264_encode", side_effect=fake_run):
-                path = OrchestrationEngine._ensure_visual_missing_placeholder(stub, 1.0)
-            self.assertEqual(path.name, "visual_missing_placeholder.mp4")
-            self.assertGreater(path.stat().st_size, 0)
-            self.assertEqual(events[0][0], "visual_missing_placeholder_encoder")
-            self.assertEqual(events[0][1]["encoder"], "h264_nvenc")
 
 
 class WebmNormalizerTests(unittest.TestCase):

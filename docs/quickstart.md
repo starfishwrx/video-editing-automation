@@ -100,7 +100,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 `
 
 入口还会按任务配置在建稿或配音之前检查建稿环境、媒体工具及模型配置。根据运行结果、`work/pipeline_runs/` 与 `work/<record_id>/done.json` 处理阻断；草稿写出后独立视觉 QC 会读取实际草稿。预览仅保留本地，不会自动变成正式交付。真实剪映打开、编辑保存重开以及人工音画审阅仍需另外验收。
 
-`run.py analyze-shots` 和 `run.py build` 是诊断与嵌入用的底层命令，不单独构成从任务到独立质检和交付的完整入口。不要把只运行底层命令的结果当作整条流程验收。
+`run.py analyze-shots` 只用于点名单片诊断。新单使用 Windows 队列。仅运行抽帧命令无法取得正式验收结论。
 
 ## 5. 接入生产前
 

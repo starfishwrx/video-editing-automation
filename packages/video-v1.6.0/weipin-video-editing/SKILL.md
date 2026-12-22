@@ -41,5 +41,5 @@ description: 卫品短视频剪辑与返工。适用于卫品任务表及卫生�
 ## 可用资源
 
 - 选镜读取[卫品机器规则](../doubao-jianying-orchestrator/orchestrator/rules/weipin.json)。已有任务的音色、倍率按其冻结配置。旧场景模式的 1.2 倍配音及动作重新定窗记录见 `scene_rules_report.json` 和包根 `docs/WEIPIN_1.5.2_PITFALLS.md`。
-- 单独复核实验源窗可在包根运行 `uv run --locked python -m tools.weipin_experiment optimize --help`。`phase-template` 可复用审过的动作区间。以输出帧验证实际变速和组内承接。
+- 实验先在本单已确认的原片上定位倒水、吸收、按压和揭示结果的时间点。按本句要求选用完整片段，在实际切片中核验动作与结果。
 - 正常建稿从包根 `scripts/run_pipeline.ps1` 进入，已有稿件的中断恢复按[运行合同](../doubao-jianying-orchestrator/references/runtime_contract.md)。按需查阅[批量返工与长素材工程](../doubao-jianying-orchestrator/references/batch_rework.md)、[独立质检](../doubao-jianying-orchestrator/references/production_quality_and_lessons.md)及[分发读回](../doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。

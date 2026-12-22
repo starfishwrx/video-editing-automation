@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import copy
 import json
 import os
 import shutil
-from itertools import islice
 from pathlib import Path
 from typing import Callable
 
@@ -90,57 +88,6 @@ def _duration_protocol(ffprobe) -> str | None:
 
 def _duration_source_key(source, source_sha):
     return contract.digest([str(source), source_sha])
-
-
-def refresh_external_analysis(analysis: dict, base_dir: Path, *, ffprobe, ffmpeg) -> dict:
-    from ..runtime.runtime_policy import load_policy, media_slot
-    from . import evidence_store
-
-    shots = analysis.get("shots") or []
-    if not shots:
-        return analysis
-    if not ffprobe:
-        raise ValueError("MATERIAL_DURATION_PROBE_REQUIRED")
-    protocol = _duration_protocol(ffprobe)
-    refreshed = copy.deepcopy(analysis)
-    groups = {}
-    for row in refreshed["shots"]:
-        if not isinstance(row, dict) or not str(row.get("video") or "").strip():
-            raise ValueError("MATERIAL_SOURCE_MISSING")
-        source = Path(str(row["video"])).expanduser()
-        source = (source if source.is_absolute() else base_dir / source).resolve()
-        row["video"] = str(source)
-        groups.setdefault(source, []).append(row)
-    def refresh(group):
-        source, rows = group
-        with media_slot(timeout=600, cold_source=True) as handle:
-            if not handle.acquired:
-                raise TimeoutError("MEDIA_PREPARE_SLOT_TIMEOUT")
-            signature = contract.source_identity(source)
-            source_sha = evidence_store.identity(source)
-            key = _duration_source_key(source, source_sha) if protocol else None
-            probe = evidence_store.duration_probe(key, protocol) if key else None
-            confirmed = []
-            result = _refresh_duration({"analysis": {"shots": rows}}, source, signature,
-                                       ffprobe=ffprobe, ffmpeg=ffmpeg, probe=probe,
-                                       on_confirmed=confirmed.append if key else None)
-            if key and source_sha != evidence_store.identity(source):
-                raise ValueError("MATERIAL_SOURCE_CHANGED_DURING_PREPARATION")
-            if result is None:
-                raise ValueError(f"MATERIAL_GEOMETRY_REQUIRES_REANALYSIS:{source}")
-        if confirmed:
-            record_duration(key, confirmed[0])
-        return source_sha, result["analysis"]["shots"]
-
-    workers = min(len(groups), load_policy().source_prep_slots)
-    with evidence_store.duration_probe_writer(protocol) as record_duration:
-        results = _prepare_sources(list(groups.items()), refresh, workers)
-    for rows, (source_sha, updated_rows) in zip(groups.values(), results):
-        for row, updated in zip(rows, updated_rows):
-            row["prepared_source_sha256"] = source_sha
-            row.update({key: updated[key] for key in ("material_duration_us", "material_duration_source",
-                                                       "material_duration_confidence")})
-    return refreshed
 
 
 def _restore_product_observations(manifest, result, prior):
@@ -245,22 +192,6 @@ def _prepare_source(source: Path, *, manifest: dict, base_dir: Path, root: Path,
             if shared:
                 evidence_store.preparation(content, prep_policy, path)
     return signature, {**result, "prepared_source_sha256": content}, False
-
-
-def _prepare_sources(sources, prepare, workers):
-    if workers <= 1:
-        return [prepare(source) for source in sources]
-    jobs = iter(enumerate(sources))
-    results = [None] * len(sources)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = {pool.submit(prepare, source): i for i, source in islice(jobs, workers)}
-        while pending:
-            done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            for future in done:
-                results[pending.pop(future)] = future.result()
-            for i, source in islice(jobs, len(done)):
-                pending[pool.submit(prepare, source)] = i
-    return results
 
 
 def analyze_source(manifest: dict, base_dir: Path, report_dir: Path, *, ffmpeg=None,

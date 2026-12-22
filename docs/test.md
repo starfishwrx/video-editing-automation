@@ -2,19 +2,7 @@
 
 改动逐句选镜时，从活包根运行 `uv run --locked python -X utf8 -m unittest discover -s tests -p test_edit_plan.py -v`。清单绑定、窗口越界、实测音轨、修订和预览隔离需要保留行为验证。改动交付或共享输入合同时继续跑下方的全量验证。
 
-目标：让后续 agent 知道「什么算验证完成」，而不是只复制一条命令。
-
-2026-11-11 展示动作窗口增量：最终包级356项、编排器1623项全通过。新增回归覆盖入点/落点、跨句整体证据、父窗口与恢复预算、动态优先、真实裁切核验、动作QC事件隔离及同源修正独立试放。私有历史缓存完成默认建稿、诊断解码与示例动作对照，包含一次人工反馈的局部恢复；原配音/邻句/历史文件保持分别核验。模型阶段时间是采样估计，曾出现开盖结果误判，不把模型PASS或诊断渲染当作人工/正式交付验收。合同见[ADR0013](adr/0013-presentation-action-windows.md)。
-
-同步最新main后的完整Windows回归为包级361项、编排器1653项。最后的短窗候选许可对齐另跑展示39项、AI编辑85项、恢复63项、连续组70项；远端CI对最终提交全量复验。新增独立acceptance加载、定时worker展示组收据、冻结邻句、正向复看但时长仍无解、宽证据失败后的替代动作及≤2倍放置口径回归。
-
-商品变化主体合同收敛后，最终完整Windows回归为包级361项、编排器1655项。展示41项包含指点/相机运动拒绝、前后状态不变拒绝、v1/v2旧收据读取、新v3重裁及父类型/主体约束。语义字段仍由模型观察填写，结构化通过不代表实际动作通过；历史样例需对实际裁切补做画面对照。
-
-动态失败不得被可行静态候选提前覆盖的修复后，最终完整Windows回归为包级361项、编排器1656项；新增行为回归同时验证静态替代确实可行、动态原行未被静默替换且原失败交外层恢复。
-
-主动动态替换及逐句语义收据、Qwen纯文本JSON模式收敛后，完整Windows回归为包级361项、编排器1660项；架构检查通过。新增回归覆盖逐句备注/冻结、数量规格保守保护、已有本句像素事实零调用复用、缺失或否定sentence_fit拒绝、最终组装/收据绑定，以及请求body与缓存身份隔离；实际模型和视频效果另验。
-
-普通展示放置复核限定父像素窗口之后，编排器完整1661项通过；新增0.6秒口播/1.2秒实窗的2倍放置及原句收据用例，原速去重重选37项也通过。缺父窗/超窗保留新语义复核，未放宽去重门禁。
+新单只走清单和已定剪时间线。删除旧方案时检查命令行、兼容入口、队列恢复和两套测试。架构边界见 [ADR 0021](adr/0021-retire-automatic-selection.md)。
 
 ## 0. 日常按改动范围验证
 
@@ -26,7 +14,7 @@
 
 ```powershell
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -p "test_*bgm.py" -q
-uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -p test_default_headless.py -q
+uv run --frozen python -X utf8 -m unittest discover -s tests -p "test_catalog_intake.py" -q
 uv run --frozen python -X utf8 -m tools.check_architecture
 ```
 
@@ -34,7 +22,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 按实际故障决定测试去留。只复述配置、模拟已退出执行链的内部函数或重复相同结果的用例可以删除。同一行为的多种输入可用 `subTest` 共用断言，失败时标出具体输入。会写文件或修改计划的样例需要独立数据。若失败阶段或恢复动作不同，分别验证。
 
-例如，选镜规则变化和口播间隙超限都应进入冻结配音恢复，两种输入在 `tests/test_selection_stage_resume.py` 中共用阶段断言。调度器是否允许再次建稿由 `tests/test_scheduled_pipeline.py` 验证。预览、质检和正式交付还需分别检查实际结果。
+例如修改成稿续验时，同时核对续验复用原片和音轨、缺稿时不会重建、正式验收不接受不一致的证据。
 
 ## 1. 完整离线回归（跨模块／门禁／发版）
 
@@ -48,12 +36,7 @@ uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestra
 uv run --frozen python -X utf8 -m tools.check_architecture
 ```
 
-| 套件 | 覆盖什么 |
-|---|---|
-| `packages/video-v1.6.0/tests` | 包级工具：交付、NAS portable、合包、环境合同等 |
-| `.../doubao-jianying-orchestrator/tests` | 引擎闸门、选镜、场景规则、时序、音画、CLI 合同 |
-
-**通过标准**：两套 discover 退出码 0。两套测试均从当前维护包根目录运行。
+分别检查两次发现结果、错误、失败与跳过项。两组都通过才完成离线验证。
 
 ## 1.1 GitHub 离线 CI 与示例
 
@@ -65,19 +48,17 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 ## 2. 定向回归（小改动默认）
 
-任务验收和草稿包校验集中在 `tests/test_production_eval.py`。队列与验收模块的导入边界在 `tests/test_modular_architecture.py`。纸品逐句审看结论与回执的对应关系在编排器 `test_ai_editor.py` 中验证，预设的审看结论只能验证程序如何处理判断。
+队列、正式交付与回读测试在包根 `tests/`。音频、底层媒体、时长和历史稿证据复核测试在 `doubao-jianying-orchestrator/tests/`。
 
 模块边界检查：活包根运行 `uv run --frozen python -X utf8 -m tools.check_architecture`。`tests/test_modular_architecture.py` 验证旧/新导入共享状态、纯合同不加载引擎、中文空格路径副本资源、独立文件加载规则与反向依赖拒绝。`test_closed_loop_entrypoints.py` 覆盖两个旧入口、任意 cwd、importlib 独立命名空间、非 PASS、预览转正式和四项当前证据拦截；`test_queue_contracts.py` 与编排器 `test_media_boundary.py` 覆盖抽出的任务合同和媒体操作。新模块必须进入全新解压包后仍能运行。
 
 | 改动面 | 可先跑 |
 |---|---|
-| BGM选曲／准备 | `test_*bgm.py` + `test_default_headless.py` |
-| 无头建稿／字幕 | `test_default_headless.py`、`test_meeting_caption_integration.py`、`test_timeline_export.py` |
-| 阶段恢复／环境检查 | `test_task_control.py`、`test_default_headless.py`；覆盖成功阶段串接、匹配提前失败、旧任务/文案/来源拒绝和env退出码 |
-| 音频运行资源／干净拉取 | 编排器 `test_runtime_catalogs.py`、包级 `test_runtime_resources.py` 和 `test_release_version.py`；真实名称／倍速、缺表坏表阻断、Git 已跟踪文件或解压库存冷启动、私有缓存排除 |
-| AI选镜 | `test_ai_editor*.py`、`test_selection_recovery.py`；至少一个具体卖点/未覆盖项、小窗重新观察、只改失败句；涉及卖点证据时加 `test_visual_qc_response_contract.py` |
-| 选镜阶段续跑 | 包级 `test_selection_stage_resume.py`、`test_queue_contracts.py`、`test_scheduled_pipeline.py` 和编排器 `test_task_control.py`。检查原配音和句长、输入变化、预算耗尽与已有匹配的恢复 |
-| 时间窗求解 | `test_timing_contract.py`；纸品动作另加 `test_paper_action_windows.py` |
+| 清单、镜头与音频 | `test_edit_plan.py`、`test_catalog_intake.py`、`test_final_bgm.py` |
+| 成稿复核 | `test_catalog_cut_qc.py`、`test_catalog_dense_overlap.py`、`test_catalog_decision_qc.py` |
+| 队列与续验 | `test_scheduled_pipeline.py`、`test_batch_dispatch.py`、`test_visual_qc_delivery_contract.py` |
+| 诊断与工具 | `test_vision_runtime_config.py`、`test_window_catalog.py`、`test_runtime_resources.py` |
+| 原片与播放时间 | `test_timing_contract.py`、`test_selection_preview.py`、`test_timeline_render.py` |
 | 草稿交付 / 媒体路径 | `test_draft_delivery.py` |
 | 安装面诊断 | `test_delivery_runtime.py`；覆盖默认交付范围兼容、全库存同版本漂移、缺候选文件、坏库存及解析后路径逃逸；不加载生产模块 |
 | NAS 往返 | `test_nas_portable.py` |
@@ -91,11 +72,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 
 合成 FFmpeg 测试验证源帧/PTS、变速、结果帧、音频和字幕执行；缺少 FFmpeg 时的 skip 不代表媒体行为通过。准备绿色工具后需把其目录加入当前进程 PATH，并设置 FFMPEG_BIN/FFPROBE_BIN，再运行两套回归。
 
-无头媒体修复的定向验证运行编排器 `test_headless_media.py`、`test_default_headless.py`、`test_ai_editor_qc.py` 和包级 `test_headless_media_coldstart.py`。媒体用例包含非整毫秒 48kHz 配音、旧格式和截断缓存、真实缺音拒绝、旧恢复来源迁移，以及 8/10bit 旋转后的解码像素/原声/帧时钟一致性。冷启动仅复制 Git 跟踪文件或解压库存，使用空用户目录的新解释器禁网执行真实 FFmpeg；CI 中只有外置无头后端被替代，不证明已安装的剪映或真实 native 草稿通过。
-
-真实缓存恢复须另外在隔离输出目录通过正常 `recover --stage draft_write` 和已授权后端验证：保留配音、选镜与句长缓存，禁用新增 TTS/视觉请求，复用已处理 BGM，写出后读回 native 时间轴、媒体及源窗。缓存替代范围和未运行的独立视觉 QC 必须如实披露，不把草稿写入成功称为成片验收。
-
-当前有 CLI、调度、草稿/交付夹具和合成媒体集成测试；真实商品从自动选镜到专业编辑接受的完整端到端质量，不由离线套件认证。纸品隔离验证保留已有失败，详情见[动作帧域窗口](paper-action-windows.md)和[回放说明](paper-selection-replay.md)。独立时间线方案的阶段验收见[实施方案](plans/20261101-programmatic-production.md)。
+真实业务验收另行核对订单、完整原片、逐句开头结尾、动作结果、配音气口、剪映打开和实际交付回读。离线回归不触发生产。
 
 ## 3. 发版验收（合包命令）
 
@@ -122,11 +99,11 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 
 定时入口的离线回归覆盖防重入、重复触发、预览跳过、有限重试与任务间故障隔离；不会注册真实计划任务或调用真实视觉 API。
 
-音频资源修复需检查三个入口。`tests/test_runtime_resources.py` 在新解释器和空用户目录中，仅用 Git 跟踪文件或解压包库存，离线检查真实音色、倍速、自动选曲及下载 ID。`test_batch_dispatch.py` 用好坏任务混批验证前置阻断、后续继续、运行记录完成及修正后恢复，覆盖名称后缀、独立倍速和 `voice_tempo_status`。`test_runtime_catalogs.py` 覆盖缓存预热后的删表、坏表和修复，并验证建稿与恢复都在付费阶段前阻断。
+用 `test_runtime_resources.py` 验证从 Git 清单或源码包复制后的资源查找。
 
 ## 5. 真机观察看什么 artifact
 
-- `report/` 下选镜、场景规则、视觉 QC JSON。
+- `report/` 下本次实际工程的窗口核对与独立质检结果。
 - `last_result.json` / `task_log` 终态与未认证理由。
 - 剪映打开草稿：媒体不丢、口播轨无异常气口、字幕在画布内、BGM 独立音轨（若启用）。
 - 共享交付后：时间轴字面路径仍指向可读文件。
@@ -141,7 +118,7 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 
 ## 7. 纸品配音回归
 
-新增 test_narration_preparation.py，使用真实PCM和FFmpeg覆盖连续边缘保护、末尾有声的内部停顿、五帧边界、时间轴缺口、静音/损坏、禁止过裁、精确tempo与源内容缓存身份、同资产并发、先定长后选择、最终写稿资产一致和冻结恢复。异常分类分别验证真实超限、工具缺失和TTS准备故障；非纸品保持原入口。test_paper_production.py继续覆盖最终闸门失败关闭。
+纸品最终口播时长和气口检查见 `test_narration_preparation.py`、`test_edit_plan.py` 和 `test_catalog_intake.py`。
 
 门禁与共享音频入口变更必须跑两套完整discover和架构检查。冷启动的git-tracked-only测试要求新增模块已加入Git索引；测试台PowerShell输出编码须与测试的UTF-8解码一致，不以乱码失败判断音频行为。真实缓存隔离重放禁止新TTS/视觉请求，保持原音频与生产不变，核对预合成/引擎/写稿计划同字节；数值通过不代表听感或成片验收。
 
@@ -149,7 +126,7 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 
 同一规则的多种输入用 `subTest` 标出差异，逐项检查预期结果。合并前同时核对执行路径和断言。共享模拟素材时，每个用例仍要独立创建临时目录和缓存。视觉识别与缓存用例共用 `doubao-jianying-orchestrator/tests/vision_fixtures.py`。
 
-分句规则集中在 `test_sentence_planning.py`，字幕计数和排版在 `test_caption_layout.py`，原始帧时间戳在 `test_temporal_samples.py`。包级版本和库存检查在 `tests/test_release_version.py`，失败回执和写入核对在 `tests/test_table_readback.py`。
+涉及时间和文字时，核对实际脚本、音频与字幕。用原始失败样例验证边界，删掉只比较固定常量或复述实现的测试。
 
 先按用例计时并统计外部调用，再调整夹具。假字节媒体的逻辑测试不得反复尝试真实解码；只隔离无关识别适配器，重复窗修复、最终组装和门禁断言继续真实执行。需要固定宿主的纯逻辑用例显式使用 `offline_host` 装饰器，不全局 mock subprocess，专门的环境探测和资源策略测试保持独立。
 

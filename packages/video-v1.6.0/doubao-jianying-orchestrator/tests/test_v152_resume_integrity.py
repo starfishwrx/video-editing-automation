@@ -7,13 +7,12 @@ import sys
 import tempfile
 import unittest
 
-from offline_host import offline_host
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import cli, demo_actions, vision_analyzer  # noqa: E402
+from orchestrator import vision_analyzer  # noqa: E402
 from vision_fixtures import SHOT_ID, VisionFixture, first_pass as _first_pass, text_response as _text
 
 try:
@@ -195,59 +194,6 @@ class SharedCacheMergeTest(unittest.TestCase):
             path.write_text("invalid", encoding="utf-8")
             self.assertFalse(vision_analyzer._save_vision_cache(path, {"a": {}}, changed_keys={"a"}))
             self.assertEqual(path.read_text(encoding="utf-8"), "invalid")
-
-
-class UnverifiedTextEvidenceTest(unittest.TestCase):
-    contract = {"kind": "functional", "product": "湿厕纸", "counts": ["80"],
-                "sheet_counts": ["80"], "topics": [{"id": "count", "match": "count"}]}
-
-    def _shot(self, text_pass: str | None) -> dict:
-        shot = {"description": "包装正面印着80抽", "readable_claims": ["80抽"]}
-        if text_pass:
-            shot["text_pass"] = text_pass
-        return shot
-
-    def test_count_needs_verified_text(self):
-        self.assertEqual(demo_actions.shot_fit(self._shot("hires"), self.contract), 2)
-        self.assertLess(demo_actions.shot_fit(self._shot("pending"), self.contract), 2)
-        self.assertLess(demo_actions.shot_fit(self._shot("failed"), self.contract), 2)
-
-    def test_packaging_claim_needs_verified_text(self):
-        key, variants = next(iter(demo_actions._PACKAGING_CLAIMS.items()))
-        shot = {"readable_claims": [variants[0]], "pointing_to_text": True,
-                "text_pass": "pending"}
-        verdict = demo_actions.packaging_claim_direct(shot, variants[0])
-        self.assertFalse(verdict["ok"])
-        self.assertEqual(verdict["reason"], "PACKAGING_TEXT_UNVERIFIED")
-
-
-class CliReuseTest(unittest.TestCase):
-    def test_frozen_candidates_are_not_sent_for_reanalysis(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            candidates = {"ok": True, "shots": [{"shot_id": SHOT_ID,
-                                                 "status": "ready_for_matching",
-                                                 "text_pass": "pending"}]}
-            (root / "cand.json").write_text(json.dumps(candidates), encoding="utf-8")
-            manifest = {"shot_analysis_file": str(root / "cand.json")}
-            with mock.patch.object(cli, "environment_report", return_value={"ffprobe": "ffprobe"}), \
-                    mock.patch("orchestrator.vision.material_cache.refresh_external_analysis", side_effect=lambda a, *args, **kw: a), \
-                    mock.patch.object(vision_analyzer, "enrich_with_vision",
-                                      return_value={"ok": False}) as enrich:
-                result = cli._run_shot_analysis(manifest, root / "manifest.json", root / "report")
-            enrich.assert_not_called()
-            self.assertEqual(result, candidates)
-
-    @offline_host
-    def test_vision_disabled_returns_file_as_is(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            (root / "cand.json").write_text(json.dumps({"shots": []}), encoding="utf-8")
-            manifest = {"shot_analysis_file": str(root / "cand.json"), "vision_analysis": False}
-            with mock.patch.object(vision_analyzer, "enrich_with_vision") as enrich:
-                result = cli._run_shot_analysis(manifest, root / "manifest.json", root / "report")
-            enrich.assert_not_called()
-            self.assertEqual(result, {"shots": []})
 
 
 if __name__ == "__main__":

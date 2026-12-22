@@ -1,6 +1,6 @@
 # 0005 原生写稿、兼容回退与独立 QC
 
-- 状态：已采纳（回溯补记）；基线已有相关实现，部署状态须另核验
+- 状态：2026-12-21 更新，见 [0021](0021-retire-automatic-selection.md)。新稿使用逐句清单或已定时间线建稿。原有正式验收条件继续生效。
 - 原决定日期：默认无头与自动选曲的确切日期未确认；兼容回退记录于 2026-11-06。
 - 补记日期：2026-11-09
 - 关联／替代：关联：[AI 选镜](0002-ai-selection.md)、[实验组](0007-experiment-groups.md)、[独立时间线](0008-timeline-preview.md)、[冻结输入与阶段恢复](0009-frozen-input-recovery.md)。除文中说明外，未发现明确的 ADR 替代关系。
@@ -39,7 +39,7 @@
 
 ## 证据
 
-[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
+[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
 
 ## 2026-12-14 补充 · 仅后台建稿（已采纳）
 

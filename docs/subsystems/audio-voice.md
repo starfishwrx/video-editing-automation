@@ -1,12 +1,12 @@
 # 子系统：音频与音色（audio-voice）
 
-- 代码：`packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/audio/{voice_tts,voice_catalog,voice_library,library_resources,bgm_selector,audio_loudness,audio_captions,voice_request}.py`；文本审核位于 `orchestrator/policy/script_polish.py`
+代码在活包 `doubao-jianying-orchestrator/orchestrator/audio/` 和 `tools/edit_plan.py`。
 
 ## 1. 职责
 - 口播音色解析/推荐/唯一决议，批量 TTS 合成与缓存，试听样本生成
 - 旁白响度归一（-16 LUFS，纯增益 + 真峰值限幅，固定输出时长）
 - BGM 推荐/下载/铺底处理（整体响度 -28 LUFS，首尾淡变，APAD 对齐）
-- 会议候选的统一音色/倍速输入、原文与最终 TTS 音频时长驱动的字幕、BGM任务收据见[实现记录](../meeting-features-20261026.md)。入口增加 `voice_request.py`、`audio_captions.py`；先锁音色再处理一次倍速，空独立字段不屏蔽名称后缀，失败不假装已生效。
+- 根据已定的逐句清单和真实口播定长。字幕使用审核过的原文。
 
 ## 2. 音色解析与歧义处理
 - 统一入口：`voice_catalog.resolve_voice_once(spec, script, manifest, persist=True)`
@@ -46,13 +46,11 @@ uv run --frozen python -m tools.extract_voice_catalog --cache-root $voiceCache -
 - 自动选曲仅在候选下载或明确的源音频损坏、静音、长度不足时，在有限候选内替换；显式指定曲目和已确认曲目不自动替换。按任务锁串行准备并确认成功选择，收据记录尝试曲目；FFmpeg/ffprobe 工具或输出环境故障保持阻断，不作为坏曲遍历。
 - 铺底：裁剪到成片总长 → 归一到 -28 LUFS（比旁白低 ~12 LU）→ 首尾淡变与 APAD 固长 → 闭环复测响度，必要时二次纯增益修正
 
-## 6. 脚本润色（`script_polish`）
-- `review-script` 阶段生成“口播确认单”：逐句字数/预估时长/能否塞进画面 + 视觉证据体检，供运营在合成前确认文本
+## 相关验证
 
-## 7. 测试
-- 播放链/缓存键/分段恢复/响度测量与限幅/固定时长，见 `test_video_encode.py`、`test_task_control.py` 等
-- `test_headless_media.py` 用真实非整毫秒音频验证 48kHz 采样边界、旧格式/截断缓存重建及旧恢复来源迁移；包级 `test_headless_media_coldstart.py` 在空用户目录和禁网的新解释器处理真实音频与旋转素材。
-- `test_runtime_catalogs.py` 覆盖真实音色、倍速、缓存后删表／坏表、修复和付费前阻断；包级 `test_runtime_resources.py` 只复制 Git 已跟踪文件（解压包使用交付库存），在无用户配置的新解释器内禁止联网，验证音色及自动 BGM 的下游 ID 索引。
+- `test_final_bgm.py`、`test_meeting_voice.py` 和 `test_narration_preparation.py` 检查音频处理。
+- `test_runtime_catalogs.py` 和 `test_runtime_resources.py` 核查干净环境的曲库与音色资源。
+- `test_edit_plan.py` 与 `test_catalog_intake.py` 核对时间线和实际使用的音频。
 
 ## 8. 已知坑
 - 不要把 `video_speed` 混进 TTS 缓存键（只作用于画面）
@@ -63,9 +61,7 @@ uv run --frozen python -m tools.extract_voice_catalog --cache-root $voiceCache -
 
 纸品新TTS在原始合成缓存后只做一次tempo，随后归一响度、以48kHz双声道PCM做一次保守首尾修复，再给选镜和字幕定长。跳过旧 -50dB 预裁剪；最终边缘按 -40dB 连续采样定位，各留25ms，每侧最多裁0.5s且保留至少60%时长；修复不动内部停顿。全静音、损坏或保护不满足都阻断。普通显式文件音频不自动处理；voice_edge_trim=false明确禁用裁剪，最终五帧闸门仍执行。
 
-实现为 audio/narration_preparation.py；原始TTS缓存不变，tempo/trim派生p2包含源内容及精确参数，最终paper-narration-v2缓存包含源内容、响度版本/参数和边缘策略，原子发布并校验文件与长度。选镜前报告 narration_preflight_report.json，最终入轨切片报告 narration_gap_report.json，不能用早期通过替代最终验收。
-
-保留TTS在选镜前先准备固定句长的响度结果，保存在内部 _paper_fixed_narrations 映射，选择与写稿消费同一文件；响度禁用则保持原件。恢复已冻结句长不自动缩短、重新合成或再次变速。最终资产不重复归一；检查后字节变化阻断。旧音轨仍超限时明确要求重排，保留旧选镜和原件。
+音频处理在 `audio/narration_preparation.py`。逐句清单以最终口播长度安排剪口，换镜时复用身份一致的原音轨。
 
 连续尾静音不能包含静音结束后重新出现的有声尾音；FFmpeg零起点日志异常仅允许由明确结束时间及静音时长恢复。检测故障与真实超限分别分类，详见 [ADR 0010](../adr/0010-final-narration-gate.md)。采样能量保护不能代替首尾听审。
 

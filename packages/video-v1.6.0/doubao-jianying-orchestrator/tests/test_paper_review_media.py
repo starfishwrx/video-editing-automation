@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orchestrator import ai_editor_contract as contract
 from orchestrator.runtime import platform_env, runtime_policy
-from orchestrator.selection import ai_editor
-from orchestrator.vision import material_cache, vision_analyzer
+from orchestrator.vision import source_review
+from orchestrator.vision import material_cache
 
 
 class PaperReviewMediaTests(unittest.TestCase):
@@ -36,7 +36,7 @@ class PaperReviewMediaTests(unittest.TestCase):
         self.frames = [{"path": str(self.frame), "timestamp": n / 3} for n in range(16)]
         self.ffmpeg = platform_env.find_ffmpeg()[0]
         self.patch(material_cache, "cache_root", return_value=self.cache)
-        self.patch(platform_env, "find_ffmpeg", return_value=("unused-ffmpeg", None))
+        self.patch(platform_env, "find_ffmpeg", return_value=("unused-ffmpeg", "unused-ffprobe"))
         self.patch(runtime_policy, "media_slot",
                    side_effect=lambda **kwargs: nullcontext(SimpleNamespace(acquired=True)))
         self.real_frame_cache = material_cache.cached_frames
@@ -51,22 +51,8 @@ class PaperReviewMediaTests(unittest.TestCase):
     def prepared_frames(self, shot, directory, prepare, *, protocol):
         self.assertEqual(shot, self.shot)
         self.assertEqual(directory, self.directory)
-        count = 16 if protocol == "candidate-even-window-16-v1" else 8
-        self.assertIn(protocol, ("candidate-even-window-8-v1", "candidate-even-window-16-v1"))
-        return self.frames[:count]
-
-    def legacy_sheet(self, dense):
-        count = 16 if dense else 8
-        tiles = [{**frame, "label": f"t={frame['timestamp']:.3f}s"} for frame in self.frames[:count]]
-        identity = {
-            "items": [{**tile, "source_stat": contract.source_identity(tile["path"])} for tile in tiles],
-            "parameters": {"columns": 4, "tile_width": 420, "tile_height": 300},
-            "protocol": "labelled-sheet-v1",
-        }
-        path = self.cache / "sheets" / f"candidate{count}_{contract.digest(identity)}.jpg"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"Existing legacy cache bytes must survive")
-        return path
+        self.assertTrue(protocol.startswith("candidate-even-window-16-v1:decoded-source-pts-v1:"))
+        return self.frames
 
     def marker_ratio(self, path):
         with Image.open(path) as image:
@@ -89,64 +75,34 @@ class PaperReviewMediaTests(unittest.TestCase):
         self.assertAlmostEqual(self.marker_ratio(sheet), 1, delta=.03)
 
     def test_cold_and_cached_pixels_keep_bound_analysis_and_detect_source_replacement(self):
-        from orchestrator.selection import shot_analyzer
+        from orchestrator.media import action_frames
         from orchestrator.vision import evidence_store
         source = Path(self.shot["video"])
         self.shot["prepared_source_sha256"] = contract.file_sha256(source)
         original = dict(self.shot)
-        def extract(_source, requests, **_kwargs):
-            for _, target in requests:
+        def extract(_source, times, start, end, directory, **kwargs):
+            frames = []
+            for i, timestamp in enumerate(times):
+                target = directory / f"{i}.jpg"
                 shutil.copyfile(self.frame, target)
-            return [True] * len(requests)
+                frames.append({"timestamp": timestamp, "path": str(target)})
+            return frames
         self.frame_cache.side_effect = self.real_frame_cache
         with mock.patch.object(evidence_store, "database", return_value=None), \
-                mock.patch.object(shot_analyzer, "extract_frames_batch", side_effect=extract) as decode:
-            cold = ai_editor._review_media(self.shot, self.directory)
-            hot = ai_editor._review_media(self.shot, self.directory)
+                mock.patch.object(action_frames, "sample_window", side_effect=extract) as decode:
+            cold = source_review.sample_window(self.shot, self.directory)
+            hot = source_review.sample_window(self.shot, self.directory)
             self.assertEqual(cold["sheet"], hot["sheet"])
             self.assertEqual(decode.call_count, 1)
             self.assertEqual(self.shot, original)
             source.write_bytes(b"different content at the same path")
             with self.assertRaisesRegex(ValueError, "SOURCE_CHANGED"):
-                ai_editor._review_media(self.shot, self.directory)
+                source_review.sample_window(self.shot, self.directory)
             self.assertEqual(self.shot, original)
-
-    def test_default_and_explicit_false_reuse_original_sheet_identity(self):
-        for dense in (False, True):
-            with self.subTest(dense=dense):
-                old = self.legacy_sheet(dense)
-                with mock.patch.object(vision_analyzer, "_write_sheet",
-                                       side_effect=AssertionError("Legacy cache was invalidated")):
-                    default = ai_editor._review_media(self.shot, self.directory, dense=dense)
-                    explicit = ai_editor._review_media(self.shot, self.directory, dense=dense, fit=False)
-                self.assertEqual(default["sheet"], old)
-                self.assertEqual(explicit["sheet"], old)
-                self.assertEqual(old.read_bytes(), b"Existing legacy cache bytes must survive")
-
-    def test_fit_has_separate_reusable_sheet_and_shares_frame_protocol(self):
-        old = self.legacy_sheet(True)
-        with mock.patch.object(vision_analyzer, "_write_sheet", wraps=vision_analyzer._write_sheet) as writer, \
-                mock.patch.object(material_cache, "cached_sheet", wraps=material_cache.cached_sheet) as cache:
-            fitted = ai_editor._review_media(self.shot, self.directory, dense=True, fit=True)
-            reused = ai_editor._review_media(self.shot, self.directory, dense=True, fit=True)
-            legacy = ai_editor._review_media(self.shot, self.directory, dense=True)
-        self.assertNotEqual(fitted["sheet"], old)
-        self.assertEqual(reused["sheet"], fitted["sheet"])
-        self.assertEqual(legacy["sheet"], old)
-        self.assertEqual(old.read_bytes(), b"Existing legacy cache bytes must survive")
-        self.assertEqual(writer.call_count, 1)
-        self.assertEqual(writer.call_args.kwargs,
-                         {"columns": 4, "tile_width": 270, "tile_height": 514,
-                          "fit": True, "ffmpeg": "unused-ffmpeg"})
-        self.assertEqual(cache.call_args_list[0].kwargs["parameters"],
-                         {"columns": 4, "tile_width": 270, "tile_height": 514, "fit": True})
-        self.assertEqual({call.kwargs["protocol"] for call in self.frame_cache.call_args_list},
-                         {"candidate-even-window-16-v1"})
-        self.assert_portrait_pixels(fitted["sheet"])
 
     def test_pillow_fallback_preserves_portrait_marker_geometry(self):
         with mock.patch.dict(sys.modules, {"cv2": None}):
-            media = ai_editor._review_media(self.shot, self.directory, dense=True, fit=True)
+            media = source_review.sample_window(self.shot, self.directory)
         self.assert_portrait_pixels(media["sheet"])
 
     def test_ffmpeg_fallback_preserves_portrait_marker_geometry(self):
@@ -154,14 +110,14 @@ class PaperReviewMediaTests(unittest.TestCase):
             self.skipTest("No local ffmpeg binary for the dependency-free fallback")
         with mock.patch.dict(sys.modules, {"cv2": None, "PIL": None}), \
                 mock.patch.object(platform_env, "find_ffmpeg", return_value=(self.ffmpeg, None)):
-            media = ai_editor._review_media(self.shot, self.directory, dense=True, fit=True)
+            media = source_review.sample_window(self.shot, self.directory)
         self.assert_portrait_pixels(media["sheet"])
 
     def test_fitted_landscape_frame_is_padded_without_cropping_or_stretching(self):
         image = Image.new("RGB", (320, 180), (240, 240, 240))
         ImageDraw.Draw(image).rectangle((130, 60, 189, 119), fill=(255, 0, 0))
         image.save(self.frame, quality=95)
-        media = ai_editor._review_media(self.shot, self.directory, dense=True, fit=True)
+        media = source_review.sample_window(self.shot, self.directory)
         self.assertAlmostEqual(self.marker_ratio(media["sheet"]), 1, delta=.04)
         with Image.open(media["sheet"]) as sheet:
             pixels = sheet.convert("RGB")

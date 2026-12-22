@@ -1,6 +1,6 @@
 # 0009 冻结输入与有界阶段恢复
 
-- 状态：已采纳（回溯补记）；基线已有实现，部署及真实任务验收分别核验
+- 状态：2026-12-21 更新，见 [0021](0021-retire-automatic-selection.md)。删除从旧匹配报告恢复建稿的入口。保留已有草稿的质检、分发与证据核对。
 - 原决定日期：现有 2026-11-04 开发日志已记录相关合同；确切首次决定日期未确认。
 - 补记日期：2026-11-09
 - 关联／替代：关联：[Windows 入口](0003-windows-modules.md)、[缓存与校验](0004-subtitles-and-hashes.md)、[写稿与 QC](0005-writing-qc.md)。补记现有恢复合同，不替代这些记录。
@@ -21,7 +21,7 @@
 
 ## 证据
 
-[Windows 状态与恢复](../windows-pipeline.md#状态与恢复)、[运行时恢复合同](../subsystems/runtime-and-recovery.md)、[匹配报告绑定](../subsystems/orchestrator-cli.md#4-依赖与缓存)、[开发日志](../working.md)、[CLI 冻结输入](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/cli.py)、[阶段恢复实现](../../packages/video-v1.6.0/tools/workflow/selection_recovery.py)。
+[Windows 状态与恢复](../windows-pipeline.md#状态与恢复)、[运行时恢复合同](../subsystems/runtime-and-recovery.md)、[匹配报告绑定](../subsystems/orchestrator-cli.md#4-依赖与缓存)、[开发日志](../working.md)、[CLI 冻结输入](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/cli.py)、[阶段恢复实现](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.6.0/tools/workflow/selection_recovery.py)。
 
 ## 2026-11-11 冻结任务重跑（已采纳）
 

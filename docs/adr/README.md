@@ -43,3 +43,5 @@
 2026-12-14 统一生产入口时更新了 [0005 后台建稿](0005-writing-qc.md)、[0009 冻结输入恢复](0009-frozen-input-recovery.md)、[0010 纸品配音](0010-final-narration-gate.md) 和 [0019 按品类剪辑](0019-editing-skills-by-category.md)。
 
 - [0020 新订单只按选定的原片和时间窗建稿](0020-sentence-cut-plan.md)
+
+- [0021 移除停用的自动选镜与建稿链路](0021-retire-automatic-selection.md)

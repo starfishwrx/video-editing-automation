@@ -1,13 +1,7 @@
 {
-  "draft_name": "quickstart-preview",
   "product": "演示素材",
-  "category": "generic",
-  "mode": "standard",
-  "selection_mode": "ai_editor",
-  "delivery_mode": "preview",
-  "temporary_material_analysis": true,
-  "material_sources": ["media/sample.mp4"],
-  "segments": [
-    {"text": "看看这段演示画面。"}
+  "category": "general",
+  "material_sources": [
+    "media/sample.mp4"
   ]
 }

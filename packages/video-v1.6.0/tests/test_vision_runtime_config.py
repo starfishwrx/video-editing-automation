@@ -1,5 +1,4 @@
 from pathlib import Path
-import argparse
 import contextlib
 import io
 import json
@@ -18,33 +17,15 @@ import batch_worker as worker
 
 
 class VisionRuntimeConfigTests(unittest.TestCase):
-    def test_cli_build_and_generation_recovery_stop_before_paid_preparation(self):
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.dict(os.environ, {"JY_VISION_TRANSPORT": "removed-provider"}), \
-             patch.object(cli, "environment_report") as environment, \
-             patch.object(cli, "_pre_synthesize_narration") as narration, \
-             patch.object(cli, "_temporary_match") as matching, \
-             contextlib.redirect_stdout(io.StringIO()):
-            root = Path(directory)
-            manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({"temporary_material_analysis": True,
-                "segments": [{"video": "source.mp4", "text": "fixture", "duration": 1}]}), encoding="utf-8")
-            for stage in ("build", "preflight", "semantic_match", "draft_write"):
-                with self.subTest(stage=stage):
-                    report = root / stage
-                    args = argparse.Namespace(input=str(manifest), report_dir=str(report),
-                        stage=stage, draft="", strict_script=False, delivery_mode="preview", trigger_phrase="")
-                    code = cli.cmd_build(args) if stage == "build" else cli.cmd_recover(args)
-                    self.assertEqual(code, 1)
-                    saved = json.loads((report / "last_result.json").read_text(encoding="utf-8"))
-                    self.assertEqual(saved["terminal_state"], "BLOCKED")
-                    self.assertEqual(saved["failure_code"], "ENV_ERROR")
-                    self.assertIn("UNSUPPORTED_VISION_TRANSPORT", saved["error"])
-                    self.assertFalse(saved["safe_to_continue"])
-                    self.assertFalse((report / ".task_run.lock").exists())
-            environment.assert_not_called()
-            narration.assert_not_called()
-            matching.assert_not_called()
+    def test_old_generation_commands_fail_before_reading_input_or_synthesizing_audio(self):
+        with patch.object(cli, "_pre_synthesize_narration") as speech, \
+             patch.object(cli, "_read") as read_input, contextlib.redirect_stderr(io.StringIO()):
+            for command in ("build", "match-shots", "recover", "calibrate-capacity", "--input"):
+                with self.subTest(command=command), self.assertRaises(SystemExit) as exit_code:
+                    cli.main([command, "missing.json"])
+                self.assertEqual(exit_code.exception.code, 2)
+        read_input.assert_not_called()
+        speech.assert_not_called()
 
     def test_invalid_provider_does_not_prevent_readonly_draft_diagnosis(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -52,14 +33,11 @@ class VisionRuntimeConfigTests(unittest.TestCase):
              patch.object(diagnostics, "diagnose_timeline", return_value={"status": "DIAGNOSIS_OK"}) as diagnosis, \
              contextlib.redirect_stdout(io.StringIO()):
             root = Path(directory)
-            manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({"segments": [{"video": "source.mp4"}]}), encoding="utf-8")
-            code = cli.cmd_recover(argparse.Namespace(input=str(manifest), report_dir=str(root / "report"),
-                                                      stage="ui_acceptance", draft=str(root / "draft")))
+            code = cli.main(["diagnose-timeline", "--draft", str(root), "--report-dir", str(root / "report")])
             self.assertEqual(code, 0)
             diagnosis.assert_called_once()
-            saved = json.loads((root / "report/last_result.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "UI_ACCEPTANCE_PENDING")
+            saved = json.loads((root / "report/timeline_diagnosis.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "DIAGNOSIS_OK")
 
     def test_default_and_qwen_identity_ignore_obsolete_profile(self):
         for transport, model in (("volc", "glm-5.3-flash"), ("qwen_compatible", "test-qwen")):

@@ -4,7 +4,6 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from offline_host import offline_host
 from orchestrator.subtitle_units import text_units
 from orchestrator.media.caption_layout import layout_subtitle
 from orchestrator.media.timeline_render import subtitle_ass
@@ -19,21 +18,6 @@ class SubtitleUnitTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(text_units(text), units)
 
-    @offline_host
-    def test_length_gate_uses_units_not_raw_chars(self):
-        from orchestrator.engine import Clip, OrchestrationEngine
-
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        eng = OrchestrationEngine({}, root, root / "report", capacity_guard=False)
-        for text in ("一" * 29 + "HelloKitty", "一" * 31):
-            with self.subTest(text=text):
-                clip = Clip(video="a.mov", source_start=0.0, duration=2.0, text=text)
-                result = eng._script_segment_length_gate([clip])
-                if text.endswith("HelloKitty"):
-                    self.assertIsNone(result)
-                else:
-                    self.assertEqual(result["status"], "SCRIPT_SEGMENT_TOO_LONG")
-                    self.assertEqual(result["max_chars"], 30)
 
 class CaptionLayoutTests(unittest.TestCase):
     def assert_safe(self, layout):

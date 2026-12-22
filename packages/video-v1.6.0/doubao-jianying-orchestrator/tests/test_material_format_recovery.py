@@ -105,41 +105,21 @@ class MaterialFormatTests(_ProductBase):
         self.assertFalse(result["material_cache"]["ready"])
         self.assertFalse(vision.logged_pool_exclusions(result))
 
-    def test_unknown_shot_id_cannot_be_used_as_the_only_selling_point_evidence(self):
-        from orchestrator.selection import ai_editor
+    def test_unknown_shot_id_is_excluded_and_never_sent_back_to_the_provider(self):
         self.bad_content = '{"shots":[{"shot_id":"private-output"}]}'
         result = self.product()
         self.assert_excluded(result)
         retry = next(body for sid, phase, body in self.calls if sid == BAD_ID and len(body["messages"]) == 2)
         self.assertIn("shot_id", retry["messages"][1]["content"])
         self.assertNotIn("private-output", retry["messages"][1]["content"])
-        claim = "包装明确标有120克"
-        self.manifest["segments"] = [{"text": claim, "audio_duration_us": 2000000}]
-        sentence = {"index": 1, "text": claim, "kind": "selling_point", "selling_points": [{"id": "p1", "text": claim}],
-                    "candidate_ids": ["source_001_shot_001"], "scene_ids": []}
-        coverage = {"feasible": False, "exhausted": True, "reason": "NO_MATCHED_EVIDENCE"}
-        with mock.patch.object(ai_editor, "_inventory", return_value=[sentence]) as inventory, \
-             mock.patch.object(ai_editor, "_review_pool", return_value=([], coverage)) as review:
-            prepared = ai_editor.prepare(self.manifest, result, self.root / "selection")
-        self.assertEqual([s["shot_id"] for s in inventory.call_args.args[1]], ["source_001_shot_001"])
-        self.assertEqual(list(review.call_args.args[2]), ["source_001_shot_001"])
-        self.assertFalse(prepared["ai_editor_plan"]["ok"])
-        self.assertFalse(ai_editor.match_manifest(self.manifest, prepared)["ok"])
 
     def test_http_400_stops_material_without_exclusion(self):
-        from orchestrator.application import cli
-        from orchestrator.selection import ai_editor
         self.bad_status = 400
         self.bad_phase = "text"
         result = self.product()
         self.assertFalse(result["material_cache"]["ready"])
         self.assertFalse(vision.logged_pool_exclusions(result))
         self.assertEqual(sum(sid == BAD_ID and phase == "text" for sid, phase, _ in self.calls), 1)
-        with mock.patch.object(cli, "_run_shot_analysis", return_value=result), \
-             mock.patch.object(ai_editor, "prepare") as prepare:
-            _, blocker = cli._match_temporary_input(self.manifest, self.root / "manifest.json", self.root)
-        self.assertEqual(blocker["status"], "SHOT_MATCH_BLOCKED")
-        prepare.assert_not_called()
 
     def test_source_replaced_with_same_stat_reopens_exclusion_and_resamples_pixels(self):
         self.assert_excluded(self.product())

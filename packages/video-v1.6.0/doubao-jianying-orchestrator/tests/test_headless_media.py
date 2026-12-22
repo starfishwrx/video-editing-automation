@@ -12,7 +12,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.audio import audio_loudness
-from orchestrator.application import headless_production, recovery_audio
+
 from orchestrator.media import source_normalization as normalization
 from orchestrator.media.probe import probe_media
 from orchestrator.quality.ai_editor_qc import source_matches_receipt
@@ -91,12 +91,6 @@ class HeadlessMediaTests(unittest.TestCase):
         self.assertNotEqual(output, audio_loudness.normalized_path(source, output.parent, target_lufs=-18))
         self.assertNotEqual(output, audio_loudness.normalized_path(source, output.parent, tp_limit_db=-2))
 
-    def test_sample_domain_check_accepts_same_sample_but_rejects_missing_speech(self):
-        facts = {"duration_us": 1_775_958, "streams": [{"codec_type": "audio", "codec_name": "pcm_s16le", "sample_rate": "48000"}]}
-        self.assertTrue(headless_production._same_audio_samples(1_775_960, facts))
-        self.assertFalse(headless_production._same_audio_samples(1_755_958, facts))
-        self.assertFalse(headless_production._same_audio_samples(1_775_980, facts))
-        self.assertFalse(headless_production._same_audio_samples(1_775_960, {"duration_us": 1_775_958}))
 
     def test_rotation_copy_preserves_pixels_clock_audio_and_reuses_cache(self):
         source = self.rotated_video()
@@ -164,27 +158,6 @@ class HeadlessMediaTests(unittest.TestCase):
         self.assertLessEqual(prepared.stat().st_size, source.stat().st_size * 1.6)
         self.assertGreaterEqual(self.ssim(source, prepared), 0.97)
 
-    def test_retained_tts_keeps_normalization_provenance_while_operator_file_does_not(self):
-        voice = self.voice()
-        operator = self.root / "operator.wav"
-        shutil.copyfile(voice, operator)
-        segments = [{"text": "第一句"}, {"text": "第二句", "audio_mode": "file", "audio": str(operator)}]
-        from orchestrator.selection import timing_contract
-        rows = [{"key": timing_contract.sentence_key(s, i), "text": s["text"], "tts_path": s.get("audio", str(voice)),
-                 "audio_duration_us": 1_775_958, "timing_certainty": "audio"} for i, s in enumerate(segments, 1)]
-        timing = self.root / "timing.json"
-        timing.write_text(json.dumps({"rows": rows}), encoding="utf-8")
-        bound = recovery_audio.bind({"segments": segments, "narration_timing_file": str(timing)})
-        self.assertEqual(bound["retained_tts_audio"], [str(voice)])
-        self.assertEqual([s["audio_mode"] for s in bound["segments"]], ["file", "file"])
-        legacy = copy.deepcopy(bound)
-        legacy.pop("retained_tts_audio")
-        matched = {"ok": True, "input_manifest": {"segments": segments},
-                   "manifest": legacy, "segments": legacy["segments"]}
-        upgraded = recovery_audio.bind_and_record(legacy, matched, self.root)
-        self.assertEqual(upgraded["retained_tts_audio"], [str(voice)])
-        saved = json.loads((self.root / "shot_match_report.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["manifest"]["retained_tts_audio"], [str(voice)])
 
     def test_rotation_preserves_10bit_pixels_and_color_metadata(self):
         plain, source = self.root / "ten-bit.mp4", self.root / "ten-bit-rotated.mp4"

@@ -2,11 +2,9 @@
   "features": {
     "application": [
       "cli",
-      "engine",
       "task_inputs"
     ],
     "audio": [
-      "audio_captions",
       "audio_loudness",
       "bgm_selector",
       "voice_catalog",
@@ -29,32 +27,20 @@
       "json_extract",
       "platform_env",
       "proc_slots",
-      "ready_work",
-      "resource_profile",
       "runtime_policy",
       "task_log"
     ],
     "policy": [
-      "demo_actions",
       "feedback_policy",
-      "production_parameters",
-      "scene_rules",
-      "script_polish",
-      "semantic_gate"
+      "production_parameters"
     ],
     "selection": [
-      "ai_editor",
       "sentence_planner",
       "shot_analyzer",
-      "shot_notes",
-      "timing_contract",
-      "usage_ledger"
+      "timing_contract"
     ],
     "vision": [
-      "legacy_cache_import",
       "material_cache",
-      "material_corrections",
-      "phase_timing",
       "vision_analyzer",
       "vision_client"
     ],
@@ -62,8 +48,7 @@
       "ai_editor_qc",
       "diagnostics",
       "draft_safety",
-      "draft_visual_qc",
-      "visual_match"
+      "draft_visual_qc"
     ],
     "delivery": [
       "migration"

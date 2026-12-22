@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import bgm_selector, engine as engine_module, platform_env
+from orchestrator import bgm_selector, platform_env
 
 
 class MeetingBgmSelectionTests(unittest.TestCase):
@@ -122,20 +122,6 @@ class MeetingBgmSelectionTests(unittest.TestCase):
                 with self.subTest(title=title):
                     self.assertEqual(bgm_selector.select_bgm(music_id=title), [])
 
-    def test_engine_delegates_explicit_title_to_final_bgm_service(self):
-        from orchestrator.audio import final_bgm
-        with tempfile.TemporaryDirectory() as root:
-            engine = engine_module.OrchestrationEngine.__new__(engine_module.OrchestrationEngine)
-            engine.m = {"bgm": {"music_id": "Official Song"}, "task_id": "task-1", "full_script": "demo script"}
-            engine.total_us, engine.report_dir = 1_000_000, Path(root)
-            engine.ffmpeg, engine.ffprobe, engine.logger = None, None, None
-            receipt = {"path": str(Path(root)/"final.wav"), "measured_lufs": -28,
-                       "selected": {"music_id": "catalog-id", "title": "Official Song"}}
-            with mock.patch.object(final_bgm, "prepare_task_bgm", return_value=receipt) as prepare:
-                self.assertEqual(engine.prepare_bgm(), receipt["path"])
-            self.assertEqual(prepare.call_args.args[0], {"music_id": "Official Song"})
-            self.assertEqual(engine._bgm_choice["music_id"], "catalog-id")
-            self.assertEqual(engine._bgm_receipt, receipt)
 
     def test_negative_scientific_near_zero_onset_is_leading_but_later_pause_is_not(self):
         initial = ("[silencedetect] silence_start: -2.26757e-05\n"

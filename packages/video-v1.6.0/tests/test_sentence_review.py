@@ -1,7 +1,6 @@
 import copy
 import json
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest
@@ -172,57 +171,6 @@ class SentenceReviewTests(unittest.TestCase):
         self.assertEqual(sr.evaluate(labels, result)['groups']['debug']['unknown_choice'], 1)
         with self.assertRaisesRegex(ValueError, 'EXPLICIT_ADJUDICATION'):
             sr.evaluate(labels + labels, result)
-
-    def test_frozen_replay_calls_real_matcher_using_actual_solved_window(self):
-        source = str(self.source)
-        manifest = {'task_id': self.task['task_id'], 'category': '纸品', 'product': '纯水湿厕纸',
-                    'delivery_mode': 'formal', 'head_trim_s': 0, 'tail_trim_s': 0, 'tail_pad_s': 0,
-                    'fps': 30, 'segments': [{'text': self.task['script'],
-                                            'audio_duration_us': 2_000_000, 'timing_certainty': 'audio'}]}
-        analysis = {'shots': [{'shot_id': 'fixture-shot', 'video': source,
-            'source_start': 0, 'source_end': 12, 'duration': 12, 'material_duration_us': 12_000_000,
-            'status': 'ready_for_matching', 'action_complete': True, 'has_subject': True,
-            'role': 'product_display', 'evidence_strength': 'B', 'action_phase': 'static',
-            'head_waste': 0, 'tail_waste': 0, 'action': '举起', 'object': '产品包装',
-            'description': '手持产品入画展示', 'visual_tags': ['包装展示'], 'evidence_tags': ['包装展示'],
-            'evidence_intervals': [{'start': 4, 'end': 6, 'frame_time': 5}]}]}
-        semantic = {'matches': [{'index': 1, 'top3': [{'shot_id': 'fixture-shot', 'score': 99,
-                                                       'matched_claims': ['手持产品展示']}]}]}
-        paths = []
-        for name, value in [('manifest', manifest), ('analysis', analysis), ('semantic', semantic), ('timing', {})]:
-            path = self.root / (name + '.json')
-            pe.write_once(path, value)
-            paths.append(path)
-        frozen_path = self.root / 'frozen.json'
-        sr.freeze(self.task_dir / 'eval' / 'active_contract.json', *paths, frozen_path,
-                  draft_paths=[self.drafts / 'draft-fixture'])
-        bundle = pe.read(frozen_path)
-        result = sr.replay(bundle, ROOT / 'doubao-jianying-orchestrator')
-        self.assertEqual(result['rows'][0]['shot_id'], 'fixture-shot')
-        self.assertEqual(result['rows'][0]['source_sha256'], self.source_sha)
-        self.assertFalse(result['rows'][0]['blocked'])
-        self.assertEqual(result['rows'][0]['source_window_us']['duration'], 2_000_000)
-        self.assertEqual(result['task_sha256'], self.contract['task_sha256'])
-        self.assertEqual(result['output_sha256'], self.identity['sha256'])
-        skill_copy = self.root / 'skill-copy'
-        skill_copy.mkdir()
-        shutil.copytree(ROOT / 'doubao-jianying-orchestrator' / 'orchestrator',
-                        skill_copy / 'orchestrator', ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        shutil.copy2(ROOT / 'VERSION', skill_copy / 'VERSION')
-        shutil.copy2(ROOT / 'WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json',
-                     skill_copy / 'WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json')
-        (skill_copy / 'VERSION').write_text('changed-version')
-        changed_package = sr.replay(bundle, skill_copy)
-        self.assertFalse((skill_copy / 'orchestrator' / '__pycache__').exists())
-        self.assertNotEqual(result['package_sha256'], changed_package['package_sha256'])
-        labels = sr.normalize_reviews(self._raw(), self.binding)
-        self.assertEqual(sr.evaluate(labels, result)['groups']['debug']['top1_accepted'], 1)
-        paths[-1].write_text('{} ')
-        with self.assertRaisesRegex(ValueError, 'FROZEN_INPUT_SOURCE_DRIFT'):
-            sr.replay(bundle, ROOT / 'doubao-jianying-orchestrator')
-        bundle['inputs']['manifest']['segments'][0]['text'] = 'changed'
-        with self.assertRaisesRegex(ValueError, 'FROZEN_INPUT_HASH_MISMATCH'):
-            sr.replay(bundle, ROOT / 'doubao-jianying-orchestrator')
 
 
 if __name__ == '__main__':

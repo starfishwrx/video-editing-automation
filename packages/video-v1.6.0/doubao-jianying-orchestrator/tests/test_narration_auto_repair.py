@@ -11,7 +11,6 @@ import wave
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from orchestrator.application import cli
 from orchestrator.audio import narration_preparation, verified_narration_cache, voice_tts
 from orchestrator.audio.voice_request import resolve_voice_request
 from orchestrator.runtime.platform_env import find_ffmpeg
@@ -43,12 +42,6 @@ class NarrationAutoRepairTests(unittest.TestCase):
                          "sentence_plan_version": "semantic-v1",
                          "segments": [{"text": "短句文字，"}, {"text": "后续示例，"}]}
 
-    def fake_gather(self, calls):
-        async def gather(items, directory, preset, concurrency, retries=3):
-            calls.append(([(item["key"], item["text"]) for item in items], retries))
-            return {item["key"]: str(self.unsafe if item["text"] == "短句文字，" else self.valid)
-                    for item in items}
-        return gather
 
     def test_repeated_source_is_processed_once_and_bound_to_both_sentences(self):
         calls = []
@@ -65,52 +58,6 @@ class NarrationAutoRepairTests(unittest.TestCase):
         self.assertNotEqual(result['s1'], result['s3'])
         self.assertCountEqual(calls, [(self.valid, 1.2, False), (self.unsafe, 1.2, False)])
 
-    def test_cached_merged_audio_precedes_retry_and_keeps_text(self):
-        final = narration_preparation.prepare(self.valid, self.root / "seed", loudness={},
-            ffmpeg=self.ffmpeg, ffprobe=self.ffprobe)
-        identity = verified_narration_cache.identity("短句文字，后续示例，", self.voice.sami, 1.0, {}, True)
-        verified_narration_cache.remember(verified_narration_cache.cache_root(), identity, final["path"])
-        calls = []
-        with patch.object(voice_tts, "_gather", side_effect=self.fake_gather(calls)):
-            timing = cli._pre_synthesize_narration(self.manifest, self.root, self.voice)
-        self.assertEqual([row["text"] for row in timing["rows"]], ["短句文字，后续示例，"])
-        self.assertFalse(any(retries == 1 for _, retries in calls))
-        self.assertEqual(self.manifest["narration_replans"][0]["source"], ["短句文字，", "后续示例，"])
-
-    def test_retry_then_merge_when_fresh_short_audio_still_unsafe(self):
-        calls = []
-        with patch.object(voice_tts, "_gather", side_effect=self.fake_gather(calls)):
-            timing = cli._pre_synthesize_narration(self.manifest, self.root, self.voice)
-        self.assertEqual([row["text"] for row in timing["rows"]], ["短句文字，后续示例，"])
-        self.assertEqual(sum(retries == 1 for _, retries in calls), 1)
-        self.assertEqual(self.manifest["segments"], [{"text": "短句文字，后续示例，"}])
-
-    def test_shot_binding_prevents_merge(self):
-        self.manifest["shot_notes_by_index"] = {"1": "特定画面"}
-        original = list(self.manifest["segments"])
-        calls = []
-        with patch.object(voice_tts, "_gather", side_effect=self.fake_gather(calls)):
-            with self.assertRaisesRegex(narration_preparation.NarrationError, "NARRATION_EDGE_REPAIR_UNSAFE"):
-                cli._pre_synthesize_narration(self.manifest, self.root, self.voice)
-        self.assertEqual(self.manifest["segments"], original)
-        self.assertEqual(sum(retries == 1 for _, retries in calls), 1)
-        with patch.object(voice_tts, "_gather", side_effect=self.fake_gather(calls)):
-            with self.assertRaisesRegex(narration_preparation.NarrationError, "NARRATION_EDGE_REPAIR_UNSAFE"):
-                cli._pre_synthesize_narration(self.manifest, self.root, self.voice)
-        self.assertEqual(sum(retries == 1 for _, retries in calls), 1)
-
-    def test_explicit_segment_metadata_and_sentence_end_do_not_replan(self):
-        self.manifest["segments"][0]["shot_note"] = "固定片段"
-        self.assertEqual(cli._short_sentence_merges(self.manifest), {})
-        self.manifest["segments"][0] = {"text": "短句文字。"}
-        self.manifest["full_script"] = "短句文字。后续示例，"
-        self.assertEqual(cli._short_sentence_merges(self.manifest), {})
-
-    def test_last_short_phrase_can_reuse_preceding_clause_without_changing_copy(self):
-        left, right = "趁现在心相印官方直播间有活动，", "真的闭眼冲"
-        manifest = {**self.manifest, "full_script": left + right,
-                    "segments": [{"text": left}, {"text": right}]}
-        self.assertEqual(cli._short_sentence_merges(manifest), {"s2": (0, [{"text": left + right}])})
 
     def test_cache_rejects_different_voice_tempo_or_modified_asset(self):
         final = narration_preparation.prepare(self.valid, self.root / "seed", loudness={},

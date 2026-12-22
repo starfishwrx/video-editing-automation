@@ -1,10 +1,9 @@
 import json
-import os
 from pathlib import Path
 
 from .. import ai_editor_contract as contract
 from ..runtime.file_safety import atomic_write_text, file_lock
-from ..selection import ai_editor
+from . import source_review
 from . import evidence_store, material_cache, source_library, vision_analyzer
 
 SCHEMA = "source-window-catalog-v1"
@@ -24,37 +23,6 @@ first/last 是这条事实成立所需的首尾格序号（从1开始，含首�
 
 def is_table(data):
     return isinstance(data, dict) and data.get("schema") == SCHEMA
-
-
-def reviewed_product(manifest, base):
-    """Reuse the published table only when it covers this exact authorized pool."""
-    product = manifest.get("product")
-    allowed = manifest.get("material_sources")
-    directory = source_library.root()
-    if (directory is None or not isinstance(product, str) or not product or product in {".", ".."}
-            or any(c in product for c in "/\\:") or not isinstance(allowed, list) or not allowed):
-        return None
-    folder = directory / "products" / product
-    try:
-        current = json.loads((folder / "current.json").read_text(encoding="utf-8-sig"))
-        name = current["file"]
-        if not isinstance(name, str) or Path(name).name != name or name != current["catalog_id"] + ".json":
-            return None
-        table = json.loads((folder / name).read_text(encoding="utf-8-sig"))
-        if (not is_table(table) or table.get("catalog_id") != current["catalog_id"]
-                or not table.get("selling_point_annotations")):
-            return None
-        if any(manifest.get(k) and manifest[k] != table.get("product", {}).get(k)
-               for k in ("product", "sku", "product_id", "product_key")):
-            return None
-        def normalized(paths):
-            return {os.path.normcase(os.path.abspath(base / str(p))) for p in paths}
-        if normalized(allowed) != normalized(shot["video"] for shot in table["shots"]):
-            return None
-        validate(table)
-    except (KeyError, ValueError, TypeError, OSError):
-        return None
-    return table
 
 
 def _facts(answer, times, end_us, labels):
@@ -94,8 +62,8 @@ def observation_route():
 
 def _inspect(shot, dest, start_us, end_us, name, labels, *, refine=False):
     facts, unknown = [], []
-    sample = {**shot, "_paper_claim_pts": True, "source_start": start_us / 1e6, "source_end": end_us / 1e6}
-    view = ai_editor._review_media(sample, dest, dense=True, fit=True)
+    sample = {**shot, "source_start": start_us / 1e6, "source_end": end_us / 1e6}
+    view = source_review.sample_window(sample, dest)
     times = [round(t * 1e6) for t in view["times"]]
     if not times or times != sorted(set(times)) or not start_us <= times[0] <= times[-1] < end_us:
         raise ValueError("CATALOG_DECODED_FRAMES_INVALID")
@@ -103,7 +71,7 @@ def _inspect(shot, dest, start_us, end_us, name, labels, *, refine=False):
     if refine:
         prompt += "\n这是加密帧。仍看不清的内容写入 unknown，本轮无需再请求加密。"
     for attempt in range(2):
-        answer = ai_editor._call(prompt, dest / f"observe-{name}-{attempt}.json", Path(view["sheet"]))
+        answer = source_review.observe(prompt, dest / f"observe-{name}-{attempt}.json", Path(view["sheet"]))
         try:
             items, gaps = _facts(answer, times, end_us, labels)
             ranges = []
@@ -120,7 +88,7 @@ def _inspect(shot, dest, start_us, end_us, name, labels, *, refine=False):
     for item in items:
         if item["label"]:
             point = times.index(item["last_frame_us"])
-            read = ai_editor._call('逐字抄录这张图片上确实能读清的包装文字。返回 JSON {"text":["原文"]}。看不清用空数组。',
+            read = source_review.observe('逐字抄录这张图片上确实能读清的包装文字。返回 JSON {"text":["原文"]}。看不清用空数组。',
                 dest / f"label-{name}-{point}.json", Path(view["frames"][point]["path"]))
             lines = read.get("text")
             if not isinstance(lines, list) or not any(isinstance(t,str) and item["label"] in t for t in lines):
@@ -134,7 +102,6 @@ def _inspect(shot, dest, start_us, end_us, name, labels, *, refine=False):
     if gaps:
         unknown.append({"start_us": start_us, "end_us": end_us, "description": gaps})
     return facts, unknown, sorted(set(ranges))
-
 
 
 def _observe(shot, cache, model):
