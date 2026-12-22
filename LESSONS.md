@@ -7,6 +7,12 @@
 
 ## 新增条目
 
+### L-20261222-delivery-capacity
+
+- status: OPEN
+- hits: 1
+- 分发超时时先查文件复制和验收，分别控制制作与交付并发。复测要让交付占住执行位，确认下一条新稿仍能启动，同时核对旧任务不会重复回填。见 [ADR 0022](docs/adr/0022-parallel-editing-delivery.md)。
+
 ### L-20261222-retired-generation
 
 - status: OPEN

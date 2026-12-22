@@ -45,3 +45,5 @@
 - [0020 新订单只按选定的原片和时间窗建稿](0020-sentence-cut-plan.md)
 
 - [0021 移除停用的自动选镜与建稿链路](0021-retire-automatic-selection.md)
+
+- [0022 制作与交付分开调度](0022-parallel-editing-delivery.md)

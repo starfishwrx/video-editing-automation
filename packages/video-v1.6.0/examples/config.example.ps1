@@ -13,6 +13,7 @@ $env:JY_PROJECTS_ROOT = $exampleDraftRoot
 $env:JY_VISION_TRANSPORT = 'qwen'
 $env:JY_QWEN_MODEL = 'qwen3.8-flash'
 
-$env:JY_TASK_WORKERS = '3'
+$env:JY_TASK_WORKERS = '9'
+$env:JY_DELIVERY_WORKERS = '1'
 $env:JY_BUILD_TIMEOUT_S = '7200'
 $env:JY_TASK_BUDGET_S = '14400'

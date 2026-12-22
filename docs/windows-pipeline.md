@@ -4,6 +4,8 @@
 
 ## 逐句建稿和返修
 
+可一次提交多条任务。默认 9 条并行制作、1 条独立交付。已有交付重试和新稿能在同一轮并行。需要调整时按[调度设置](production-throughput.md)分别配置，不开多个监督进程。
+
 默认使用 `catalog_draft.plan`。每句提供 `text` 和 `shots`。每个镜头写 `source` 和 `start_s`，可用 `weight` 分配时长，用 `end_s` 锁定原片出点或用 `speed` 指定倍速。每句都给 `audio` 时使用现有音频。每句都省略时才配音。运行时保留 `work/<record_id>/plans/` 下的时间线、配音和音乐凭据。
 
 改未分发稿时只换目标句及必要关联组的镜头，沿用原订单和音轨。确认试跑计划为 `CATALOG_NEW_DRAFT_REVISION` 后查看新旧版的实际切片。普通预览只在本地保存。正式交付单独按 formal 订单执行。

@@ -601,7 +601,12 @@ class CatalogIntakeTests(unittest.TestCase):
             self.assertTrue((td / "report" / "d2" / "catalog_cut_qc.json").exists())
             self.assertFalse(catalog_flow.revision_allowed({**task2, "script": "变更文案"}, td, revised))
             with mock.patch.object(batch_worker, "SKIP_SHIP", False):
-                interrupted = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
+                with mock.patch.dict("os.environ", {"JY_DISPATCH_DELIVERY_RUN": old_run}):
+                    stale = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
+                    self.assertEqual(stale["attempt_error"], "CATALOG_DELIVERY_HANDOFF_CHANGED")
+                    self.assertEqual(evaluation.read(td / "done.json"), revised)
+                with mock.patch.dict("os.environ", {"JY_DISPATCH_DELIVERY_RUN": new_run}):
+                    interrupted = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
                 self.assertEqual(interrupted["resume_stage"], "delivery")
                 self.assertEqual(interrupted["run_id"], new_run)
                 completed = catalog_flow.process(task2, stage="delivery", worker=batch_worker)

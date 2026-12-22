@@ -261,6 +261,9 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
     if summary["dry_run"]:
         return
     dispatcher = dispatcher or _default_dispatcher
+    # The normal supervisor can service delivery retries while new drafts are being built.
+    if dispatcher is _default_dispatcher:
+        groups = {"mixed": [entry for batch_rows in groups.values() for entry in batch_rows]}
     for stage, selected in groups.items():
         if not selected:
             continue
@@ -293,6 +296,8 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
             dispatch_tasks = [task for task, _ in selected]
             if dispatcher is _default_dispatcher:
                 kwargs["on_task_start"] = record_start
+                kwargs["resume_stages"] = {rid: row["stage"] for rid, row in rows_by_id.items()
+                                           if row["stage"] in {"delivery", "qc"}}
             else:
                 for task, _ in selected:
                     record_start(task, stage)
@@ -313,7 +318,7 @@ def _execute(queue_path: Path, work: Path, summary: dict, dispatcher, record_id:
                         or (item.get("preflight_only") is True and item.get("status") == "ERROR")
                         for item in outcomes)):
                     prior = records[task["record_id"].casefold()]
-                    attempt_key = stage + "_attempts"
+                    attempt_key = row["stage"] + "_attempts"
                     if "attempt" in row:
                         prior[attempt_key] = max(0, int(prior.get(attempt_key, 0)) - 1)
                     prior["retryable"] = True

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -52,6 +53,64 @@ class ScheduledPipelineTests(unittest.TestCase):
         stage, reason = scheduled._plan({"record_id": "record", "delivery_mode": "formal"}, self.root.resolve(), {})
         self.assertIsNone(stage)
         self.assertEqual(reason, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
+
+    def test_slow_delivery_allows_edits_and_only_passed_formal_jobs_follow(self):
+        from tools import batch_dispatch
+        from types import SimpleNamespace
+
+        ids = ["retry", "one", "two", "failed", "local"]
+        self.queue_tasks([{"record_id": rid, "catalog_draft": {"edl": "fixture"},
+                           "delivery_mode": "preview" if rid == "local" else "formal"}
+                          for rid in ids])
+        self.done("retry", {"record_id": "retry", "status": "PARTIAL", "drafts": ["retained"],
+                            "resume_stage": "delivery"})
+        (self.work / "retry/task.json").write_text(json.dumps(json.loads(
+            self.queue.read_text(encoding="utf-8-sig"))[0]))
+        running, edits_done = threading.Event(), threading.Event()
+        calls = []
+
+        def child(cmd, *, env, **kwargs):
+            rid = env["JY_TASK_RECORD_ID"]
+            stage = cmd[-1]
+            calls.append((rid, stage))
+            if stage == "delivery":
+                self.assertNotEqual(env.get("JY_SKIP_SHIP"), "1")
+                if rid == "retry":
+                    running.set()
+                    self.assertTrue(edits_done.wait(10), "shipping blocked the next build")
+                else:
+                    self.assertTrue(edits_done.is_set(), "more than one concurrent delivery")
+                    self.assertEqual(env["JY_DISPATCH_DELIVERY_RUN"], rid + "-run")
+                self.done(rid, {"record_id": rid, "status": "OK"})
+            else:
+                self.assertTrue(running.wait(10))
+                if rid == "local":
+                    self.done(rid, {"status": "PREVIEW_READY", "terminal_state": "PREVIEW_LOCAL_ONLY"})
+                    edits_done.set()
+                elif rid == "failed":
+                    self.done(rid, {"status": "PARTIAL", "resume_stage": "qc"})
+                else:
+                    self.assertEqual(env["JY_SKIP_SHIP"], "1")
+                    (self.work / rid / "task.json").write_text(json.dumps({"record_id": rid}))
+                    self.done(rid, {"record_id": rid, "status": "PREVIEW_READY", "run_id": rid + "-run",
+                                    "qc_reports": [{"status": "PASS"}], "resume_stage": "delivery",
+                                    "terminal_state": "QC_READY_FOR_DELIVERY"})
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        policy = batch_dispatch.RuntimePolicy(task_workers=1, delivery_workers=1, slot_dir=str(self.root / "slots"))
+        with patch.object(batch_dispatch, "load_policy", return_value=policy), \
+             patch.object(batch_dispatch, "_production_preflight", return_value={"ready": True}), \
+             patch.dict(os.environ, {"JY_SKIP_SHIP": "0"}), \
+             patch.object(batch_dispatch, "subprocess", run=child):
+            result = scheduled.run_once(self.queue, self.work)
+        rows = {r["record_id"]: r for r in result["dispatch_results"]}
+        self.assertEqual(len(result["dispatch_results"]), len(ids), result)
+        self.assertEqual([rows[k]["status"] for k in ids], ["OK", "OK", "OK", "PARTIAL", "PREVIEW_READY"], result)
+        self.assertEqual([rid for rid, stage in calls if stage == "delivery"], ["retry", "one", "two"])
+        for rid in ("one", "two"):
+            self.assertEqual(rows[rid]["final_stage"], "delivery")
+            self.assertGreaterEqual(rows[rid]["delivery_queue_wait_s"], 0)
+            self.assertEqual(rows[rid]["verified_draft_deliveries"], 0)
 
     def test_revised_copy_runs_in_its_own_root_and_retains_each_original_receipt(self):
         from tools.first_pass import revision
