@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import cli, engine, rulepack, voice_request, voice_tts
+from orchestrator import cli, rulepack, voice_request, voice_tts
 from orchestrator.voice_catalog import VoiceResolutionError
 
 
@@ -117,71 +117,6 @@ class MeetingVoiceRequestTests(unittest.TestCase):
         self.assertEqual(preset.sami, "zh_female_xiaopengyou")
         self.assertEqual(captured["tempo"], 1.3)
         self.assertEqual(paths, {"line": "raw.ogg"})
-
-    def test_explicit_manifest_voice_wins_over_inherited_environment(self):
-        env_voice = "甜美年轻女声1.6倍速"
-        manifest_voice = "阳光活力男声1.2倍速"
-        with patch.dict("os.environ", {"JY_OPERATOR_VOICE": env_voice}):
-            chosen = cli._apply_operator_voice_input({"voice": manifest_voice})
-            normalized = rulepack.apply_manifest_defaults(chosen)
-            preset, blocker = cli._lock_voice_once(normalized)
-            self.assertIsNone(blocker)
-            self.assertEqual(normalized["voice"], manifest_voice)
-            self.assertEqual(normalized["voice_tempo"], 1.2)
-            self.assertEqual(preset.sami, "zh_male_huoli")
-
-            with tempfile.TemporaryDirectory() as tmp, \
-                 patch.object(cli.timing_contract, "split_sentences", return_value=[{"text": "spoken"}]), \
-                 patch.object(cli.timing_contract, "sentence_key", return_value="k0"), \
-                 patch.object(cli.timing_contract, "sentence_text", side_effect=lambda row: row["text"]), \
-                 patch.object(cli.timing_contract, "narration_timing", return_value={}), \
-                 patch.object(cli, "_audio_probe", return_value=None), \
-                 patch.object(engine, "find_jianying_editor_root", return_value=Path(tmp)), \
-                 patch.object(engine, "choose_profile", return_value=SimpleNamespace(tts_concurrency=2)), \
-                 patch.object(engine, "apply_process_priority"), \
-                 patch.object(engine.OrchestrationEngine, "_load_probe_cache"), \
-                 patch.object(engine, "find_ffmpeg", return_value=(None, None)), \
-                 patch.object(engine, "bootstrap_path"):
-                pre_calls = []
-                with patch.object(voice_tts, "generate_batch",
-                                  side_effect=lambda *a, **kw: (pre_calls.append(kw.copy()) or (preset, {"k0": "raw.ogg"}))):
-                    cli._pre_synthesize_narration(normalized, Path(tmp), preset)
-                self.assertEqual(pre_calls[0]["tempo"], 1.2)
-                self.assertEqual(pre_calls[0]["voice_spec"].sami, preset.sami)
-
-                eng = engine.OrchestrationEngine(normalized, Path(tmp), Path(tmp))
-                self.assertEqual(eng.decide_voice()[0].sami, preset.sami)
-                eng.profile = SimpleNamespace(tts_concurrency=2)
-                calls = []
-                with patch.object(voice_tts, "generate_batch",
-                                  side_effect=lambda *a, **kw: (calls.append(kw.copy()) or (preset, {"k0": "out.ogg"}))):
-                    eng.synthesize([engine.Clip("v.mp4", 0, 1, text="spoken")], preset)
-                self.assertEqual(calls[0]["tempo"], 1.2)
-                self.assertEqual(calls[0]["voice_spec"].sami, preset.sami)
-                self.assertEqual(calls[0]["voice_spec"].sami, pre_calls[0]["voice_spec"].sami)
-
-    def test_environment_fallback_suffix_is_resolved_before_defaults(self):
-        env_voice = "甜美年轻女声1.6倍速"
-        with patch.dict("os.environ", {"JY_OPERATOR_VOICE": env_voice}):
-            normalized = rulepack.apply_manifest_defaults(
-                cli._apply_operator_voice_input({"product": "卫生巾"}))
-            self.assertEqual(normalized["voice"], env_voice)
-            self.assertEqual(normalized["voice_tempo"], 1.6)
-            preset, blocker = cli._lock_voice_once(normalized)
-            self.assertIsNone(blocker)
-            self.assertEqual(preset.sami, "zh_female_xiaopengyou")
-
-            with tempfile.TemporaryDirectory() as tmp, \
-                 patch.object(engine, "find_jianying_editor_root", return_value=Path(tmp)), \
-                 patch.object(engine, "choose_profile", return_value=SimpleNamespace(tts_concurrency=2)), \
-                 patch.object(engine, "apply_process_priority"), \
-                 patch.object(engine.OrchestrationEngine, "_load_probe_cache"), \
-                 patch.object(engine, "find_ffmpeg", return_value=(None, None)), \
-                 patch.object(engine, "bootstrap_path"):
-                eng = engine.OrchestrationEngine({"product": "卫生巾"}, Path(tmp), Path(tmp))
-                self.assertEqual(eng.m["voice"], env_voice)
-                self.assertEqual(eng.m["voice_tempo"], 1.6)
-                self.assertEqual(eng.decide_voice()[0].sami, preset.sami)
 
 
     def test_shipped_catalog_resolves_operator_voice_names(self):

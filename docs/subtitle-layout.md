@@ -20,6 +20,6 @@
 
 ## 验证
 
-专项：`test_caption_layout.py`、`test_meeting_caption_integration.py`、`test_default_headless.py`、`test_timeline_export.py`、`test_timeline_render.py`；跨共享合同修改还运行两套全量与架构检查。覆盖真实断句反例、不同新商品名、相对从句、数量规格、否定/效果短语、中文长句、中英混排、emoji肤色/旗帜/组合字符、多行高度、横竖屏、高亮偏移与逐项样式回读。
+字幕回归见 `test_caption_layout.py`、`test_meeting_caption_integration.py` 和 `test_catalog_intake.py`。
 
 真实字体的 FFmpeg 渲染与无头草稿参数回读分别记录。二者通过仍不能代替剪映原生输出的像素验收；当前原生导出对 production-library 附加标记的快照兼容性另有待解决项，不能跳过构建清单检查来获得通过。

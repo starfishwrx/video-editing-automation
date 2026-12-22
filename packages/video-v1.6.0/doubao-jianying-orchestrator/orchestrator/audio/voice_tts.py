@@ -11,11 +11,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 from ..runtime.platform_env import find_ffmpeg, find_jianying_editor_root
 from ..selection.timing_contract import AUDIO_PIPELINE_VERSION
-from .voice_catalog import VoicePreset, resolve_voice
+from .voice_catalog import VoicePreset
 from .voice_request import resolve_voice_request, validate_tempo
 
 
@@ -339,8 +338,7 @@ def _repair_short_narration(item, original, out_dir, preset, *, tempo, edge_trim
 
 def generate_batch(items: list[dict], out_dir: Path, voice_spec=None, *,
                    concurrency: int | None = None, tempo: float | None = None,
-                   edge_trim: bool = True, final_narration: dict | None = None,
-                   merge_candidates: dict | None = None) -> tuple[VoicePreset, dict]:
+                   edge_trim: bool = True, final_narration: dict | None = None) -> tuple[VoicePreset, dict]:
     _validate_items(items)
     if concurrency is None:
         from ..runtime.proc_slots import env_int
@@ -384,12 +382,6 @@ def generate_batch(items: list[dict], out_dir: Path, voice_spec=None, *,
             except NarrationError as exc:
                 item = items_by_key[key]
                 if str(exc) != "NARRATION_EDGE_REPAIR_UNSAFE" or len(item["text"].strip()) > 12:
-                    raise
-                merged_text = (merge_candidates or {}).get(key)
-                if merged_text and cache.lookup(cache_root, cache.identity(
-                        merged_text, preset.sami, tempo, final_narration, edge_trim)):
-                    exc.narration_key = key
-                    exc.narration_text = item["text"]
                     raise
                 try:
                     final_paths[key] = _repair_short_narration(item, path, out_dir, preset,

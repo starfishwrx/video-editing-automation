@@ -7,10 +7,24 @@ import threading
 import unittest
 from unittest import mock
 
-import test_ai_editor as fixtures
+import tempfile
 from test_frame_batch import accurate_seek_test_ffmpeg
 from orchestrator import ai_editor_contract as contract, ai_editor_qc
 from orchestrator import draft_visual_qc as qc, vision_analyzer, visual_qc_contract
+
+
+from orchestrator.policy import presentation
+
+
+def phase(**changes):
+    raw = dict(schema=presentation.SCHEMA, kind="dynamic", start_us=100_000,
+               reveal_us=700_000, readable_end_us=1_100_000, end_us=2_200_000,
+               action="商品从侧向转向镜头", result="正面包装到位并可辨认",
+               change=dict(kind='orientation', actor='product', before='商品侧面朝向镜头', after='商品正面朝向镜头', product_state_changed=True),
+               start_censored=False, end_censored=False)
+    raw.update(changes)
+    return presentation.normalize(raw, {"start": 0, "end": 8_000_000},
+                                  [100_000, 500_000, 900_000, 1_100_000, 2_000_000])
 
 
 class AIEditorQCIntegrationTests(unittest.TestCase):
@@ -51,14 +65,12 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
                 self.assertEqual(decoded[path]["output_tick"], tick)
                 self.assertEqual(path.read_bytes(), single.read_bytes())
 
-    def test_weipin_numeric_absorption_guidance_reaches_selection_and_final_qc(self):
+    def test_weipin_numeric_absorption_guidance_reaches_final_qc(self):
         from orchestrator.policy.playback import WEIPIN_ABSORPTION_GUIDANCE
-        from orchestrator.selection.experiment_groups import groups
 
         for claim_text in ("20倍吸水，几秒吸完", "16倍瞬吸技术"):
             claim = {"index": 1, "category": "weipin", "product": "卫生巾", "claim": claim_text,
                      "shot_id": "fixture", "selection_mode": "legacy", "degraded": False}
-            self.assertTrue(list(groups([{"index": 1, "text": claim_text}])))
             for prompt in (contract.policy_prompt(claim), qc._prompt([claim], 2, force_ai=True),
                            qc._prompt([claim], 2)):
                 self.assertIn(WEIPIN_ABSORPTION_GUIDANCE, prompt)
@@ -171,7 +183,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
     def test_single_pack_pcs_or_sheets_satisfies_divisible_multi_pack_total_sheets(self):
         from orchestrator.policy import paper_claims
-        from orchestrator.selection import evidence_recall
 
         samples = [101, 109]
         base = {"kind": "readable_label", "object_matches": True, "action_frame": 1, "result_frame": 2,
@@ -193,9 +204,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
                 covered, _ = paper_claims.output_coverage(script, evidence, {1: (100, 110)})
                 self.assertEqual(bool(covered), expected)
 
-        for ok_obs in ("用棉柔巾擦拭脸部", "手持白色洗脸巾擦拭手臂皮肤", "擦拭手背和手腕", "擦手演示"):
-            self.assertEqual(evidence_recall._gap("干着用吸水快，擦脸清爽", ok_obs), [])
-        self.assertIn("擦脸", evidence_recall._gap("干着用吸水快，擦脸清爽", "桌面静态陈列多包棉柔巾"))
         policy = contract.policy_prompt({"category": "zhipin"}, include_presentation=False)
         self.assertIn("140PCS", policy)
         self.assertIn("擦拭手臂、手背或手部皮肤", policy)
@@ -241,11 +249,45 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
 
     def setUp(self):
-        self.fixture = fixtures.AIEditorTests()
-        self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-        self.root = self.fixture.root
-        self.match = self.fixture.result()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.video = self.root / "synthetic.mp4"
+        self.video.write_bytes(b"synthetic source identity")
+        self.manifest = {"selection_mode": "ai_editor", "product": "合成商品", "head_trim_s": 0,
+            "tail_trim_s": 0, "tail_pad_s": 0, "segments": [{"text": "薄薄的一层很舒服", "audio_duration_us": 2000000}]}
+        self.shot = {"shot_id": "handfeel", "video": str(self.video), "status": "ready_for_matching",
+            "source_start": 0, "source_end": 6, "duration": 6, "material_duration_us": 6000000,
+            "role": "usage_demo", "evidence_strength": "C"}
+        self.sentence = {"index": 1, "text": self.manifest["segments"][0]["text"], "kind": "selling_point",
+            "selling_points": [{"id": "p1", "text": "轻薄舒适"}], "candidate_ids": ["handfeel"]}
+        self.review = {"shot_id": "handfeel", "verdict": "matched", "same_product": True,
+            "basis": "editorial_fit", "observation": "手指轻捏薄边，巾体自然垂坠", "reason": "贴切展示轻薄手感",
+            "confidence": .9, "supported_point_ids": ["p1"], "time_sensitive": False,
+            "evidence_intervals_us": [{"start": 2000000, "end": 3000000}],
+            "source_identity": contract.source_identity(self.video)}
+        segment = {
+            **self.manifest["segments"][0], "video": str(self.video), "selection_mode": "ai_editor",
+            "source_start": 2.0, "source_end": 4.0, "duration": 2.0, "video_speed": 1.0,
+            "temporary_shot_id": "handfeel", "shot_id": "handfeel", "visual_role": "product_display",
+            "time_sensitive": False, "speed_range_override": [1.0, 1.0], "preferred_speed": 1.0,
+            "action_complete": True, "has_subject": True, "claim_text": self.sentence["text"],
+            "sentence_kind": "selling_point", "selling_points": self.sentence["selling_points"],
+            "evidence_intervals": [{"start": 2.0, "end": 3.0, "claim": self.review["observation"],
+                                    "evidence_source": "ai_editor_pixel_review"}],
+        }
+        segment["ai_selection"] = {
+            "schema": contract.RECEIPT_SCHEMA, "policy_version": contract.POLICY_VERSION, "index": 1,
+            "text": segment["text"], "sentence_kind": "selling_point", "selling_points": segment["selling_points"],
+            "video": str(self.video), "window_us": {"start": 2_000_000, "end": 4_000_000},
+            "playback_policy_version": contract.playback.VERSION, "video_speed": 1.0,
+            "speed_range_override": [1.0, 1.0], "preferred_speed": 1.0, "judgment": "matched",
+            "scene_ids": [], "sentence_scene_ids": [], "scarce_reuse_reason": "", **self.review,
+            "identity": {"model": "synthetic-model", "editorial_rules": contract.rules_identity(self.manifest),
+                         "manifest_sha256": contract.digest(self.manifest),
+                         "analysis_sha256": contract.digest({"shots": [self.shot]}),
+                         "timing_sha256": contract.digest(None), "prompt_sha256": contract.digest(contract.POLICY)}
+        }
+        self.match = {"ok": True, "selection_mode": "ai_editor", "segments": [segment],
+                      "manifest": {**self.manifest, "segments": [segment]}}
         self.match["manifest"]["delivery_mode"] = "formal"
         self.segment = self.match["segments"][0]
         self.report = self.root / "report"
@@ -382,12 +424,12 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
     def write_reports(self):
         (self.report / "shot_match_report.json").write_text(json.dumps(self.match), encoding="utf-8")
-        (self.report / "shot_candidates.json").write_text(json.dumps({"shots": [self.fixture.shot]}), encoding="utf-8")
+        (self.report / "shot_candidates.json").write_text(json.dumps({"shots": [self.shot]}), encoding="utf-8")
         (self.draft / "ai_selection_identity.json").write_text(json.dumps({
             "schema": "chatcut-ai-draft-v1", "selection_mode": self.match.get("selection_mode", "ai_editor"),
             "editorial_rules": contract.rules_identity(self.match["manifest"]), "policy_version": contract.POLICY_VERSION,
             "selection_sha256": contract.digest(self.match["segments"])}), encoding="utf-8")
-        info = {"duration": 2000000, "materials": {"videos": [{"id": "v1", "path": str(self.fixture.video)}]},
+        info = {"duration": 2000000, "materials": {"videos": [{"id": "v1", "path": str(self.video)}]},
             "tracks": [{"type": "video", "segments": [{"material_id": "v1",
                 "source_timerange": {"start": round(self.segment["source_start"] * 1e6),
                                      "duration": round(self.segment["duration"] * 1e6)},
@@ -415,7 +457,7 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
         from tools import production_eval
         self.assertTrue(production_eval.visual_qc_contract.report_matches_draft(result, self.draft))
-        self.fixture.video.write_bytes(b"source changed after QC")
+        self.video.write_bytes(b"source changed after QC")
         self.assertFalse(production_eval.visual_qc_contract.report_matches_draft(result, self.draft))
 
     def test_contradictory_paper_grade_needs_facts_from_the_actual_cut(self):
@@ -516,7 +558,7 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
     def test_upright_working_copy_keeps_original_binding_and_invalidates_on_mapping_change(self):
         from orchestrator.media import source_normalization as prepared
-        source = self.fixture.video
+        source = self.video
         actual = self.root / "upright.mp4"
         actual.write_bytes(b"synthetic transformed pixels with different bytes")
         receipt = {"schema": prepared.VERSION, "source": contract.source_identity(source),
@@ -583,25 +625,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
                 code, result = self.run_qc(version)
                 self.assertEqual((code, result["status"]), (2, "UNCERTIFIED"), result)
 
-    def test_recovery_audio_binding_and_native_selection_identity_reach_qc_consumer(self):
-        from orchestrator.application import recovery_audio
-        from orchestrator.selection import timing_contract
-        audio = self.root / "retained.wav"
-        audio.write_bytes(b"retained audio fixture")
-        timing = self.root / "timing.json"
-        timing.write_text(json.dumps({"rows": [{"key": timing_contract.sentence_key(self.segment, 1),
-            "text": self.segment["text"], "tts_path": str(audio), "audio_duration_us": 2_000_000,
-            "timing_certainty": "audio"}]}), encoding="utf-8")
-        manifest = {**self.match["manifest"], "narration_timing_file": str(timing)}
-        bound = recovery_audio.bind_and_record(manifest, self.match, self.report)
-        identity_path = self.draft / "ai_selection_identity.json"
-        identity = json.loads(identity_path.read_text(encoding="utf-8"))
-        identity["selection_sha256"] = contract.digest(bound["segments"])
-        identity_path.write_text(json.dumps(identity), encoding="utf-8")
-        code, result = self.run_qc()
-        self.assertEqual((code, result["status"]), (0, "PASS"), result)
-        self.assertEqual(visual_qc_contract.report_status(result), "PASS")
-        self.assertTrue(visual_qc_contract.report_matches_draft(result, self.draft))
 
     def test_actual_draft_cut_cannot_drop_the_result(self):
         info = json.loads((self.draft / "draft_info.json").read_text())
@@ -682,7 +705,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         extract.assert_called_once()
 
     def test_static_match_cannot_waive_a_required_presentation_action(self):
-        from test_presentation_windows import phase
         claim={'ai_segment':{'ai_selection':{'presentation_observation':phase()}}}
         row={'index':1,'match_level':'DIRECT','visual_ok':True,'reason':'普通促销陈列足够','observed':'实际商品画面','confidence':.9}
         good={'actor':'product','change_visible':True,'result_visibility':'clear','observation':'实际看见商品转正及正面到位'}
@@ -701,7 +723,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
     def test_persisted_action_gate_uses_bound_selection_not_deletable_markers(self):
         import copy
-        from test_presentation_windows import phase
         _, result = self.run_qc()
         result['selection_segments'][0]['ai_selection']['presentation_observation'] = phase()
         result['selection_sha256'] = contract.digest(result['selection_segments'])
@@ -726,7 +747,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         self.assertFalse(visual_qc_contract.report_matches_draft(edited,self.draft))
 
     def test_continuous_group_cannot_disagree_about_shared_action(self):
-        from test_presentation_windows import phase
         group={'input':{'presentation_observations':[phase()]}}
         segments=[dict(selection_mode='ai_editor',continuity_group=group) for _ in range(2)]
         rows=[dict(index=i,presentation_check_required=True,presentation_expected_actors=['product'],
@@ -737,7 +757,6 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
         self.assertTrue(all('PRESENTATION_GROUP_CHECK_INCONSISTENT' in codes for codes in errors.values()))
 
     def test_reveal_requires_the_observed_subject_not_a_kind_based_assumption(self):
-        from test_presentation_windows import phase
         for actor in ('product','occluder'):
             observation=phase(change=dict(kind='reveal',actor=actor,before='商品被遮住',after='商品完整露出',product_state_changed=True))
             claim={'ai_segment':{'ai_selection':{'presentation_observation':observation}}}
@@ -749,13 +768,13 @@ class AIEditorQCIntegrationTests(unittest.TestCase):
 
     def test_staged_media_is_accepted_only_when_bytes_and_original_identity_match(self):
         staged = self.root / "staged.mp4"
-        staged.write_bytes(self.fixture.video.read_bytes())
-        expected = contract.source_identity(self.fixture.video)
+        staged.write_bytes(self.video.read_bytes())
+        expected = contract.source_identity(self.video)
         self.assertTrue(ai_editor_qc.source_matches_receipt(str(staged), expected))
         staged.write_bytes(b"different staged bytes")
         self.assertFalse(ai_editor_qc.source_matches_receipt(str(staged), expected))
-        staged.write_bytes(self.fixture.video.read_bytes())
-        self.fixture.video.write_bytes(b"original changed")
+        staged.write_bytes(self.video.read_bytes())
+        self.video.write_bytes(b"original changed")
         self.assertFalse(ai_editor_qc.source_matches_receipt(str(staged), expected))
 
 

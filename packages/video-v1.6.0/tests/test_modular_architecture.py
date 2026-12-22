@@ -120,16 +120,12 @@ assert "batch_worker" not in sys.modules
         subprocess.run([sys.executable, "-X", "utf8", "-c", script], cwd=SKILL.parent,
                        check=True, capture_output=True, text=True, timeout=30)
 
-    def test_pure_contracts_and_clip_do_not_load_engine(self):
+    def test_pure_contracts_do_not_load_application_or_expose_retired_engine(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); "
             "from orchestrator import __version__, ai_editor_contract, visual_qc_contract; "
-            "from orchestrator.domain.clips import Clip; "
-            "assert Clip('video', 0, 1).parent_index == -1; "
-            "assert 'orchestrator.application.engine' not in sys.modules; "
             "assert 'orchestrator.application.cli' not in sys.modules; "
-            "from orchestrator import OrchestrationEngine; "
-            "from orchestrator.engine import Clip as LegacyClip; assert LegacyClip is Clip"
+            "assert not hasattr(sys.modules['orchestrator'], 'OrchestrationEngine')"
         )
         subprocess.run([sys.executable, "-X", "utf8", "-c", script, str(SKILL)],
                        check=True, capture_output=True, text=True, timeout=30)

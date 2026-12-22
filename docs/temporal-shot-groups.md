@@ -1,5 +1,11 @@
 # 视频时序观察与跨句视觉组
 
+2026-12-21 已移除这套实验工具，见 [ADR 0021](adr/0021-retire-automatic-selection.md)。历史实验保存在 Git 记录中。当前操作见[逐句选镜与返修](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)和[逐句画面复核](subsystems/visual-matching.md)。
+
+## 历史验证记录
+
+以下仅记录当时的命令与结果。对应实验命令已删除。
+
 这是固定配音下的显式预览能力，默认生产与正式验收入口保持原有行为。
 
 `orchestrator/vision/temporal_video.py` 把实际 MP4 作为 `video_url` 发送给已配置的 Qwen 兼容服务，支持请求 0.1–10 FPS。没有服务不支持时的拼图或其他模型回退。模型身份、视频身份、请求 FPS 与调用账本留在输出目录；共享客户端继续负责账号并发、期限、最多两次请求和恢复。请求 FPS 是期望采样率，不能当成服务实际看过每一帧的证明。

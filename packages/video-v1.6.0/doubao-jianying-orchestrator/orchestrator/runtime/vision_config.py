@@ -53,18 +53,14 @@ def missing_required(manifest: dict | None = None) -> list[str]:
         if not (os.environ.get("JY_QWEN_API_KEY", "").strip() or os.environ.get("JY_VISION_TEXT_API_KEY", "").strip()):
             missing.append("JY_QWEN_API_KEY (or JY_VISION_TEXT_API_KEY)")
         return missing
-    from ..ai_editor_contract import selection_mode
     text_override = os.environ.get("JY_AI_EDITOR_QWEN", "").strip() == "1"
-    text_only = (bool((manifest or {}).get("material_catalog_file")) and
-                 selection_mode(manifest) == "ai_editor" and text_override)
     missing = []
     endpoint = os.environ.get("JY_VOLC_BASE_URL", "").strip()
-    if not text_only and endpoint and not _valid_url(endpoint):
+    if endpoint and not _valid_url(endpoint):
         missing.append("JY_VOLC_BASE_URL_INVALID")
-    if not text_only and not (os.environ.get("ARK_API_KEY", "").strip() or os.environ.get("JY_VOLC_API_KEY", "").strip()):
+    if not (os.environ.get("ARK_API_KEY", "").strip() or os.environ.get("JY_VOLC_API_KEY", "").strip()):
         missing.append("ARK_API_KEY (or JY_VOLC_API_KEY)")
-    mode = selection_mode(manifest)
-    if mode in {"ai_editor", "rule_then_ai"} and text_override:
+    if text_override:
         for name in ("JY_VISION_TEXT_BASE_URL", "JY_VISION_TEXT_MODEL", "JY_VISION_TEXT_API_KEY"):
             if not os.environ.get(name, "").strip():
                 missing.append(name)

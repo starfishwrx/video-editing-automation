@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import sys
 import tempfile
@@ -12,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import frame_quality, phase_timing, vision_analyzer  # noqa: E402
+from orchestrator import frame_quality, vision_analyzer  # noqa: E402
 
 
 def _save(path: Path, color, size=(160, 90), blur: bool = False) -> Path:
@@ -166,127 +165,6 @@ class VisionWiringTests(unittest.TestCase):
         self.assertGreaterEqual(len(frames), 2)
         self.assertTrue(all("quality" in f for f in frames))
         self.assertTrue(all(0.0 <= f["timestamp"] <= 3.0 for f in frames))
-
-
-class PhaseWiringTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="fq_phase_")
-        self.root = Path(self.tmp.name)
-        self.env = mock.patch.dict(os.environ, {"JY_FRAME_QUALITY": "1"}, clear=False)
-        self.env.start()
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
-
-    def test_phase_cache_key_includes_quality_version(self):
-        video = self.root / "clip.mp4"
-        video.write_bytes(b"abc")
-        shot = {"video": str(video), "source_start": 1.0, "source_end": 4.0}
-        scene = {"id": "absorb", "phases": [{"name": "prep"}, {"name": "result"}]}
-        key_on = phase_timing._cache_key(shot, scene)
-        os.environ["JY_FRAME_QUALITY"] = "0"
-        key_off = phase_timing._cache_key(shot, scene)
-        self.assertTrue(key_on)
-        self.assertNotEqual(key_on, key_off)
-        self.assertEqual(phase_timing.PHASE_TIMING_VERSION, "phase-timing-v3")
-        self.assertEqual(frame_quality.FRAME_QUALITY_VERSION, "frame-quality-v2")
-
-    def test_phase_cache_key_binds_model_endpoint_and_phase_description(self):
-        video = self.root / "clip.mp4"
-        video.write_bytes(b"abc")
-        shot = {"video": str(video), "source_start": 1.0, "source_end": 4.0}
-        scene = {"id": "absorb", "phases": [{"name": "result", "describe": "show the result"}]}
-        with mock.patch.dict(os.environ, {"JY_VISION_TRANSPORT": "qwen", "JY_QWEN_MODEL": "a",
-                                          "JY_QWEN_BASE_URL": "https://a.invalid/v1"}):
-            first = phase_timing._cache_key(shot, scene)
-            os.environ["JY_QWEN_MODEL"] = "b"
-            second = phase_timing._cache_key(shot, scene)
-            os.environ["JY_QWEN_BASE_URL"] = "https://b.invalid/v1"
-            third = phase_timing._cache_key(shot, scene)
-            changed = phase_timing._cache_key(shot, {**scene, "phases": [
-                {"name": "result", "describe": "show the complete action"}]})
-        self.assertEqual(len({first, second, third, changed}), 4)
-
-    def test_locate_all_hard_reject_does_not_build_sheet(self):
-        video = self.root / "clip.mp4"
-        video.write_bytes(b"abc")
-        report = self.root / "report"
-        report.mkdir()
-
-        def extract(path, timestamp, output, ffmpeg=None):
-            _save(Path(output), (255, 255, 255))
-            return True
-
-        def extract_batch(path, requests, ffmpeg=None):
-            return [extract(path, ts, out, ffmpeg=ffmpeg) for ts, out in requests]
-
-        runner = mock.Mock(return_value=(True, "{}"))
-        shot = {"video": str(video), "source_start": 1.0, "source_end": 4.0}
-        scene = {
-            "id": "absorb", "label": "吸水",
-            "phases": [
-                {"name": "prep", "label": "准备", "describe": "准备"},
-                {"name": "result", "label": "结果", "describe": "结果"},
-            ],
-        }
-        with mock.patch("orchestrator.shot_analyzer.extract_frame", side_effect=extract), \
-             mock.patch("orchestrator.shot_analyzer.extract_frames_batch",
-                        side_effect=extract_batch):
-            result = phase_timing.locate(
-                shot, scene, report, runner=runner)
-        self.assertFalse(result.get("ok"))
-        self.assertEqual(result.get("reason"), "PHASE_FRAME_EXTRACT_FAILED")
-        runner.assert_not_called()
-
-    def test_locate_swaps_within_half_step_and_stays_monotonic(self):
-        video = self.root / "clip.mp4"
-        video.write_bytes(b"abc")
-        report = self.root / "report"
-        report.mkdir()
-        sharp = self.root / "sharp.jpg"
-        black = self.root / "black.jpg"
-        _textured(sharp)
-        _save(black, (0, 0, 0))
-
-        def extract(path, timestamp, output, ffmpeg=None):
-            if "_alt" in output.name:
-                Image.open(sharp).save(output)
-            else:
-                Image.open(black).save(output)
-            return True
-
-        def runner(sheet, prompt):
-            import re
-            stamps = [float(v) for v in re.findall(r"t=([0-9.]+)s", prompt)]
-            self.assertGreaterEqual(len(stamps), 2)
-            mid = len(stamps) // 2
-            return True, json.dumps({
-                "complete": True,
-                "phases": [
-                    {"name": "prep", "start": stamps[0], "end": stamps[mid - 1]},
-                    {"name": "result", "start": stamps[mid], "end": stamps[-1]},
-                ],
-                "note": "",
-            })
-
-        shot = {"video": str(video), "source_start": 1.0, "source_end": 4.0}
-        scene = {
-            "id": "absorb", "label": "吸水",
-            "phases": [
-                {"name": "prep", "label": "准备", "describe": "准备"},
-                {"name": "result", "label": "结果", "describe": "结果"},
-            ],
-        }
-        with mock.patch("orchestrator.shot_analyzer.extract_frame", side_effect=extract):
-            result = phase_timing.locate(
-                shot, scene, report, runner=runner)
-        self.assertTrue(result.get("ok"), result)
-        times = result["sample_times"]
-        self.assertEqual(times, sorted(times))
-        self.assertTrue(all(1.0 <= t <= 4.0 for t in times))
-        self.assertTrue(result.get("frame_quality"))
-        self.assertTrue(any(row.get("replaced") for row in result["frame_quality"]))
 
 
 if __name__ == "__main__":

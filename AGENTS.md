@@ -20,19 +20,15 @@
 |---|---|---|
 | 新用户入口 / 模型和环境配置 | `docs/quickstart.md`, `docs/model-and-vision.md`, `ENVIRONMENT.md`（活包内） | 活包 `examples/`、`orchestrator/runtime/vision_config.py`、`orchestrator/vision/vision_analyzer.py` |
 | GitHub 协作 / 离线 CI | `CONTRIBUTING.md`, `docs/test.md` | `.github/workflows/ci.yml`, `.github/PULL_REQUEST_TEMPLATE.md` |
-| 编排主流程 / 闸门顺序 / 默认无头草稿写入 | `docs/subsystems/orchestrator-engine.md` | `orchestrator/application/{engine,headless_production}.py`、`orchestrator/runtime/{headless,draft_documents}.py`、`orchestrator/domain/clips.py` |
-| CLI 子命令（env/build/recover/…） | `docs/subsystems/orchestrator-cli.md` | `orchestrator/application/cli.py` |
-| 选镜、视觉证据、语义闸门 | `docs/subsystems/visual-matching.md` | `orchestrator/{selection,vision,quality}/`、`policy/semantic_gate.py`；原位公共合同 `ai_editor_contract.py`、`visual_qc_contract.py` |
-| 文案驱动识别与无草稿复核 | `docs/plans/20261102-purpose-driven-selection.md` | `vision/purpose_review.py`、`selection/purpose_selection.py`、`application/purpose_production.py`；活包 `tools/purpose_production.py`；显式隔离入口，默认生产未切换 |
-| 展示可读性与单句优化 | `docs/shot-usability.md` | `vision/{shot_quality_review,display_compare}.py`、`selection/shot_usability.py`、`application/display_optimization.py`、活包`tools/display_selection.py`；可读性仅作辅助，卖点信息优先见下一行；最多三候选，固定音轨单句预览 |
-| 动作是否传达卖点 | `docs/shot-selling-point-value.md` | `vision/{shot_value_review,purpose_inventory}.py`、`selection/{shot_value,purpose_retrieval}.py`；动作/展示→可见信息→原文卖点，至少一个具体点即可选，其他只备注；按原句召回不被通用展示池覆盖，先三条失败最多补三条，描述不能替代实际画面 |
-| 卫品实验配对与局部变速 | `docs/weipin-experiments.md` | 默认`selection/experiment_groups.py`组合既有`vision/experiment_{pair_review,event_review}.py`、`selection/experiment_{contract,retiming,events}.py`；与单源分相和`sentence_continuity`共用`policy/continuity.py`组合同。默认用GLM/Qwen实际源帧，不要求额外视频服务；`tools.weipin_experiment`仍显式预览。同次倒液、吸收、纸巾验证三段均可按需加速，无固定倍速上限。分别验收实验配对、时长和成片中三段的可见性 |
-| 品类规则包 / 场景规则 / 相位 | `packages/video-v1.6.0/doubao-jianying-orchestrator/references/production_quality_and_lessons.md` | `orchestrator/rulepack.py`、`policy/scene_rules.py`、`vision/phase_timing.py`、`rules/*.json` |
-| 口播/TTS/音色/BGM/响度 | `docs/subsystems/audio-voice.md`, `docs/programmatic-production.md` | `orchestrator/audio/`（含`final_bgm.py`业务音乐准备）、`orchestrator/policy/script_polish.py` |
-| 时序契约 / 音画对齐 | `docs/subsystems/timing.md` | `orchestrator/selection/timing_contract.py`、`orchestrator/media/stability.py` |
+| 逐句清单 / 后台写稿 | `docs/subsystems/orchestrator-engine.md` | `tools/edit_plan.py`、`tools/workflow/catalog_intake.py`、`tools/acceptance/catalog_draft.py` |
+| 环境、配音与单片诊断 | `docs/subsystems/orchestrator-cli.md` | `orchestrator/application/cli.py`、`orchestrator/vision/source_review.py` |
+| 切片与连续动作复核 | `docs/subsystems/visual-matching.md` | `tools/acceptance/catalog_cut_qc.py`、`tools/acceptance/catalog_continuity.py` |
+| 品类规则和画面要求 | `docs/adr/0019-editing-skills-by-category.md` | `orchestrator/rulepack.py`、`orchestrator/policy/`、`orchestrator/rules/` |
+| 口播/TTS/音色/BGM/响度 | `docs/subsystems/audio-voice.md` | `orchestrator/audio/`、`tools/edit_plan.py` |
+| 时序与口播 | `docs/subsystems/timing.md` | `tools/edit_plan.py`、`orchestrator/selection/timing_contract.py` |
 | 编解码 / ffmpeg / GPU | `docs/subsystems/media-codec.md` | `orchestrator/media/`、`orchestrator/runtime/platform_env.py` |
-| 容量 / 资源 / 任务日志 / 恢复 | `docs/subsystems/runtime-and-recovery.md` | `orchestrator/runtime/`、`quality/{diagnostics,draft_safety}.py`、`delivery/migration.py` |
-| 纸品动作 / 帧域求解 / 诊断预览 | `docs/paper-action-windows.md`, `docs/paper-selection-replay.md` | `orchestrator/selection/paper_*.py`、`media/action_frames.py`；活包 `tools/{paper_selection_replay,selection_preview}.py`；尚未接入默认生产 |
+| 运行资源和恢复 | `docs/subsystems/runtime-and-recovery.md` | `orchestrator/runtime/`、`tools/batch_dispatch.py`、`batch_worker.py` |
+| 纸品动作与预览 | `docs/paper-action-windows.md` | `tools/selection_preview.py`、`orchestrator/selection/paper_action_windows.py` |
 | 独立时间线 / 无草稿工作预览 / 无头待审交接 | `docs/programmatic-production.md`, `docs/plans/20261101-programmatic-production.md` | `orchestrator/domain/timeline.py`、`application/production.py`、`audio/final_assets.py`、`media/timeline_render.py`、`quality/{production_qc,timeline_export}.py`、`delivery/jianying_export.py`；活包 `tools/{production,headless_review_delivery}.py`；固定选镜与待审交接显式入口，正式内容与导出验收仍待实施 |
 | 剪映草稿底层操作 | `docs/subsystems/jianying-editor.md` | `packages/video-v1.6.0/jianying-editor/scripts/**`（`vendor/pyJianYingDraft` 原则上不改） |
 | 定时脚本 / 队列 / 闭环 / 评估 | `docs/windows-pipeline.md`, `docs/subsystems/package-tools.md` | `packages/video-v1.6.0/batch_worker.py`, `tools/batch_dispatch.py`, `tools/workflow/closed_loop.py`, `tools/*.py` |
@@ -48,7 +44,7 @@
 
 - 顺序固定为定向检查 → 独立审阅/修正 → 最终一次本地全量（范围需要时）；新增文件先加入 Git 索引，媒体与 UTF-8 环境先准备好。不要因每次 commit/push/安装重复全量。
 - 单模块小改动默认只跑对应模块及直接调用方，映射见 `docs/test.md`；不要每次修改都运行两套全量。
-- 例如 BGM：活包根执行 `uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -p "test_*bgm.py" -q` 和 `-p test_default_headless.py`（同一 discover 目录），当前35项；再执行 `uv run --frozen python -X utf8 -m tools.check_architecture`。
+- 修改配乐时核对 `test_final_bgm.py`、`test_meeting_bgm.py` 和 `test_catalog_intake.py`。
 - 跨模块、共享合同或正式质量／交付门禁变更才本地全量；范围不确定也用全量。PR/main/手动 CI 保持两套 discover 并行，稳定聚合检查失败关闭，见 ADR 0011。
 - 发版 PR 用 `tools.release_package build --output <包外新目录> --checks full`，在最终解压目录跑一次全量即可。最终代码未变时，不再分别在开发树、解压目录和安装面重跑全套；安装只验证入口、依赖和必要案例。
 - 改了闸门/状态：必须保留「该拦住的输入确实被拦住」的行为覆盖。低价值源码字符串、文档数字及重复存在性检查可以精简；音频、动作证据、formal和NAS恢复保护不能删。
@@ -59,15 +55,14 @@
 ```powershell
 cd packages/video-v1.6.0/doubao-jianying-orchestrator
 uv run --frozen python -X utf8 -m orchestrator.cli env
-uv run --frozen python -X utf8 -m orchestrator.cli build --input /abs/manifest.json --report-dir .jy_run
-uv run --frozen python -X utf8 -m orchestrator.cli recover --input /abs/manifest.json --stage draft_write --report-dir .jy_run
-uv run --frozen python -X utf8 -m orchestrator.cli review-script --input /abs/manifest.json --report-dir .jy_run
+uv run --locked python -X utf8 run.py analyze-shots --help
+uv run --locked python -X utf8 run.py diagnose-timeline --help
 ```
 
 ## 3. 不许做
 
 - 不将默认 GLM-5.3-Flash（`glm-5.3-flash`）简称为 GLM-5.3 或 ChatGLM3；transport、模型 ID、选镜模式与 QC 版本分开说明，改默认值时同步入口文档。
-- 运行时视觉与文字请求只走 GLM（`volc_glm` / `glm` / `volc`）或 Qwen（`qwen` / `qwen_compatible`）直连。不得恢复 Codex CLI、Anthropic 或 CCSwitch 调用；旧通道和未知值必须明确拒绝。`legacy` / `rule_then_ai` 是保留的选镜策略，不是旧调用后端。
+- 模型仅按当前服务配置直连。旧稿身份用于核验历史证据。新订单只接受逐句选镜清单或完整时间线。
 - 历史 JyPoll/JyRun 执行链已退役；`jy_poll.ps1` 与 `run_task.template.ps1` 仅保留立即失败的入口，不恢复 Agent 调度。整体运行从 `scripts/run_pipeline.ps1` 或 `python -m tools.workflow.scheduled` 进入；内部复用 dispatcher。注册计划任务须显式运行安装脚本，开发验证不启用真实队列或改宿主计划任务。
 - 不 push 到 main；只开 PR。不改写 Git 历史或已恢复的历史归档。不改 `vendor/` 除非 PR 说明原因。
 - 不放宽 `DIRECT → ACCEPTABLE_DEGRADED → MATERIAL_GAP` 顺序，不让 preview 稿进入正式交付。

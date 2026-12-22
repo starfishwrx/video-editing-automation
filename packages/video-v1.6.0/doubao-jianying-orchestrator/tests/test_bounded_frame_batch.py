@@ -8,7 +8,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from orchestrator import shot_analyzer, ai_editor, material_cache, platform_env
+from orchestrator import shot_analyzer
 
 
 class BoundedBatchTests(unittest.TestCase):
@@ -100,24 +100,3 @@ class BoundedBatchTests(unittest.TestCase):
                     with Image.open(output) as a, Image.open(single) as b:
                         delta = ImageStat.Stat(ImageChops.difference(a, b)).mean
                     self.assertLess(max(delta), 1.0, (vfr, t, delta))
-
-    def test_candidate_keeps_all_eight_or_sixteen_samples(self):
-        source = self.root / 'source.mp4'
-        source.write_bytes(b'video')
-        shot = {'video': str(source), 'source_start': 10.0, 'source_end': 12.0}
-        for dense, count in [(False, 8), (True, 16)]:
-            def frames(shot, directory, prepare, **kw):
-                return prepare(self.root)
-            def batch(path, requests, **kw):
-                self.assertEqual(len(requests), count)
-                self.assertEqual(requests[0][0], 10.0)
-                self.assertAlmostEqual(requests[-1][0], 11.96)
-                for _, out in requests:
-                    out.write_bytes(b'jpg')
-                return [True]*count
-            with mock.patch.object(material_cache, 'cached_frames', side_effect=frames), \
-                 mock.patch.object(material_cache, 'cached_sheet', return_value=self.root/'sheet.jpg'), \
-                 mock.patch.object(platform_env, 'find_ffmpeg', return_value=('ffmpeg', None)), \
-                 mock.patch.object(shot_analyzer, 'extract_frames_batch', side_effect=batch) as call:
-                ai_editor._review_media(shot, self.root, dense=dense)
-                self.assertEqual(call.call_count, 1)

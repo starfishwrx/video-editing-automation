@@ -76,9 +76,7 @@ def _display_text(value):
     return "".join(c for c in value if not unicodedata.category(c).startswith("P"))
 
 
-def _selected_rows(manifest, clips):
-    if clips is not None:
-        return [dict(vars(c)) if not isinstance(c, dict) else dict(c) for c in clips]
+def _selected_rows(manifest):
     result = []
     for index, raw in enumerate(manifest.get("segments", [])):
         if not isinstance(raw, dict):
@@ -108,7 +106,7 @@ def _selected_rows(manifest, clips):
     return result
 
 
-def prepare_timeline(manifest, base_dir, report_dir, *, clips=None, revision=1,
+def prepare_timeline(manifest, base_dir, report_dir, *, revision=1,
                      ffmpeg=None, ffprobe=None):
     environment = production_environment(ffmpeg=ffmpeg, ffprobe=ffprobe)
     if not environment["ok"]:
@@ -120,7 +118,7 @@ def prepare_timeline(manifest, base_dir, report_dir, *, clips=None, revision=1,
     for key in ("effects", "filters", "transitions", "brightness", "adjustments", "source_frame_map"):
         if manifest.get(key):
             raise TimelineError("PRODUCTION_FEATURE_UNSUPPORTED:" + key)
-    rows = _selected_rows(manifest, clips)
+    rows = _selected_rows(manifest)
     if type(manifest.get("subtitles", True)) is not bool:
         raise TimelineError("SUBTITLE_MODE_UNSUPPORTED")
     for row in rows:
@@ -215,12 +213,7 @@ def prepare_timeline(manifest, base_dir, report_dir, *, clips=None, revision=1,
         else:
             durations = [final["duration_us"] if final else
                          first.get("duration_us", _us(first.get("duration", 0)))]
-            if clips is not None and final and (
-                    first.get("duration_us", _us(first.get("duration", 0))) != final["duration_us"]):
-                raise TimelineError("AUDIO_REPLAN_REQUIRED:" + sid)
         for row, duration in zip(group, durations):
-            if clips is not None and row.get("start_us", cursor) != cursor:
-                raise TimelineError("TARGET_POSITION_CONFLICT")
             if final and row.get("audio_duration_us") and len(group) == 1 and (
                     row["audio_duration_us"] != final["duration_us"]):
                 raise TimelineError("AUDIO_REPLAN_REQUIRED:" + sid)

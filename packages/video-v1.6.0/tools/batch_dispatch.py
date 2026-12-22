@@ -167,7 +167,7 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
     manifest["delivery_mode"] = requested_mode(task)
     manifest["bgm"] = task.get("bgm")
     facts = runtime_facts(manifest)
-    error = facts.get("selection_configuration_error") or facts.get("vision_configuration_error")
+    error = facts.get("vision_configuration_error")
     if error:
         return {"ready": False, "reason": error, "runtime": facts}
     if environment_cache is None:
@@ -176,8 +176,7 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
         if "base" not in environment_cache:
             environment_cache["base"] = environment_report(refresh=True)
         base = environment_cache["base"]
-    check = manifest if check_narration else {k: v for k, v in manifest.items() if k != "material_catalog_file"}
-    report = _production_environment_report(base, check, require_vision=True)
+    report = _production_environment_report(base, manifest, require_vision=True)
     selected_media = (report.get("draft_backend_check") or {}).get("media_tools") or base
     for name in ("ffmpeg", "ffprobe"):
         facts[name] = selected_media.get(name)

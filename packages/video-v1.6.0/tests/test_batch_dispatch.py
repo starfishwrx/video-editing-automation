@@ -54,16 +54,6 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertEqual(task_runtime_overrides({'manifest': {'max_absorb_demo_speed': 2}})
                          ['max_absorb_demo_speed'], 2)
         self.assertNotIn('max_absorb_demo_speed', task_runtime_overrides({}))
-        self.assertEqual(task_runtime_overrides({'manifest': {'max_source_reuse': 1}})
-                         ['max_source_reuse'], 1)
-
-    def test_task_forwards_the_explicit_partial_preview_flag(self):
-        from tools.queueing.contracts import task_runtime_overrides
-        self.assertEqual(task_runtime_overrides({"manifest": {"allow_partial_selling_points": True}}),
-                         {"allow_partial_selling_points": True})
-        self.assertEqual(task_runtime_overrides({"allow_partial_selling_points": False,
-                                                "manifest": {"allow_partial_selling_points": True}}),
-                         {"allow_partial_selling_points": False})
 
     def test_new_note_input_has_versioned_numbering_and_old_retry_is_unchanged(self):
         from tools.queueing.contracts import task_shot_note_overrides
@@ -108,14 +98,12 @@ class BatchDispatchTests(unittest.TestCase):
     def test_missing_qwen_configuration_blocks_before_build(self):
         self.preflight.stop()
         from orchestrator.runtime import platform_env
-        from orchestrator.application import cli
         env = {'JY_VISION_TRANSPORT': 'qwen', 'JY_QWEN_BASE_URL': '', 'JY_QWEN_MODEL': '',
                'JY_QWEN_API_KEY': '', 'JY_VISION_TEXT_BASE_URL': '', 'JY_VISION_TEXT_MODEL': '',
                'JY_VISION_TEXT_API_KEY': ''}
         with patch.dict(dispatch.os.environ, env), \
              patch.object(platform_env, 'environment_report', return_value={'ready': True}), \
-             patch('orchestrator.runtime.headless.preflight', return_value={'status': 'READY'}), \
-             patch.object(cli, '_manifest_sources', return_value=[]):
+             patch('orchestrator.runtime.headless.preflight', return_value={'status': 'READY'}):
             result = self.dispatch_orders([{'record_id': 'missing'}], work=self.root, policy=self.policy,
                 runner=lambda *args: self.fail('build must not start'))
         self.assertEqual(result[0]['stage'], 'preflight')

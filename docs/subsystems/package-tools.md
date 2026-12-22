@@ -9,14 +9,12 @@
 - 按阶段恢复：`python -m tools.batch_dispatch resume --queue <queue.json> --record-id <id> --stage qc|build|material`。QC 只补未完成批次，不重做 TTS、选镜或建稿；独立 PASS 后才进入既有交付闸门。
 - 每轮清空 `batch_dispatch_progress.jsonl`；完整观察保留在 `dispatch_runs/`。用 `python -m tools.throughput_calibration --run <run.json>` 比较真实批次，不清生产缓存或额外调用模型。只有已确认账户容量才使用 `--confirmed-account-capacity 40` / `80`。
 - 工作根：`work/batch_queue.json`（记录列表）；每条任务落 `work/<record_id>/`
-- 每个草稿report目录的`qc_rejected_shots.json`累计保存逐句QC拒绝源，并绑定当前文案/编辑输入及素材路径、大小和修改时间。恢复不会因最新报告被覆盖而遗忘较早拒绝，改稿或换源不继承旧黑名单；旧报告只有原输入、源收据、claim和时序均可核对时才补入。该文件不替代独立QC，也不清理像素/TTS缓存。
 - `done.json` 为权威终态收据；历史 start 事件/活跃进程都会被它覆盖
 - 环境变量控制：
   - `JY_TASK_SKIP_CURRENT=1`：跳过当前卡住的条目并选下一条
   - `JY_TASK_RECORD_ID`：仅执行指定记录
   - `JY_TASK_FORCE_REBUILD`：强制重建（谨慎使用）
 - 关键文件：`progress.jsonl`（事件流）、`task_status_snapshot.json`（当前权威状态）
-- 失败分类（`classify_build_failure`）：区分确定性/瞬时/提供商/环境，供上层回退与通知
 
 ## 2. 闭环与交付（`closed_loop.py` 与 tools）
 
@@ -29,12 +27,12 @@
 - 唯一维护实现为 `tools/workflow/closed_loop.py`；根 `closed_loop.py` 与 `tools/closed_loop.py` 是同一实现的兼容入口，使用一致的 QC、Windows 自动验收与分发收据闸门。普通导入共享模块状态；两条路径支持包外工作目录直接执行。
 
 ## 3. 评估与收据（`tools/*.py`）
-- `paper_selection_replay.py` / `selection_preview.py`：复用已分析镜头、固定原音轨和句长的纸品选镜 A/B 验证，只输出预览与未解决项；不执行生产建稿或交付。见 [纸品选镜验证](../paper-selection-replay.md)。
+- `tools/selection_preview.py` 渲染已经明确的源窗和音轨。
 - `tools/acceptance/{evaluation,task_review,delivery_gate,finalization}.py`：四项当前证据验收、正式交付前检查和交付协调；`production_eval.py` 只兼容旧导入，`eval_bootstrap.py` 可独立冻结输入。
 - `material_index.py/material_library.py`：素材索引/库工具（不在当前默认生产路径自动写入素材库）
 - `classify_feedback.py`：将业务反馈归类到可复用规则候选，产出可审计规则文本
 - `feedback_candidates.py`：只追加私有反馈候选与人工审核/回归/发布事件，不在运行中提升全局规则
-- `sentence_review.py`：通过自身 `collect` 命令收集私有句级审稿，并冻结输入、调用实际 matcher 离线回放和比较；命令见当前包 `docs/sentence-review.md`，人工标签不授予正式交付许可
+- `tools/sentence_review.py` 收集并比对已存在的逐句复核记录。
 - Mac 交接、人工 prepare/collect 和旧批准文件不再进入运行链。
 
 ## 4. 已退役的 Windows 入口
@@ -45,10 +43,9 @@
 
 ## 5. 测试
 - `packages/video-v1.6.0/tests/`：包级测试（评估/队列/守卫/索引）
-- `doubao-jianying-orchestrator/tests/test_task_control.py`：done.json 合同/阶段路由/skip/hold 行为
+- `test_task_control.py` 与 `test_visual_qc_delivery_contract.py` 检查任务锁、续验和分发。
 
 ## 6. 运行时服务边界
 
-- 视觉、描述匹配和文字复核只调用 GLM 或 Qwen 直连 HTTP 接口，具体 transport 别名与配置见 [模型与视觉流程](../model-and-vision.md)。
-- `legacy` 与 `rule_then_ai` 保留选镜策略；它们不会启动已移除的 Codex CLI、Anthropic 或 CCSwitch 通道。旧 transport 和未知值明确拒绝。
+- 独立复核使用当前成稿。历史报告不能代替新稿的画面证据。
 - worker 的纯输入、失败分类、任务选择与并行互斥合同位于 `tools/queueing/contracts.py`，调度和执行继续从正式 dispatcher 进入。

@@ -89,7 +89,7 @@ pwsh -NoProfile -File scripts/run_pipeline.ps1 -RecordId paper-demo-701
 
 草稿使用原生加密时间轴及字体资源，QC、包验收、NAS 复制、重试和版本归档均
 读取当前活动镜像。分发只改新副本内的素材／字体路径，源稿不动；原有正式
-四项 PASS 门禁保留。旧加密编辑会话不被该新流程自动接管。明确检测到旋转媒体元数据等无头后端不兼容时，自动尝试一次 legacy writer；缺素材、磁盘、锁或质检失败不触发回退。
+正式交付保留四项验收。剪映旧编辑会话不会自动接管。旋转素材在输入准备时单独核对，写稿失败或证据不足时保留错误。
 
 只用后台兼容写稿器时，在本机私有配置中设 `$env:JY_BACKGROUND_DRAFTS_ONLY = '1'`，并移除显式的 `JY_DRAFT_BACKEND=headless`。预检和实际写稿都会拒绝冲突的原生设置。保留可写的草稿目录和媒体工具。关掉此开关后，默认仍用原生后端。
 
@@ -105,14 +105,14 @@ pwsh -NoProfile -File scripts/install_pipeline_task.ps1 -TaskName VideoAutomatio
 
 ## 状态与恢复
 
-冻结输入、任务级次数与阶段恢复预算的架构选择见 [ADR 0009](adr/0009-frozen-input-recovery.md)；下文维护实际运行合同。
+冻结输入与已成稿恢复见 [ADR 0021](adr/0021-retire-automatic-selection.md)。
 
 | 文件 | 用途 |
 |---|---|
 | `work/pipeline_runs/<run>.json` | 每轮任务计划、跳过原因、阶段结果和异常 |
 | `work/pipeline_state.json` | 每条输入的制作与 QC 恢复次数 |
 | `work/<record_id>/done.json` | 当前任务结果与交付状态 |
-| `work/<record_id>/report/` | 分析、选镜、独立 QC 与失败证据 |
+| `work/<record_id>/report/` | 当前工程、剪口与独立质检记录 |
 | `work/<record_id>/eval/` | 当前输入、草稿与自动验收结果 |
 
 操作系统锁防止多进程重入。普通预览留在本地，执行中的任务和已交付任务跳过。可重试的制作最多自动尝试两次，已有草稿的质检或交付最多自动恢复两次。每次启动 worker 前记录尝试次数。

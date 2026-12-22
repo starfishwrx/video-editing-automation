@@ -24,7 +24,7 @@ IDs/titles/durations/categories. A clean clone needs no manually copied `data/`
 directory. Voice and BGM lookup use these package-local files, never an installed
 skill's private cache. See that directory's `README.md` for the field whitelist.
 
-Default `env`, `build` and `recover --stage preflight` check required tables
+The production environment check and queue preflight check required tables
 before paid stages. `runtime_catalogs` reports paths and entry counts; missing,
 unreadable or invalid tables return `ENV_ERROR` with `RUNTIME_CATALOG_*` reasons.
 Existence/version is rechecked after a cached lookup, so repairing or removing a
@@ -72,9 +72,7 @@ the pipeline still keeps its drafts outside the home index.
 
 The private `JY_DRAFTS_ROOT` / `JY_PROJECTS_ROOT` library is outside the live
 Jianying home index. Creating new drafts does not require closing or controlling
-the editor. Old drafts are never overwritten; unsupported input/effects stop
-explicitly. `draft_backend=legacy` is an explicit historical recovery option;
-there is no automatic writer fallback.
+the editor. Preserve existing drafts and use a new revision for changes.
 
 An empty BGM value (`null`, whitespace, empty object or missing field) selects
 music automatically using the final duration and script. Explicit path, catalog
@@ -100,7 +98,6 @@ See [model and image-call details](https://github.com/starfishwrx/video-editing-
 
 | Variable | Default / precedence | Purpose |
 | --- | --- | --- |
-| `JY_SELECTION_MODE` | `ai_editor`; manifest `selection_mode` wins | `ai_editor`, `rule_then_ai` (rule recall plus pixel-reviewed gaps), or explicit `legacy` |
 | `JY_CONCURRENCY_POLICY_FILE` | Explicit JSON is authoritative | One host/account policy for every entry; see `examples/concurrency-policy.json` |
 | `JY_VISION_TRANSPORT` | `volc_glm` | GLM direct HTTP: `volc_glm` / `glm` / `volc`; Qwen direct HTTP: `qwen` / `qwen_compatible`. Removed and unknown values are rejected |
 | `JY_VISION_MODEL` | `glm-5.3-flash` | Exact Ark model ID; the Qwen transport uses `JY_QWEN_MODEL` instead |
@@ -108,7 +105,7 @@ See [model and image-call details](https://github.com/starfishwrx/video-editing-
 | `JY_VOLC_API_KEY` | Used only if `ARK_API_KEY` is empty | Alternative Ark credential; process environment only |
 | `JY_VOLC_BASE_URL` | `https://ark.cn-beijing.volces.com/api/plan/v3` | Base URL; code appends `/chat/completions` |
 | `JY_QWEN_BASE_URL`, `JY_QWEN_MODEL`, `JY_QWEN_API_KEY` | No default | Explicit Qwen-compatible endpoint, model, and process-only credential |
-| `JY_AI_EDITOR_QWEN` | Unset | Set to `1` to route AI editor planning and review to `JY_VISION_TEXT_BASE_URL`, `JY_VISION_TEXT_MODEL`, and `JY_VISION_TEXT_API_KEY` while retaining the selected material-analysis transport |
+| `JY_AI_EDITOR_QWEN` | Unset | Require the configured Qwen image route for named-source observations. |
 | `JY_VISION_TEXT_DISABLE` | Unset | Set to `1` to keep high-resolution text reads on the selected material-analysis transport |
 | `JY_REUSE_VISION_TRANSPORT`, `JY_REUSE_VISION_MODEL` | Unset | Explicit prior observation identity for compatible Qwen runs; reused observations retain their original provenance |
 | `JY_VISION_BATCH_WORKERS` | `20` for direct Ark | Per-task API workers for material understanding and final QC |
@@ -119,7 +116,7 @@ See [model and image-call details](https://github.com/starfishwrx/video-editing-
 | `JY_SOURCE_PREP_SLOTS` | `8` | Host-wide concurrent source probes, cuts and representative frames. An explicitly set `prep_slots` also caps cold sources when `source_prep_slots` is omitted. To raise the cold limit above the default, set `source_prep_slots` in the concurrency policy JSON. |
 | `JY_VISION_PREP_TIMEOUT` | `600` seconds | Media slot wait; timeout fails without starting an unbounded preparation |
 | `JY_VISION_TIMEOUT` | `360` seconds maximum under default policy | Cancellable total HTTP deadline, bounded by remaining stage/task time |
-| `JY_AI_EDITOR_TIMEOUT_S` | `JY_VISION_TIMEOUT`, otherwise `360` | Can tighten the policy's request deadline |
+| `JY_AI_EDITOR_TIMEOUT_S` | `JY_VISION_TIMEOUT` | Time limit for a named-source observation. |
 | `JY_POST_QC_STAGE_TIMEOUT_S` | `900` seconds | Separate QC stage budget; parent reserves another 30 seconds for cleanup |
 | `JY_STAGE_DEADLINE_TS`, `JY_TASK_DEADLINE_TS` | Inherited epoch deadlines | Requests can use only the remaining stage/task budget |
 | `JY_VISION_MAX_TOKENS` | `16384` | Initial completion cap; token semantics depend on the actual endpoint |
@@ -132,53 +129,7 @@ Thinking request fields are fixed by the direct adapters: GLM sends
 `reasoning_effort=low`, and Qwen sends `enable_thinking=false`. There is no
 separate environment switch for thinking mode.
 
-For `rule_then_ai`, the optional manifest field `ai_refill_max_sentences` limits
-automatic gap review (`0` or omitted means unlimited); explicit refill indices
-are not truncated. When capped, functional claims are reviewed before general
-display and promotion sentences. Unreviewed or partially supported claims remain preview-only.
-The optional `max_absorb_demo_speed` still constrains ordinary AI-selected windows.
-A reviewed hygiene absorption experiment may accelerate every stage without a preset speed ceiling.
-It requires the same demonstration to show pouring, absorption, then tissue contact, lift and
-a readable result. Both writers bind this permission to the confirmed source and target windows.
-The native backend must support the per-cut `authorized_experiment_phase_speedup` plan field for
-rates above 8x. Independent QC checks the actual cut speed, output frames and stage sequence.
-
-New queue tasks MUST freeze `source_reuse_policy=strict-v1`: `max_source_reuse`
-limits uses of the same source in one output video, with a queue default of 2
-when omitted. A task MAY explicitly override this default with any positive
-integer, including a value greater than 2. A validated continuous group MUST
-count once for each source it actually uses; preview-only missing-footage
-placeholders do not consume source uses. Once strict-v1 applies, actual uses
-MUST respect the frozen effective limit; when no eligible alternative exists,
-the task MUST be blocked rather than silently exceed it. Legacy frozen runs
-MUST retain their previous recovery behavior. This is output-footage reuse,
-not the reuse of cached visual observations or a model-call budget.
-
-New queue tasks forward `shot_notes` or the configured remark field, defaulting
-to `shot_notes_index_basis=original_sentence`; the task MAY explicitly select
-the existing `original_sentence`, `segment` or `split` basis. Natural-sentence
-numbering MUST map to verified spoken segments; fragment notes use the text.
-The original notes and chosen basis MUST be frozen on retry. Unversioned raw
-manifests MUST retain split-segment numbering, while explicitly supplied
-segments keep their existing contract. Ambiguous sentence/audio mappings MUST
-be blocked instead of moved; individual unmatched notes retain their reported
-unmatched status. Free-text notes MUST NOT become hard visual requirements.
-Detailed scope and keyword definitions are in the
-[AI-editor contract](docs/AI_EDITOR.md#新队列与ai编辑的规则边界) and
-[requirement levels](doubao-jianying-orchestrator/references/requirement_levels.md).
-An explicitly enabled `retain_related_on_unmet_scene` keeps a relevant, already
-observed shot in preview when a complete group cannot fit; the scene remains
-unresolved and cannot be represented as complete evidence.
-
-Qwen visual and phase caches bind the model and endpoint; phase keys also bind
-the described actions. Explicitly reused observations from the older configured
-backend retain their original identity and are never relabelled as Qwen results.
-
-Media preparation and API calls run in separate stages: finish all frames and
-contact sheets, then start the API pool. Text review and final QC follow the
-same preparation/call separation. Completed API results are validated and
-checkpointed without waiting for the slowest batch. Text review starts after
-the material-understanding stage, so the two pools do not add their limits.
+New orders require `catalog_draft.plan` or `catalog_draft.edl`. See the [cut plan](doubao-jianying-orchestrator/references/edit_plan.md). The CLI accepts one named video for diagnostic observation. A failed check cannot expand the authorized set of files.
 The starting policy is four build tasks, two media workers/slots, twenty API
 workers per task and twenty account API slots. Explicit policy values override
 child-process environment values; without a policy, legacy environment values
@@ -208,40 +159,7 @@ The shared media cache precedes scene detection and reuses unchanged per-source
 windows, frames and sheets. Candidate 8/16-frame media is shared; purpose-specific
 verdicts reuse only identical inputs.
 
-The HTTP adapter is the only retry owner: at most two actual attempts per logical
-input, persisted across stage recovery. 429/recoverable 5xx honor Retry-After;
-network/empty/invalid JSON may consume the one remaining retry. Refusal, auth,
-balance and deterministic parameter errors stop. Only final `message.content`
-is validated; thinking/refusal cannot supply an answer. Connection cleanup
-completes before releasing the account slot. Cleanup failure stops auto retry.
-
-Concurrent tasks for the same product coordinate through a file lock before
-reading and filling the cache. Only the first cold task recognizes the material;
-waiting tasks reload its saved results. Different products can still proceed
-independently. Matching entries from old per-task `.cache/material_vision.json`
-files in the same queue work root are imported without another model call.
-`vision_analysis` reports `text_cache_hits`, `rejected_cache_hits` and cache wait
-time. Source changes or incompatible observation protocols require fresh results.
-Task-specific selection and independent final-cut QC still use each task's inputs.
-
-Generic configuration is read from the **process environment**. There is no
-generic `.env` auto-loader. Copy `examples/config.example.ps1` to the ignored
-`work/config.local.ps1` and dot-source it in PowerShell; it preserves credentials
-already supplied to the process. Keep real media, prompts, responses and caches
-private. A local `env` report does not authenticate an Ark credential.
-
-All selection modes (`ai_editor`, `rule_then_ai`, and `legacy`) use only the
-GLM or Qwen direct HTTP routes above. Codex CLI, Anthropic, and CCSwitch runtime
-calls have been removed. Removed transport names and unknown values fail
-explicitly; no service is selected as a silent fallback. High-resolution text
-verification and `JY_AI_EDITOR_QWEN` remain supported.
-
-Observation and phase-cache keys keep the fixed historical compatibility field
-`profile="volc"`; it is not configurable and is not read from environment or CLI
-options. Existing identity-matching observations remain reusable without a
-whole-library refresh. Model, endpoint, source and protocol identity checks
-still apply. The explicit observation-import command has no profile option.
-
+Keep the observation cache scoped to the same source, model, endpoint and request. A verified observation may help locate a cut. Independent QC still checks the actual output.
 ## Local media and draft paths
 
 - `FFMPEG_BIN` / `FFPROBE_BIN`: optional full executable paths. Otherwise the
@@ -263,7 +181,7 @@ credentials, create work directories, mount NAS, invoke a worker or send
 notifications. The Windows full-pipeline entrypoint is
 `scripts/run_pipeline.ps1`, backed by `tools/workflow/scheduled.py`. Each run
 processes the configured local `batch_queue.json` through the existing dispatcher:
-material understanding, selection, TTS, draft writing, independent visual QC,
+selected media and timing validation, narration when needed, draft creation, independent QC,
 Windows checks and eligible delivery. It does not fetch business tasks through
 an Agent or revive the old polling chain. Unknown or preview build modes never
 become formal delivery automatically.

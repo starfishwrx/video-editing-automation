@@ -3,34 +3,15 @@ import sys
 import tempfile
 import unittest
 
-from offline_host import offline_host
 from pathlib import Path
 from unittest import mock
-from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import capacity, cli, draft_safety, migration, platform_env, script_polish
-from orchestrator.engine import Clip, OrchestrationEngine
+from orchestrator import draft_safety, migration, platform_env
+
 from orchestrator import ship_distribute
 from tools import nas_portable
-
-
-class CalibrationAudioTests(unittest.TestCase):
-    def test_only_silent_calibration_bypasses_audio_selection(self):
-        engine = cli._CapacityCalibrationEngine.__new__(cli._CapacityCalibrationEngine)
-        engine.capacity_guard = False
-        engine.m = {"allow_silent": True}
-        silent = [SimpleNamespace(audio_mode="mute", text="")]
-        with mock.patch.object(OrchestrationEngine, "audio_selection_gate", return_value={"status": "AUDIO_SELECTION_REQUIRED"}) as parent:
-            self.assertIsNone(engine.audio_selection_gate(silent))
-            parent.assert_not_called()
-            self.assertEqual(engine.audio_selection_gate([SimpleNamespace(audio_mode="tts", text="文案")])["status"], "AUDIO_SELECTION_REQUIRED")
-            engine.capacity_guard = True
-            self.assertEqual(engine.audio_selection_gate(silent)["status"], "AUDIO_SELECTION_REQUIRED")
-            engine.capacity_guard = False
-            engine.m["voice"] = "some voice"
-            self.assertEqual(engine.audio_selection_gate(silent)["status"], "AUDIO_SELECTION_REQUIRED")
 
 
 class ShipMetadataGateTests(unittest.TestCase):
@@ -98,34 +79,7 @@ class ShipMetadataGateTests(unittest.TestCase):
 
 
 class CapacityTests(unittest.TestCase):
-    @offline_host
-    def test_soft_memory_pressure_continues_with_lowest_profile(self):
-        profile = {"name": "background_friendly", "analysis_workers": 2,
-                   "tts_concurrency": 3, "staging_workers": 2, "process_priority": "below_normal"}
-        with mock.patch("orchestrator.engine.capacity.resource_snapshot",
-                        return_value={"memory_available_bytes": 768 * 1024 * 1024}), \
-             mock.patch("orchestrator.engine.capacity.memory_pressure", return_value=None), \
-             mock.patch("orchestrator.engine.time.sleep"):
-            engine = OrchestrationEngine({"execution_profile": "background_friendly"},
-                                         Path("."), Path("."), capacity_guard=False)
-            engine.profile = type(engine.profile)(**profile)
-            engine._drafts_root = Path(".")
-            self.assertIsNone(engine._background_pressure("test"))
-            self.assertTrue(engine._resource_degraded)
-            self.assertEqual(engine.profile.analysis_workers, 1)
 
-    @offline_host
-    def test_critical_memory_pressure_stops_both_profiles(self):
-        for profile in ("background_friendly", "performance"):
-            with self.subTest(profile=profile), \
-                    mock.patch("orchestrator.engine.capacity.resource_snapshot",
-                               return_value={"memory_available_bytes": 128 * 1024 * 1024}), \
-                    mock.patch("orchestrator.engine.capacity.memory_pressure",
-                               return_value={"status": "SYSTEM_RESOURCE_PRESSURE", "sample": {}}), \
-                    mock.patch("orchestrator.engine.time.sleep"):
-                engine = OrchestrationEngine({"execution_profile": profile}, Path("."), Path("."), capacity_guard=False)
-                engine._drafts_root = Path(".")
-                self.assertEqual(engine._background_pressure("test")["status"], "SYSTEM_RESOURCE_PRESSURE")
 
     def test_package_receipt_reads_named_metadata_in_either_checksum_format(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,209 +134,6 @@ class CapacityTests(unittest.TestCase):
                 selected, source = platform_env.find_drafts_root_detail()
             self.assertEqual(selected, root.resolve())
             self.assertEqual(source, "env:JY_DRAFTS_ROOT")
-
-    def test_sources_are_deduplicated_by_resolved_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            video = root / "a.mov"
-            video.write_bytes(b"video")
-            summary = capacity.summarize_sources([video, root / "." / "a.mov"])
-            self.assertEqual(summary["unique_source_count"], 1)
-            self.assertEqual(summary["total_bytes"], 5)
-
-    @offline_host
-    def test_admission_blocks_missing_profile_before_work(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            video = root / "a.mov"
-            video.write_bytes(b"video")
-            with mock.patch("orchestrator.capacity.default_profile_path", return_value=root / "missing.json"), \
-                 mock.patch("orchestrator.capacity._memory_bytes", return_value=(8 * 1024**3, 4 * 1024**3)):
-                blocker, detail = capacity.admission_result([video], storage_path=root)
-            self.assertEqual(blocker["status"], "CAPACITY_CALIBRATION_REQUIRED")
-            self.assertEqual(detail["sources"]["unique_source_count"], 1)
-
-    @offline_host
-    def test_admission_blocks_over_limit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            videos = []
-            for name in ("a.mov", "b.mov"):
-                path = root / name
-                path.write_bytes(name.encode())
-                videos.append(path)
-            host = capacity.host_fingerprint(root)
-            profile = {"schema": capacity.PROFILE_VERSION, "host": host, "safe_source_limit": 1}
-            profile_path = root / "host_capacity.json"
-            capacity.save_profile(profile, profile_path)
-            with mock.patch("orchestrator.capacity._memory_bytes", return_value=(8 * 1024**3, 4 * 1024**3)), \
-                 mock.patch("orchestrator.capacity.profile_state", return_value=("ready", {})):
-                blocker, _ = capacity.admission_result(videos, storage_path=root, profile_path=profile_path)
-            self.assertEqual(blocker["status"], "MATERIAL_BATCH_LIMIT_EXCEEDED")
-            self.assertEqual(blocker["safe_source_limit"], 1)
-
-    @offline_host
-    def test_capacity_check_blocks_before_copy_and_tts(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            videos = []
-            for name in ("a.mov", "b.mov"):
-                path = root / name
-                path.write_bytes(name.encode())
-                videos.append(path)
-            profile = {"schema": capacity.PROFILE_VERSION,
-                       "host": capacity.host_fingerprint(root),
-                       "safe_source_limit": 1}
-            profile_path = root / "host_capacity.json"
-            capacity.save_profile(profile, profile_path)
-            eng = OrchestrationEngine({"allow_silent": True}, root, root / "report",
-                                      capacity_guard=True)
-            eng._drafts_root = root
-            clips = [Clip(video=str(v), source_start=0, duration=1, audio_mode="mute") for v in videos]
-            with mock.patch("orchestrator.capacity.default_profile_path", return_value=profile_path), \
-                 mock.patch("orchestrator.capacity._memory_bytes", return_value=(8 * 1024**3, 4 * 1024**3)), \
-                 mock.patch("orchestrator.capacity.profile_state", return_value=("ready", {"fingerprint": "test"})):
-                blocker = eng._upload_videos_and_check_capacity(clips)
-            self.assertEqual(blocker["status"], "MATERIAL_BATCH_LIMIT_EXCEEDED")
-            self.assertIn("上传数量单次只支持最多传 1 条", blocker["message"])
-            self.assertFalse((root / "report" / "uploads").exists())
-
-
-class VisualDuplicateGateTests(unittest.TestCase):
-    def _engine(self, root):
-        return OrchestrationEngine({"allow_silent": True}, root, root / "report",
-                                   capacity_guard=False)
-
-    @offline_host
-    def test_adjacent_same_packaging_visual_is_blocked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "packaging.mov"
-            source.write_bytes(b"video")
-            raw = [{
-                "video": str(source), "text": "开场展示包装", "temporary_shot_id": "a",
-                "visual_role": "opening_packaging_display", "visual_tags": ["包装", "多包"],
-            }, {
-                "video": str(source), "text": "福利多包展示", "temporary_shot_id": "b",
-                "visual_role": "promotion_quantity_context", "visual_tags": ["包装", "多包"],
-            }]
-            engine = self._engine(root)
-            engine._raw_segments = raw
-            clips = [Clip(video=str(source), source_start=0, duration=1, text=item["text"],
-                          temporary_shot_id=item["temporary_shot_id"],
-                          visual_role=item["visual_role"], visual_tags=item["visual_tags"])
-                     for item in raw]
-            result = engine._visual_duplicate_gate(clips)
-            self.assertEqual(result["status"], "DUPLICATE_VISUAL_SHOT")
-            self.assertEqual(result["duplicates"][0]["previous_index"], 1)
-
-    @offline_host
-    def test_same_source_window_is_blocked_even_with_different_signatures(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "same-window.mov"
-            source.write_bytes(b"video")
-            raw = [
-                {"video": str(source), "text": "包装一", "visual_role": "product", "visual_signature": "claimed-a"},
-                {"video": str(source), "text": "包装二", "visual_role": "product", "visual_signature": "claimed-b"},
-            ]
-            engine = self._engine(root)
-            engine._raw_segments = raw
-            clips = [Clip(video=str(source), source_start=1.0, duration=2.0,
-                          text=item["text"], visual_role=item["visual_role"])
-                     for item in raw]
-            result = engine._visual_duplicate_gate(clips)
-            self.assertEqual(result["status"], "DUPLICATE_VISUAL_SHOT")
-
-    @offline_host
-    def test_different_source_visuals_are_allowed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            first, second = root / "packaging.mov", root / "pad.mov"
-            first.write_bytes(b"a")
-            second.write_bytes(b"b")
-            raw = [{"video": str(first), "text": "包装", "temporary_shot_id": "a",
-                    "visual_role": "opening_packaging_display", "visual_tags": ["包装"]},
-                   {"video": str(second), "text": "产品", "temporary_shot_id": "b",
-                    "visual_role": "product_closeup", "visual_tags": ["产品"]}]
-            engine = self._engine(root)
-            engine._raw_segments = raw
-            clips = [Clip(video=str(item["video"]), source_start=0, duration=1,
-                          text=item["text"], temporary_shot_id=item["temporary_shot_id"],
-                          visual_role=item["visual_role"], visual_tags=item["visual_tags"])
-                     for item in raw]
-            self.assertIsNone(engine._visual_duplicate_gate(clips))
-
-    @offline_host
-    def test_same_source_distinct_audited_signatures_are_allowed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "product.mov"
-            source.write_bytes(b"video")
-            raw = [{"video": str(source), "text": "系列展示", "temporary_shot_id": "a",
-                    "visual_role": "product_display", "visual_tags": ["产品"],
-                    "visual_signature": "open-pad", "source_start": 0.0, "duration": 1.0},
-                   {"video": str(source), "text": "面层特写", "temporary_shot_id": "b",
-                    "visual_role": "product_display", "visual_tags": ["产品"],
-                    "visual_signature": "phone-surface", "source_start": 3.0, "duration": 1.0}]
-            engine = self._engine(root)
-            engine._raw_segments = raw
-            clips = [Clip(video=str(source), source_start=item["source_start"], duration=item["duration"],
-                          text=item["text"], temporary_shot_id=item["temporary_shot_id"],
-                          visual_role=item["visual_role"])
-                     for item in raw]
-            self.assertIsNone(engine._visual_duplicate_gate(clips))
-
-    @offline_host
-    def test_non_adjacent_third_copy_of_same_signature_is_blocked(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            source = root / "packaging.mov"
-            other = root / "other.mov"
-            source.write_bytes(b"video")
-            other.write_bytes(b"other")
-            raw = [
-                {"video": str(source), "text": "开场包装", "visual_role": "packaging", "visual_signature": "same-pack"},
-                {"video": str(other), "text": "产品特写", "visual_role": "product", "visual_signature": "different-shot"},
-                {"video": str(source), "text": "结尾包装", "visual_role": "packaging", "visual_signature": "same-pack"},
-            ]
-            engine = self._engine(root)
-            engine._raw_segments = raw
-            clips = [Clip(video=item["video"], source_start=0, duration=1,
-                          text=item["text"], visual_role=item["visual_role"])
-                     for item in raw]
-            result = engine._visual_duplicate_gate(clips)
-            self.assertEqual(result["status"], "DUPLICATE_VISUAL_SHOT")
-            self.assertEqual(result["duplicates"][0]["previous_index"], 1)
-
-
-class AudioSyncTests(unittest.TestCase):
-    def _validate_audio_end(self, *, track_name: str, audio_start: int, audio_duration: int):
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = Path(tmp)
-            payload = {
-                "materials": {"videos": [], "audios": []},
-                "tracks": [
-                    {"type": "video", "name": "Video_BRoll", "segments": [
-                        {"target_timerange": {"start": 0, "duration": 1_000_000}}]},
-                    {"type": "audio", "name": track_name, "segments": [
-                        {"target_timerange": {"start": audio_start, "duration": audio_duration}}]},
-                ],
-            }
-            (draft / "draft_info.json").write_text(json.dumps(payload), encoding="utf-8")
-            return draft_safety.validate_audio_video_bounds(draft)
-
-    def test_any_audio_track_one_microsecond_past_picture_is_rejected(self):
-        for track, start in (("Narration", 0), ("External Audio", 100_000), ("BGM", 0)):
-            with self.subTest(track=track):
-                issues = self._validate_audio_end(track_name=track, audio_start=start,
-                                                  audio_duration=1_000_001 - start)
-                self.assertEqual(len(issues), 1)
-                self.assertIn("超过画面结束", issues[0])
-
-    def test_audio_ending_with_picture_is_allowed(self):
-        self.assertEqual(self._validate_audio_end(track_name="BGM", audio_start=0,
-                                                  audio_duration=1_000_000), [])
 
 
 class DraftRootSafetyTests(unittest.TestCase):
@@ -480,91 +231,6 @@ class TrackContractTests(unittest.TestCase):
             }), [])
 
 
-class AudioSelectionGateTests(unittest.TestCase):
-    @offline_host
-    def test_normal_mode_requires_explicit_confirmation_even_when_values_exist(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            eng = OrchestrationEngine({
-                "voice": "female_sweet",
-                "bgm": {"music_id": "music-1"},
-            }, root, root / "report", capacity_guard=False)
-            clip = Clip(video=str(root / "video.mov"), source_start=0,
-                        duration=1, text="测试口播", audio_mode="tts")
-            with mock.patch("orchestrator.engine.recommend_voices", return_value=[]), \
-                 mock.patch("orchestrator.engine.voice_tts.generate_audition", return_value=[]), \
-                 mock.patch("orchestrator.engine.bgm_selector.recommend_bgm",
-                            return_value=[{"music_id": "music-1", "url": "https://example.test/a.m4a"}]), \
-                 mock.patch("orchestrator.engine.bgm_selector.prepare_preview_tracks",
-                            return_value=[{"music_id": "music-1", "preview_file": "/tmp/bgm.mp3",
-                                           "preview_ready": True}]), \
-                 mock.patch.object(eng, "_event"):
-                result = eng.audio_selection_gate([clip])
-            self.assertEqual(result["status"], "AUDIO_SELECTION_REQUIRED")
-            self.assertEqual(result["reply_format"], "音色 <序号>")
-
-    @offline_host
-    def test_confirmed_normal_mode_can_pass_gate(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            eng = OrchestrationEngine({
-                "voice": "female_sweet",
-                "bgm": {"music_id": "music-1"},
-                "audio_selection_confirmed": True,
-            }, root, root / "report", capacity_guard=False)
-            clip = Clip(video=str(root / "video.mov"), source_start=0,
-                        duration=1, text="测试口播", audio_mode="tts")
-            self.assertIsNone(eng.audio_selection_gate([clip]))
-
-    @offline_host
-    def test_empty_bgm_does_not_block_voice_confirmation_or_download_previews(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            eng = OrchestrationEngine({}, root, root / "report", capacity_guard=False)
-            clip = Clip(video=str(root / "video.mov"), source_start=0,
-                        duration=1, text="测试口播", audio_mode="tts")
-            with mock.patch("orchestrator.engine.recommend_voices", return_value=[]), \
-                 mock.patch("orchestrator.engine.voice_tts.generate_audition", return_value=[]), \
-                 mock.patch("orchestrator.engine.bgm_selector.recommend_bgm",
-                            return_value=[{"music_id": "no-url", "url": ""}]), \
-                 mock.patch.object(eng, "_event"):
-                result = eng.audio_selection_gate([clip])
-            self.assertEqual(result["status"], "AUDIO_SELECTION_REQUIRED")
-            self.assertEqual(result["missing"], ["voice"])
-            self.assertEqual(eng.m["bgm"], {"auto": True})
-
-    @offline_host
-    def test_selection_gate_runs_before_video_upload(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            eng = OrchestrationEngine({"voice": "female_sweet", "bgm": {"music_id": "music-1"}},
-                                      root, root / "report", capacity_guard=False)
-            clip = Clip(video=str(root / "video.mov"), source_start=0,
-                        duration=1, text="测试口播", audio_mode="tts")
-            gate = {"status": "AUDIO_SELECTION_REQUIRED"}
-            with mock.patch.object(eng, "self_check", return_value=None), \
-                 mock.patch.object(eng, "mode_confirmation_gate", return_value=None), \
-                 mock.patch.object(eng, "build_clips", return_value=[clip]), \
-                 mock.patch.object(eng, "voiceover_gate", return_value=None), \
-                 mock.patch.object(eng, "audio_selection_gate", return_value=gate), \
-                 mock.patch("orchestrator.engine.find_drafts_root", return_value=root), \
-                 mock.patch.object(eng, "_upload_videos_and_check_capacity",
-                                   side_effect=AssertionError("selection must precede upload")) as upload:
-                result = eng.run()
-            self.assertEqual(result, gate)
-            upload.assert_not_called()
-
-
-class OutputContractTests(unittest.TestCase):
-    def test_success_output_includes_runtime_without_unrelated_diagnostics(self):
-        compact = cli._compact_build_result({
-            "status": "SUCCESS", "draft_name": "demo",
-            "draft_path": "/missing", "total_s": 9.9,
-            "warnings": ["hidden"], "task_log": "/task",
-        })
-        self.assertEqual(list(compact), ["草稿名称", "草稿路径", "草稿文件", "生成日志", "运行信息"])
-
-
 class MigrationTests(unittest.TestCase):
     def test_plain_draft_does_not_enter_migration_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -585,27 +251,6 @@ class MigrationTests(unittest.TestCase):
             result = migration.migrate_encrypted(source, "copy")
             self.assertEqual(result["status"], "OFFICIAL_COPY_UI_UNAVAILABLE")
             self.assertIn("crypto_key_store.dat", " ".join(result["instructions"]))
-
-
-class IntelligentModeTests(unittest.TestCase):
-    def test_smart_phrase_without_context_returns_short_prompt(self):
-        with mock.patch.object(cli, "_emit", side_effect=lambda obj, code=0: (obj, code)):
-            result = cli.main(["智能编排"])
-        self.assertEqual(result[0]["status"], "INPUT_REQUIRED")
-        self.assertEqual(result[0]["mode"], "intelligent")
-
-    def test_storyboard_score_is_neutral_for_ordinary_material(self):
-        score = script_polish.score_storyboard_shot("展示浴巾细节", duration_s=2.0,
-                                                   video_name="bath-towel.MOV")
-        self.assertGreaterEqual(score["score"], 0.7)
-        self.assertEqual(score["adjustment"], "none")
-
-    def test_storyboard_score_is_explainable_for_short_silent_shot(self):
-        score = script_polish.score_storyboard_shot("", duration_s=0.4,
-                                                   video_name="unknown.MOV")
-        self.assertIn("未识别明确主体", score["reasons"])
-        self.assertIn("镜头时长过短", score["reasons"])
-        self.assertEqual(score["adjustment"], "保留素材，仅优化时长/转场/口播匹配")
 
 
 if __name__ == "__main__":

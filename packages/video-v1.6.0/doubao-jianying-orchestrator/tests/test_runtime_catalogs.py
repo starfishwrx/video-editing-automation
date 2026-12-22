@@ -79,28 +79,3 @@ class RuntimeCatalogTests(unittest.TestCase):
                 with patch.object(cli, "environment_report", return_value={"ready": True}), \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cli.main(["env", "--profile", "base"]), 0)
-
-    def test_build_and_recovery_preflight_stop_before_paid_work_when_voice_table_is_missing(self):
-        with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
-            manifest = root / "task.json"
-            manifest.write_text(json.dumps({"task_id": "catalog-test", "full_script": "测试。",
-                                            "voice": "TVB女声", "videos": ["fixture.mp4"]}), encoding="utf-8")
-            with patch.object(library_resources, "CATALOGS_ROOT", root / "missing"), \
-                    patch.object(headless, "preflight", return_value={"status": "READY"}), \
-                    patch.object(cli, "environment_report", return_value={"ready": True}), \
-                    patch.object(cli, "_manifest_sources", return_value=[]), \
-                    patch.object(cli, "_vision_configuration_gate", return_value=None), \
-                    patch.object(cli, "_pre_synthesize_narration") as tts, \
-                    patch.object(cli, "_temporary_match") as vision:
-                for command in ("build", "recover"):
-                    arguments = [command, "--input", str(manifest), "--report-dir", str(root / command)]
-                    if command == "recover":
-                        arguments += ["--stage", "preflight"]
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        self.assertEqual(cli.main(arguments), 1)
-                    saved = json.loads((root / command / "last_result.json").read_text(encoding="utf-8"))
-                    self.assertEqual(saved["status"], "ENV_ERROR")
-                    self.assertEqual(saved["reason"], "RUNTIME_CATALOG_MISSING:jianying_voice_catalog.csv")
-                tts.assert_not_called()
-                vision.assert_not_called()

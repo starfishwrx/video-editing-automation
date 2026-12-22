@@ -1,5 +1,11 @@
 # 纸品选镜单模块验证
 
+2026-12-21 已移除这套实验工具，见 [ADR 0021](adr/0021-retire-automatic-selection.md)。历史实验保存在 Git 记录中。当前操作见[逐句选镜与返修](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)和[逐句画面复核](subsystems/visual-matching.md)。
+
+## 历史验证记录
+
+以下仅记录当时的命令与结果。对应实验命令已删除。
+
 这个入口使用已分析镜头重新选镜，固定原句配音时长。它只输出选镜方案和 FFmpeg 诊断预览，不运行全库识别、TTS、建稿或交付，也没有接入默认生产流水线。
 
 后续仅动作句验证可使用 [动作事实与帧级窗口](paper-action-windows.md)：模型先报真实源帧事件，再由程序枚举窗口和速度，并按重验后的源帧表渲染。本文记录的初轮失败保持原结论。

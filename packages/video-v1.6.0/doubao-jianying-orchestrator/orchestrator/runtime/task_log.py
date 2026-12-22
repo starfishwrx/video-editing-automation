@@ -66,7 +66,6 @@ def runtime_version() -> str:
 
 
 def runtime_facts(manifest: dict | None = None) -> dict[str, Any]:
-    from ..ai_editor_contract import selection_mode_facts
     media = {"ffmpeg": os.environ.get("FFMPEG_BIN") or shutil.which("ffmpeg"),
              "ffprobe": os.environ.get("FFPROBE_BIN") or shutil.which("ffprobe")}
     return {
@@ -79,7 +78,6 @@ def runtime_facts(manifest: dict | None = None) -> dict[str, Any]:
         "ffprobe": str(media["ffprobe"]) if media["ffprobe"] else None,
         "configuration_source": os.environ.get("JY_CONFIG_SOURCE", "").strip() or "process_environment",
         "delivery_mode": (manifest or {}).get("delivery_mode"),
-        **selection_mode_facts(manifest),
         **vision_config.facts(),
     }
 

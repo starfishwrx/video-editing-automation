@@ -12,13 +12,13 @@
 
 | 功能包 | 职责 |
 |---|---|
-| `domain` | 纯数据模型 `Clip`，不加载引擎或外部服务 |
-| `application` | CLI 和端到端引擎，组合功能模块 |
+| `domain` | 独立时间线数据模型 |
+| `application` | 诊断命令、任务输入和固定时间线准备 |
 | `audio` | 音色、TTS、BGM、响度和字幕 |
 | `media` | FFmpeg、编解码、GPU、稳定窗口、帧质量 |
 | `runtime` | 环境、容量、资源、并发、文件安全和任务日志 |
 | `policy` | 品类规则、语义与动作规则、反馈和制作参数 |
-| `selection` | 选镜、源窗口、分句、时序和使用台账 |
+| `selection` | 分句、时长探测、单片分析与纸品动作窗口 |
 | `vision` | 远端模型调用、素材观察与缓存 |
 | `quality` | 独立 QC、证据合同、草稿安全与诊断 |
 | `delivery` | 草稿分发与恢复 |
@@ -26,14 +26,12 @@
 | `tools/acceptance` | 输入/运行时/草稿包/独立 QC 验收与交付协调 |
 | `tools/queueing` | worker 的输入、终态、失败分类、任务选择和并行互斥合同 |
 
-`orchestrator/module_map.json` 列出 50 个实现模块的归属和旧路径映射。`ai_editor_contract.py`、`visual_qc_contract.py`、`rulepack.py` 保持文件位置，服务独立 Eval 的按文件加载：它们必须读取同一包副本的规则，不能换成机器上已安装的旧版本。`ship_distribute.py` 同样保留原位置，服务独立交付加载与包级资源定位。它们是有意保留的公共合同/适配器，未复制到第二处。
-
-除目录迁移外，本轮实际抽出三组职责：`application/engine.py` 使用 `domain/clips.py` 的数据模型；`selection/shot_analyzer.py` 的 FFmpeg 操作委托给 `media/frames.py`；worker 的纯合同进入 `tools/queueing/contracts.py`。媒体入口以参数传入 decoder、单帧回退和开关，保留旧入口的 patch 合同，媒体层不反向依赖选镜层。
+`orchestrator/module_map.json` 列出现存实现模块与旧路径的映射。公共合同留在包根。新单入口和旧模块的删除范围见 [ADR 0021](adr/0021-retire-automatic-selection.md)。
 
 ## 迁移合同
 
 - 实现只保留一份，旧导入和新导入共享模块状态；已有 mock/patch、缓存、锁和统计保持一致。
-- 旧脚本的直接执行、`python -m` 与外部按文件加载的合同仍可使用。
+- 仅对映射中仍存在的模块保留旧导入。已经删除的命令和生成模块没有兼容入口。
 - 规则、版本和技能路径从固定资源根解析，不随实现文件深度改变。
 - `orchestrator` 包入口延迟加载引擎，读取版本与纯合同不再自动加载整个引擎。
 - 正式 PASS、预览未认证、音频时序和视觉证据规则不变；不执行生产部署。
@@ -46,15 +44,7 @@
 
 根级公共合同也检查导入，不能反向加载application或worker/交付工具；原位分发适配器保留其tools依赖。`tools/queueing` 不加载worker、其他tools层或编排业务；`tools/acceptance` 不反向依赖worker、workflow或dispatcher；tools三层都拒绝应用层及旧兼容导入。规则覆盖静态Python导入语句（含函数内部）；按文件动态加载继续由独立合同测试验证。
 
-本轮保留了原来选镜、场景规则与视觉观测之间的延迟双向调用，以及 runtime/media 的环境适配关联。引擎和 CLI 仍有较大的应用编排函数；本轮没有把这些共享状态隐蔽地拆成 mixin，也不声称已经得到完全无环依赖图。后续可用显式的分析结果/任务上下文进一步分离准备、规划和写稿服务，逐条增加依赖约束。
-
-验证命令和本轮结果见 `test.md`、`working.md`。本次是源码重构，不升级 VERSION，不重写已有发布清单，不安装生产。新布局的合包验证在包外副本执行，避免把开发验证当作正式发布。
-
-## 视觉服务与旧入口清理
-
-2026-10-30 的后续清理移除了 Codex CLI 与 Anthropic/CCSwitch 后端，只保留 GLM 和 Qwen 直连。服务选择由 `runtime/vision_config.py` 统一解析，未知或已删除的通道明确报错；建稿和生成恢复在配音/模型调用前保存环境阻断收据，只读草稿诊断仍可使用。
-
-描述选镜改名为 `vision_analyzer.match_sentences`；`ai_editor`、`rule_then_ai` 与 `legacy` 仍是可用的选镜算法。移除旧命令组装、进程终止、profile/provider/schema 配置、Anthropic env 文件加载和非 HTTP 重试/槽位分支。HTTP 尝试与账户限流继续由共享客户端统一持有。
+新单由 `tools/edit_plan.py` 和 `tools/workflow/catalog_intake.py` 处理。单片诊断走 `application/cli.py`。禁止从质检失败分支启动新的选镜。
 
 历史 JyPoll/JyRun 依赖整条 Agent 执行链，两个源码入口已改为立即返回退出码 2 的退役提示，不再调度或改接 worker。整体任务使用新的 Windows 脚本入口，内部复用 dispatcher；不修改宿主计划任务、既有生产脚本或部署。
 

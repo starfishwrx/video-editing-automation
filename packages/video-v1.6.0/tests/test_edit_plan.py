@@ -43,8 +43,6 @@ class PlanTests(unittest.TestCase):
             self.assertFalse((self.work / "plan2").exists())
             self.assertEqual(batch_dispatch.dispatch([bare], work=self.work, dry_run=True)[0]["error"],
                              "EDIT_PLAN_REQUIRED")
-            result = cli._run_shot_analysis(bare, queue, self.root / "report")
-            self.assertEqual(result["pending_items"][0]["type"], "EDIT_PLAN_REQUIRED")
             for files in ([str(self.root)], [str(self.source), "unused.mp4"]):
                 result = cli._analyze_source({"material_sources": files}, self.root, self.root / "report", vision=True)
                 self.assertEqual(result["pending_items"][0]["type"], "SINGLE_VIDEO_FILE_REQUIRED")

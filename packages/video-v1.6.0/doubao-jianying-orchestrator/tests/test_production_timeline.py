@@ -11,7 +11,7 @@ import wave
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.application.production import prepare_timeline
 from orchestrator.audio.final_assets import prepare_narration
-from orchestrator.domain.clips import Clip
+
 from orchestrator.domain.timeline import EditTimeline, TimelineError
 from orchestrator.quality.production_qc import check_production
 from test_timeline_render import FFMPEG, FFPROBE, make_media
@@ -50,16 +50,6 @@ class ProductionTimelineTests(unittest.TestCase):
         self.assertIs(sys.modules.get("jy_wrapper"), writer_before)
         self.assertTrue((self.root / "new/report/timeline.json").is_file())
 
-    def test_clip_adapter_preserves_multishot_one_narration_and_raw_sentence_index(self):
-        clips = [Clip(str(self.video), 0, .3, text="same text", audio=str(self.voice), audio_mode="file",
-                      parent_index=0, raw_index=6, start_us=0),
-                 Clip(str(self.video), .3, .3, text="same text", audio=str(self.voice), audio_mode="file",
-                      parent_index=0, raw_index=6, start_us=300_000)]
-        t = self.prepare(clips=clips)
-        self.assertEqual(len(t.audios), 1)
-        self.assertEqual(len(t.subtitles), 1)
-        self.assertEqual(t.sentences[0].sentence_id, "sentence-0007")
-        self.assertEqual([v.sentence_ids for v in t.videos], [("sentence-0007",)] * 2)
 
     def test_changed_final_audio_blocks_old_fixed_span_lengths(self):
         m = dict(self.manifest)
@@ -89,10 +79,6 @@ class ProductionTimelineTests(unittest.TestCase):
         with self.assertRaisesRegex(TimelineError, "REPORT_EXISTS"):
             self.prepare()
 
-    def test_clip_does_not_silently_change_fixed_target_or_original_solution(self):
-        clip = Clip(str(self.video), 0, .5, text="same text", audio=str(self.voice), audio_mode="file")
-        with self.assertRaisesRegex(TimelineError, "AUDIO_REPLAN_REQUIRED"):
-            self.prepare(clips=[clip])
 
     def test_tts_is_not_repeated_when_cached_audio_is_missing(self):
         m = {**self.manifest, "segments": [{"video": str(self.video), "text": "same text"}]}

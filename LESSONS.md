@@ -7,6 +7,13 @@
 
 ## 新增条目
 
+### L-20261222-retired-generation
+
+- status: OPEN
+- hits: 1
+- 下线生成模块时，同时核对旧导入、命令行、恢复分支和测试替身。续验不重新写稿的检查应监视当前写稿与合成函数。历史稿质检用固定的已有收据，不再调用被删除的生成器。
+- 证据见 [ADR 0021](docs/adr/0021-retire-automatic-selection.md) 和 [续验测试](packages/video-v1.6.0/tests/test_visual_qc_delivery_contract.py)。
+
 ### L-20261221-test-receipt-isolation 合并验收测试时隔离回执目录
 
 - status: OPEN
@@ -200,7 +207,7 @@
 
 - status: OPEN
 - hits: 1
-- 同一段实验原片在剪映和通用 FFmpeg 上首帧都能导出，剪映会把时间零的秒数字段打印为 `invalid param`。取该滤镜报告的整数 PTS、时间基与输出序号，再逐帧和源记录对齐。仍缺时间基、帧数或序号时继续拦截。[解码回归](packages/video-v1.6.0/doubao-jianying-orchestrator/tests/test_paper_action_events.py)
+- 同一段实验原片在剪映和通用 FFmpeg 上首帧都能导出，剪映会把时间零的秒数字段打印为 `invalid param`。取该滤镜报告的整数 PTS、时间基与输出序号，再逐帧和源记录对齐。仍缺时间基、帧数或序号时继续拦截。[解码回归](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.6.0/doubao-jianying-orchestrator/tests/test_paper_action_events.py)
 
 ### L-20261119-analysis-digest 复看原片时保护已绑定的选镜输入
 
@@ -219,7 +226,7 @@
 
 - status: OPEN
 - hits: 2
-- 口播说“几秒吸完”时，核对可见吸收变化。用同一原片换两种口播，再去掉吸收画面做反例，可以发现把形容词当秒表的误拦。[回归用例](packages/video-v1.6.0/doubao-jianying-orchestrator/tests/test_experiment_events.py)
+- 口播说“几秒吸完”时，核对可见吸收变化。用同一原片换两种口播，再去掉吸收画面做反例，可以发现把形容词当秒表的误拦。[回归用例](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.6.0/doubao-jianying-orchestrator/tests/test_experiment_events.py)
 - 高倍速时原片上存在的阶段可能落在播放采样点之间。先分配每阶段的最短可见时长，再到实际输出帧检查倒液、吸收和纸巾验证。
 
 ### L-20261118-material-format 素材响应格式错误会影响共享同一商品的任务
