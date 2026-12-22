@@ -14,7 +14,7 @@ from .proc_slots import SlotHandle, slot, _try_lock, _unlock
 
 @dataclass(frozen=True)
 class RuntimePolicy:
-    task_workers: int = 3
+    task_workers: int = 9
     prep_workers: int = 2
     prep_slots: int = 2
     api_workers: int = 20
@@ -24,6 +24,7 @@ class RuntimePolicy:
     task_timeout: float = 14400
     slot_dir: str = field(default_factory=lambda: str(Path(tempfile.gettempdir()) / "jy_slots"))
     source_prep_slots: int | None = None
+    delivery_workers: int = 1
 
     def to_dict(self) -> dict:
         values = asdict(self)
@@ -34,6 +35,7 @@ class RuntimePolicy:
 
 _LEGACY = {
     "task_workers": "JY_TASK_WORKERS",
+    "delivery_workers": "JY_DELIVERY_WORKERS",
     "prep_workers": "JY_VISION_PREP_WORKERS",
     "prep_slots": "JY_VISION_PREP_SLOTS",
     "source_prep_slots": "JY_SOURCE_PREP_SLOTS",

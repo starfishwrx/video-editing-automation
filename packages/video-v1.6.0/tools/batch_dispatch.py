@@ -115,6 +115,7 @@ def _child_env(policy_file: Path, policy: RuntimePolicy, task: dict | None = Non
     if task:
         env["JY_TASK_RECORD_ID"] = task["record_id"]
     env.pop("JY_SHARED_ANALYSIS_FILE", None)
+    env.pop("JY_DISPATCH_DELIVERY_RUN", None)
     env.pop("JY_STAGE_DEADLINE_TS", None)
     env.pop("JY_STAGE_DEADLINE_EPOCH", None)
     env["JY_TASK_DEADLINE_TS"] = env["JY_TASK_DEADLINE_EPOCH"]
@@ -224,22 +225,56 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     else:
         atomic_write_text(path, json.dumps(task, ensure_ascii=False, indent=2))
     env = dict(env, JY_WORK_ROOT=str(work))
+    defer = (stage != "delivery" and "catalog_draft" in task
+             and str(task.get("delivery_mode", "")).strip().lower() == "formal"
+             and env.get("JY_SKIP_SHIP", "").strip() != "1")
+    if defer:
+        # The worker persists the frozen draft and the verified QC report before exiting.
+        env["JY_SKIP_SHIP"] = "1"
     proc = subprocess.run([sys.executable, "-m", "tools.batch_dispatch", "_worker",
         "--task-file", str(path), "--stage", stage], cwd=str(ROOT), env=env,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=max(1, float(env["JY_TASK_DEADLINE_EPOCH"]) - time.time()) + 30)
-    atomic_write_text(task_dir / "dispatch_worker.log", (proc.stdout or "") + "\n" + (proc.stderr or ""))
+    log = "dispatch_delivery.log" if stage == "delivery" else "dispatch_worker.log"
+    atomic_write_text(task_dir / log, (proc.stdout or "") + "\n" + (proc.stderr or ""))
     receipt = _read(task_dir / "done.json")
+    handoff = (defer and proc.returncode == 0 and receipt.get("record_id") == task["record_id"]
+               and receipt.get("status") == "PREVIEW_READY"
+               and receipt.get("terminal_state") == "QC_READY_FOR_DELIVERY"
+               and receipt.get("resume_stage") == "delivery" and receipt.get("run_id")
+               and receipt.get("qc_reports") and all(isinstance(r, dict) and r.get("status") == "PASS"
+                                                      for r in receipt["qc_reports"]))
     deliveries = max(0, formal_delivery_count(receipt, task) - prior_deliveries) if proc.returncode == 0 else 0
     preflight_only = (receipt.get("status") == "ERROR" and any(
         isinstance(row, dict) and row.get("preflight_only") is True for row in receipt.get("failures") or []))
     return {"record_id": task["record_id"], "stage": stage, "rc": proc.returncode,
+            **({"delivery_run_id": receipt["run_id"]} if handoff else {}),
             "formal_deliveries": deliveries, "verified_draft_deliveries": deliveries,
             "delivery_metric": "verified_draft_deliveries", "final_mp4_deliveries": None,
             "preflight_only": preflight_only, "retryable": receipt.get("retryable"),
             "resume_stage": receipt.get("resume_stage"),
             "status": "ERROR" if proc.returncode else receipt.get("status", "UNCERTIFIED"),
             "error": (proc.stderr or "").strip()[-600:] if proc.returncode else receipt.get("error")}
+
+
+def _deliver(runner, task, env, work, production, queued_at):
+    """Continue a passed formal job in its original budget and emit one final result."""
+    started = time.monotonic()
+    try:
+        if time.time() >= float(env["JY_TASK_DEADLINE_EPOCH"]):
+            raise TimeoutError("DELIVERY_QUEUE_DEADLINE_EXCEEDED")
+        outcome = runner(task, "delivery", env, work)
+    except Exception as exc:
+        outcome = {"record_id": task["record_id"], "stage": "delivery", "status": "ERROR",
+                   "error": str(exc), "retryable": True, "resume_stage": "delivery",
+                   "formal_deliveries": 0, "verified_draft_deliveries": 0, "rc": 1}
+    ended = time.monotonic()
+    result = {**production, **outcome, "stage": production["stage"], "final_stage": "delivery",
+              "production_elapsed_s": production["elapsed_s"],
+              "delivery_queue_wait_s": started - queued_at, "delivery_elapsed_s": ended - started,
+              "elapsed_s": production["elapsed_s"] + ended - queued_at}
+    result.pop("delivery_run_id", None)
+    return result
 
 
 def submit(tasks: list[dict], *, work: Path, policy: RuntimePolicy,
@@ -271,9 +306,13 @@ def _supervisor(policy: RuntimePolicy):
 def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = None,
              runner: Callable = run_task,
              dry_run: bool = False, resume_stage: str | None = None,
+             resume_stages: dict[str, str] | None = None,
              on_task_start: Callable | None = None) -> list[dict]:
     from tools import first_pass
     if resume_stage not in (None, "build", "qc", "delivery"):
+        raise ValueError("INVALID_RESUME_STAGE")
+    resume_stages = resume_stages or {}
+    if any(value not in {"qc", "delivery"} for value in resume_stages.values()):
         raise ValueError("INVALID_RESUME_STAGE")
     batch = first_pass.queue_identity(tasks)
     tasks = [{**task, "_dispatch_edit_batch": task.get("_dispatch_edit_batch") or batch,
@@ -288,6 +327,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
         for destination, group in routes.items():
             results.extend(dispatch(group, work=destination, policy=policy, runner=runner,
                                     dry_run=dry_run, resume_stage=resume_stage if destination == work else None,
+                                    resume_stages=resume_stages if destination == work else None,
                                     on_task_start=on_task_start))
         return results
     policy = policy or load_policy()
@@ -318,9 +358,16 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
         task_dir = work / task["record_id"]
         return revision_allowed(task, task_dir, _read(task_dir / "done.json"))
 
-    pending = [(task, "build" if task.get("force_rebuild") or is_catalog_revision(task)
-                else resume_stage if resume_stage in {"qc", "delivery"} else
-                "qc" if not resume_stage and _qc_pending(task, work) else "build") for task in unique]
+    def initial_stage(task):
+        if task["record_id"] in resume_stages:
+            return resume_stages[task["record_id"]]
+        if task.get("force_rebuild") or is_catalog_revision(task):
+            return "build"
+        if resume_stage:
+            return resume_stage
+        return "qc" if _qc_pending(task, work) else "build"
+
+    pending = [(task, initial_stage(task)) for task in unique]
     pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)
     if dry_run:
         return invalid + [{"record_id": task["record_id"], "stage": stage, **(
@@ -397,8 +444,10 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
 
         for blocked in invalid:
             record(blocked)
-        with ThreadPoolExecutor(max_workers=policy.task_workers) as task_pool:
+        with ThreadPoolExecutor(max_workers=policy.task_workers) as task_pool, \
+                ThreadPoolExecutor(max_workers=policy.delivery_workers) as delivery_pool:
             futures = {}
+            deliveries = set()
             while True:
                 for path in sorted((Path(policy.slot_dir) / "batch_submissions").glob("*.json")):
                     if path in submitted_files:
@@ -429,7 +478,7 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                     break
                 for task, stage in list(pending):
                     task_work = Path(task.get("_dispatch_work_root") or work)
-                    requested_stage = task.get("_dispatch_resume_stage") or resume_stage
+                    requested_stage = resume_stages.get(task["record_id"]) or resume_stage
                     if not requested_stage:
                         previous = _read(task_work / task["record_id"] / "done.json")
                         if not task.get("force_rebuild") and formal_delivery_count(previous, task) >= max(1, int(task.get("count") or 1)):
@@ -469,12 +518,19 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                                 "error": "ENVIRONMENT_PRECHECK_FAILED: " + str(checked.get("reason") or "NOT_READY"),
                                 "retryable": True, "formal_deliveries": 0})
                         continue
-                    if len(futures) >= policy.task_workers:
+                    shipping = stage == "delivery"
+                    if shipping and len(deliveries) >= policy.delivery_workers:
+                        continue
+                    if not shipping and len(futures) - len(deliveries) >= policy.task_workers:
                         continue
                     env = _child_env(policy_file, policy, task)
                     if on_task_start:
                         on_task_start(task, stage)
-                    futures[task_pool.submit(timed_runner, task, stage, env, task_work)] = task
+                    pool = delivery_pool if shipping else task_pool
+                    future = pool.submit(timed_runner, task, stage, env, task_work)
+                    futures[future] = (task, task_work, env)
+                    if shipping:
+                        deliveries.add(future)
                     pending.remove((task, stage))
                 if not futures:
                     continue
@@ -483,9 +539,18 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                 if not completed:
                     continue
                 for future in completed:
-                    task = futures.pop(future)
+                    task, task_work, env = futures.pop(future)
+                    deliveries.discard(future)
                     try:
-                        record(future.result())
+                        row = future.result()
+                        if row.get("delivery_run_id"):
+                            delivery_env = dict(env, JY_DISPATCH_DELIVERY_RUN=row["delivery_run_id"])
+                            follow = delivery_pool.submit(_deliver, runner, task, delivery_env, task_work,
+                                                          row, time.monotonic())
+                            futures[follow] = (task, task_work, delivery_env)
+                            deliveries.add(follow)
+                        else:
+                            record(row)
                     except Exception as exc:
                         record({"record_id": task["record_id"], "status": "ERROR",
                                 "error": str(exc), "formal_deliveries": 0})
@@ -515,7 +580,10 @@ def main(argv=None) -> int:
         import batch_worker
         task = _read(args.task_file)
         policy = load_policy()
-        with slot("production_task", policy.task_workers, slot_dir=Path(policy.slot_dir), timeout=0) as admission:
+        shipping = args.stage == "delivery"
+        with slot("production_delivery" if shipping else "production_task",
+                  policy.delivery_workers if shipping else policy.task_workers,
+                  slot_dir=Path(policy.slot_dir), timeout=0) as admission:
             if not admission.acquired:
                 raise RuntimeError("DISPATCH_TASK_CAPACITY_EXCEEDED")
             if "catalog_draft" in task:

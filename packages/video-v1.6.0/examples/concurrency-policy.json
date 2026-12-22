@@ -1,5 +1,6 @@
 {
-  "task_workers": 3,
+  "task_workers": 9,
+  "delivery_workers": 1,
   "prep_workers": 2,
   "prep_slots": 2,
   "source_prep_slots": 8,

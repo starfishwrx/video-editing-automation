@@ -221,8 +221,15 @@ def process(task: dict, *, stage: str, worker) -> dict:
     prior_active = frozen_path.is_file()
     activated = False
     try:
+        expected_run = os.environ.get("JY_DISPATCH_DELIVERY_RUN")
+        if stage == "delivery" and expected_run and (
+                previous.get("run_id") != expected_run
+                or previous.get("terminal_state") != "QC_READY_FOR_DELIVERY"):
+            return {"attempt_error": "CATALOG_DELIVERY_HANDOFF_CHANGED"}
         if stage in {"qc", "delivery"}:
             frozen = pe.read(frozen_path)
+            if stage == "delivery" and expected_run and frozen.get("run_id") != expected_run:
+                return {"attempt_error": "CATALOG_DELIVERY_HANDOFF_CHANGED"}
             pe.verify_contract(frozen)
             if pe.digest(task) != frozen.get("task_sha256"):
                 raise ValueError("CATALOG_FROZEN_TASK_DRIFT")

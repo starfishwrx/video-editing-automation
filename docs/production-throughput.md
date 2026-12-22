@@ -6,7 +6,11 @@
 
 剪辑助手按[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)提交各单的原片和时间窗。相同商品共用已核实的原片信息。程序只读选中的原片，完成配音、剪映写稿和独立复核。
 
-从活包根运行，先把示例策略复制到私有配置目录，再设置所有入口共用的 `JY_CONCURRENCY_POLICY_FILE`。起始配置：制作4、每任务API20、账户API20，请求360秒、QC阶段900秒、单任务14400秒。子进程不能用自己的环境变量扩大该策略。账户容量未知时保持20。
+从活包根运行。默认每批最多 9 条并行制作和质检，另有 1 条独立交付。每任务和账户 API 上限均为 20，请求 360 秒、质检阶段 900 秒、单任务 14400 秒。按实际任务数启动，5 条可同时制作，超过上限的任务有空位即补入。
+
+要使用策略文件，复制 `examples/concurrency-policy.json` 到私有配置目录，用 `JY_CONCURRENCY_POLICY_FILE` 指向它。制作上限用 `task_workers`，交付上限用 `delivery_workers`。未指定策略文件时可用 `JY_TASK_WORKERS` 和 `JY_DELIVERY_WORKERS` 下调默认上限。磁盘繁忙时优先限制交付，避免整批串行。子进程共用监督进程写出的策略。
+
+正常建稿通过后，正式任务按已冻结的版本排队交付。其他任务可继续制作，未通过或仅预览的稿件不会触发交付。`dispatch_runs` 中接续交付的记录分别列出 `production_elapsed_s`、`delivery_queue_wait_s` 和 `delivery_elapsed_s`。这些时间已含在 `elapsed_s` 内。单独恢复交付使用同一交付池。
 
 ```powershell
 uv sync --locked

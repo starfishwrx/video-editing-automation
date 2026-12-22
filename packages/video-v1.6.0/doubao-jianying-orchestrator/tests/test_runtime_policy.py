@@ -17,17 +17,19 @@ class RuntimePolicyTests(unittest.TestCase):
         with patch.dict(os.environ, {"JY_VISION_SLOTS": "160", "JY_VISION_BATCH_WORKERS": "0",
                                       "JY_TASK_WORKERS": "99"}, clear=True):
             policy = rp.load_policy()
-            self.assertEqual((policy.vision_slots, policy.api_workers, policy.task_workers), (20, 20, 3))
+            self.assertEqual((policy.vision_slots, policy.api_workers, policy.task_workers,
+                              policy.delivery_workers), (20, 20, 9, 1))
         with patch.dict(os.environ, {"JY_VISION_SLOTS": "3"}, clear=True):
             self.assertEqual(rp.load_policy().vision_slots, 3)
 
     def test_explicit_policy_is_authoritative_and_invalid_is_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "policy.json"
-            path.write_text(json.dumps({"vision_slots": 2, "slot_dir": directory}))
+            path.write_text(json.dumps({"vision_slots": 2, "slot_dir": directory, "delivery_workers": 2}))
             with patch.dict(os.environ, {"JY_CONCURRENCY_POLICY_FILE": str(path),
                                          "JY_VISION_SLOTS": "160", "JY_SLOT_DIR": "other"}, clear=True):
                 self.assertEqual(rp.load_policy().vision_slots, 2)
+                self.assertEqual(rp.load_policy().delivery_workers, 2)
                 self.assertEqual(rp.load_policy().slot_dir, str(Path(directory).resolve()))
                 path.write_text('{"vision_slots": 0}')
                 with self.assertRaises(ValueError):
