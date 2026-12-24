@@ -24,7 +24,7 @@ MATCH = {
     "leg_edge": r"磨腿|勒腿|腿[口围边部]|脚口",
     "waist_elasticity": r"腰腹|裤腰|蛮腰|呼吸腰|腰[围口头部]|弹[性力]|回弹|不勒(?!腿)",
     "wrap": r"360|全包裹|全包围|环绕",
-    "count_four": r"(?:4|四)片",
+    "count_four": r"(?<![\d一二两三四五六七八九十百千万])(?:4|四)片",
     "fluorescence_test": r"荧光",
     "individual_seal": r"独立.{0,5}(?:密封|包装|小袋)|每片.{0,8}密封",
 }
@@ -50,6 +50,26 @@ _GROUP_ACTION = {
     "waist_elasticity": "先看高腰结构和拉伸，后句延续撑开或回弹。",
     "soft_surface": "先看产品面层，后句延续手触、抚摸或按压等可见动作。",
 }
+
+
+_NUMBER = r"(?:\d+(?:[.．]\d+)?|[零〇一二两三四五六七八九十百千万几]+)"
+
+
+def quantity_modifier(text):
+    """Only promotion totals and qualitative feature multipliers change visual matching."""
+    if re.search(r"逐[个片包]|数一数|实测|读数|对照|对比|每(?:一|1)?[包片]|单[包片]|规格|片装|认证|国标", text):
+        return None
+    if re.search(_NUMBER + r"\s*倍", text):
+        if re.search(r"吸收|吸水|能吸|瞬吸|吸液", text):
+            return "absorption"
+        if re.search(r"腰围|腰腹|弹力|高弹|透气", text):
+            return "fit"
+    count = re.search(r"(" + _NUMBER + r")\s*片(?!装|式|区)", text)
+    if count and count[1] not in {"1", "１", "一"}:
+        if (re.search(r"到手|囤|整整|下单|拍一|合计|一共|总共|总量|整箱|共计", text)
+                or re.fullmatch(r"\d{2,}|[一二两三四五六七八九十百千万]*[十百千万][一二两三四五六七八九十百千万]*", count[1])):
+            return "promotion"
+    return None
 
 
 def copy_points(text):
