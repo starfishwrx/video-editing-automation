@@ -27,7 +27,7 @@ if str(_ORCHESTRATOR) not in sys.path:
 
 from orchestrator.runtime import draft_documents
 from orchestrator import rulepack
-from orchestrator.policy import catalog_points, paper_claims, sentence_visuals
+from orchestrator.policy import catalog_points, paper_claims, playback, sentence_visuals
 from orchestrator.vision import vision_client
 from . import catalog_continuity
 
@@ -36,11 +36,19 @@ MODEL = "qwen3.8-flash"
 FPS = 10
 RENDER_FPS = 30
 PHASES = ("pour", "absorb", "press", "lift", "result")
+_SENTENCE_REPLY = """只返回 JSON：{{"verdict":"pass|fail|uncertain","kind":"experience|cta|display|claim|numeric","observed":"具体可见画面","reason":"判断理由","evidence":"display|readable_label|visible_action|none","supported_selling_points":["有实际证据的具体卖点"],"uncovered_selling_points":["本句没有证据的其他具体卖点"]}}。没有卖点时两个数组可为空。画面不清填 uncertain。"""
 _SENTENCE_TEMPLATE = """你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面；不要相信选镜理由、猜测未出现的动作或根据口播补全画面。
 原文：{text}
 商品：{product}
 先判断原句性质。主观轻薄、柔软、舒适、一般介绍和普通促销或购买号召允许同商品贴切展示，不要求强造实验，也不要求促销/CTA画面展示价格。具体数量、明确性能和数值比较必须有可看清的对应证据，包装可读标称仅支持对应标称，不得从包装推断功能实验；不能从普通画面推断具体倍数或秒数。一个句子包含多个具体卖点时，至少一个具体卖点有实际证据即可通过，其他卖点必须列出未覆盖，绝不能宣称全部已经证明；具体卖点零支持则 fail。单独只有一个明确数量、性能或数值比较时须有对应证据。{group_guidance}
-只返回 JSON：{{"verdict":"pass|fail|uncertain","kind":"experience|cta|display|claim|numeric","observed":"具体可见画面","reason":"判断理由","evidence":"display|readable_label|visible_action|none","supported_selling_points":["有实际证据的具体卖点"],"uncovered_selling_points":["本句没有证据的其他具体卖点"]}}。没有卖点时两个数组可为空。画面不清填 uncertain。"""
+""" + _SENTENCE_REPLY
+_MODIFIER_TEMPLATE = (
+    "你是独立成片质检员。视频只包含该句在当前剪映时间线实际播放的画面。"
+    "原文：{text}。商品：{product}。" + playback.HYGIENE_QUANTITY_GUIDANCE
+    + "仅核对实际可见证据，未测数字列入 uncovered_selling_points，不单独因此判 fail 或 uncertain。"
+      "实际展示同款囤货量感填 visible_action，支持项只写可见陈列。主卖点没有对应证据判 fail。"
+      "吸收实验完整性另由整组核验。\n" + _SENTENCE_REPLY
+)
 SENTENCE_PROMPT_COMMON = _SENTENCE_TEMPLATE.replace("{group_guidance}", "")
 SENTENCE_PROMPT_LEGACY = _SENTENCE_TEMPLATE.replace("{group_guidance}", "吸收/反渗实验完整性另由整组核验，不要求本句重复完整实验。")
 SENTENCE_PROMPT = SENTENCE_PROMPT_LEGACY + "\n卫品吸水口播中的‘几秒吸完’及带秒数的瞬吸按吸收快的定性表达处理；真实画面须看到倒液后吸收，具体秒数没有计时证据须列未覆盖，但不以秒数达标作为验收门槛。"
@@ -400,6 +408,17 @@ def _scope(task: dict, current: dict, indices: list[int], kind: str, roles: Sequ
                 scope.update(start=start, windows=_windows(current["cuts"], start, end))
         if package_action and not approved:
             scope["packaging_action_protocol"] = "weipin-packaging-action-v1"
+    if (kind == "sentence" and category == rulepack.CATEGORY_WEIPIN and not scope.get("approved_visual")
+            and not scope.get("result_continuation") and len(indices) == 1):
+        spoken = sentences[0]["text"]
+        modifier = catalog_points.quantity_modifier(spoken)
+        if modifier:
+            scope["quantity_modifier"] = modifier
+            if (modifier == "promotion" and not catalog_points.copy_points(spoken)
+                    and not scope.get("packaging_action_protocol") and scope.get("pad_peel_policy") != "integrated"
+                    and not re.search(r"元|块钱|赠品|送|拆|打开|取出", spoken)):
+                scope["visual_targets"] = [{"claim": spoken, "show": "看清同款整箱、多包或组合陈列，单包特写不支持囤货量感。"}]
+                scope["visual_target_protocol"] = "weipin-promotion-total-v1"
     if (kind == "sentence" and category == rulepack.CATEGORY_ZHIPIN
             and any(fact.get("unit") in {"抽", "包"}
                     for _, fact in paper_claims.requirements(sentences[0]["text"]))):
@@ -920,6 +939,8 @@ def _sentence_status(value: dict, scope: dict | None = None, partial: dict | Non
         uncovered = " ".join(value["uncovered_selling_points"])
         generic = all(re.match(r"^(?:吸收|吸水)(?:性能|效果|能力)", p) for p in value["supported_selling_points"])
         if (status == "PASS" and named and generic and all(t in uncovered for t in named)
+                and not (scope.get("quantity_modifier") == "absorption" and value["evidence"] == "visible_action"
+                         and value["supported_selling_points"])
                 and not re.search(r"吸收(?:速度|很快|快|能力)|吸水(?:速度|很快|快|能力)|一吸到底", text)):
             return "FAIL"
     return status
@@ -1307,6 +1328,8 @@ def _sentence_prompt(scope: dict, *, legacy: bool = False) -> str:
     template = SENTENCE_PROMPT_LEGACY if legacy else SENTENCE_PROMPT
     if scope.get("category", rulepack.CATEGORY_WEIPIN) != rulepack.CATEGORY_WEIPIN:
         template = SENTENCE_PROMPT_COMMON
+    if scope.get("quantity_modifier"):
+        template = _MODIFIER_TEMPLATE
     prompt = template.format(
         text=" / ".join(scope["texts"]), product=scope["product"])
     if scope.get("quantity_layout"):
