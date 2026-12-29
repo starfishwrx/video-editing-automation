@@ -29,10 +29,8 @@ class RetiredRunnerTests(unittest.TestCase):
         for text in ("320抽", "1234，年份", "1 2 4，错序", "1 2 3包"):
             self.assertEqual(_paper_opening_speech(text, text), text)
 
-    def test_paper_fast_count_needs_multiple_windows(self):
-        from tools.acceptance.catalog_cut_qc import _paper_count_sequence
-        setup = dict(category="zhipin", kind="sentence", texts=["一包两包三包"], windows=[{}, {}, {}])
-        self.assertTrue(_paper_count_sequence(setup))
-        self.assertFalse(_paper_count_sequence(dict(setup, category="weipin")))
-        self.assertFalse(_paper_count_sequence(dict(setup, texts=["320抽"])))
-        self.assertFalse(_paper_count_sequence(dict(setup, windows=[{}])))
+    def test_retired_video_qc_modules_are_absent(self):
+        root = Path(__file__).resolve().parents[1] / "tools" / "acceptance"
+        for name in ("agent_cut_qc", "agent_media", "agent_runner", "catalog_continuity",
+                     "catalog_cut_qc", "catalog_decision_qc", "catalog_native_frames"):
+            self.assertFalse((root / (name + ".py")).exists(), name)

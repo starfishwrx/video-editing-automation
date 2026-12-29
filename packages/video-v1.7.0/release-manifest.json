@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 415,
+  "file_count": 402,
   "files": [
     {
       "path": ".gitignore"
@@ -82,9 +82,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/ai_editor_contract.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/orchestrator/ai_editor_qc.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/application/__init__.py"
@@ -175,9 +172,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/draft_safety.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/orchestrator/draft_visual_qc.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/feedback_policy.py"
@@ -291,19 +285,13 @@
       "path": "doubao-jianying-orchestrator/orchestrator/quality/__init__.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/orchestrator/quality/ai_editor_qc.py"
-    },
-    {
       "path": "doubao-jianying-orchestrator/orchestrator/quality/diagnostics.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/quality/draft_safety.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/orchestrator/quality/draft_visual_qc.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/orchestrator/quality/production_qc.py"
+      "path": "doubao-jianying-orchestrator/orchestrator/quality/render_validation.py"
     },
     {
       "path": "doubao-jianying-orchestrator/orchestrator/quality/timeline_export.py"
@@ -450,9 +438,6 @@
       "path": "doubao-jianying-orchestrator/orchestrator/vision_client.py"
     },
     {
-      "path": "doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py"
-    },
-    {
       "path": "doubao-jianying-orchestrator/orchestrator/voice_catalog.py"
     },
     {
@@ -496,9 +481,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/fixtures/production_speed_failures.json"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/tests/test_ai_editor_qc.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_bounded_frame_batch.py"
@@ -567,6 +549,9 @@
       "path": "doubao-jianying-orchestrator/tests/test_paper_action_windows.py"
     },
     {
+      "path": "doubao-jianying-orchestrator/tests/test_paper_claims_policy.py"
+    },
+    {
       "path": "doubao-jianying-orchestrator/tests/test_paper_review_media.py"
     },
     {
@@ -574,6 +559,9 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_production_timeline.py"
+    },
+    {
+      "path": "doubao-jianying-orchestrator/tests/test_removed_qc.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_runtime_catalogs.py"
@@ -628,9 +616,6 @@
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_vision_stage_concurrency.py"
-    },
-    {
-      "path": "doubao-jianying-orchestrator/tests/test_visual_qc_response_contract.py"
     },
     {
       "path": "doubao-jianying-orchestrator/tests/test_volc_glm_vision.py"
@@ -903,9 +888,6 @@
       "path": "tests/test_acceptance_delivery_gate.py"
     },
     {
-      "path": "tests/test_agent_cut_qc.py"
-    },
-    {
       "path": "tests/test_batch_dispatch.py"
     },
     {
@@ -915,22 +897,7 @@
       "path": "tests/test_catalog_bot.py"
     },
     {
-      "path": "tests/test_catalog_cut_qc.py"
-    },
-    {
-      "path": "tests/test_catalog_decision_qc.py"
-    },
-    {
-      "path": "tests/test_catalog_dense_overlap.py"
-    },
-    {
-      "path": "tests/test_catalog_guardrails.py"
-    },
-    {
       "path": "tests/test_catalog_intake.py"
-    },
-    {
-      "path": "tests/test_catalog_native_frames.py"
     },
     {
       "path": "tests/test_closed_loop_entrypoints.py"
@@ -963,10 +930,13 @@
       "path": "tests/test_grouped_bots.py"
     },
     {
-      "path": "tests/test_hygiene_quantities.py"
+      "path": "tests/test_lark_command.py"
     },
     {
-      "path": "tests/test_lark_command.py"
+      "path": "tests/test_lean_delivery.py"
+    },
+    {
+      "path": "tests/test_lean_review.py"
     },
     {
       "path": "tests/test_material_learning.py"
@@ -996,6 +966,9 @@
       "path": "tests/test_retired_runners.py"
     },
     {
+      "path": "tests/test_review_media.py"
+    },
+    {
       "path": "tests/test_runtime_resources.py"
     },
     {
@@ -1020,34 +993,10 @@
       "path": "tests/test_vision_runtime_config.py"
     },
     {
-      "path": "tests/test_visual_qc_delivery_contract.py"
-    },
-    {
       "path": "tools/acceptance/__init__.py"
     },
     {
-      "path": "tools/acceptance/agent_cut_qc.py"
-    },
-    {
-      "path": "tools/acceptance/agent_media.py"
-    },
-    {
-      "path": "tools/acceptance/agent_runner.py"
-    },
-    {
-      "path": "tools/acceptance/catalog_continuity.py"
-    },
-    {
-      "path": "tools/acceptance/catalog_cut_qc.py"
-    },
-    {
-      "path": "tools/acceptance/catalog_decision_qc.py"
-    },
-    {
       "path": "tools/acceptance/catalog_draft.py"
-    },
-    {
-      "path": "tools/acceptance/catalog_native_frames.py"
     },
     {
       "path": "tools/acceptance/delivery_gate.py"
@@ -1060,6 +1009,18 @@
     },
     {
       "path": "tools/acceptance/finalization.py"
+    },
+    {
+      "path": "tools/acceptance/lean_review.py"
+    },
+    {
+      "path": "tools/acceptance/media_timing.py"
+    },
+    {
+      "path": "tools/acceptance/review_agent.py"
+    },
+    {
+      "path": "tools/acceptance/review_media.py"
     },
     {
       "path": "tools/acceptance/task_review.py"

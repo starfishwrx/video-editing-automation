@@ -1,3 +1,6 @@
+"""Validate render integrity without making a content-review decision."""
+
+from fractions import Fraction
 import json
 from pathlib import Path
 import subprocess
@@ -6,14 +9,14 @@ import unicodedata
 from ..domain.timeline import EditTimeline, TimelineError
 from ..media.action_frames import identity
 from ..media.timeline_render import timeline_identity, verify_video, _wav_samples
-from fractions import Fraction
 
 
 def _caption(value):
     return "".join(c for c in value if not c.isspace() and not unicodedata.category(c).startswith("P"))
 
 
-def check_production(timeline, render_dir, *, ffmpeg="ffmpeg", ffprobe="ffprobe"):
+def validate_render(timeline, render_dir, *, ffmpeg="ffmpeg", ffprobe="ffprobe") -> list[str]:
+    """Return structural issues only; an empty list is not content approval."""
     root, issues = Path(render_dir).resolve(), []
     try:
         timeline.validate()
@@ -46,15 +49,4 @@ def check_production(timeline, render_dir, *, ffmpeg="ffmpeg", ffprobe="ffprobe"
                 raise TimelineError("SUBTITLE_NARRATION_TEXT_MISMATCH:" + sid)
     except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as exc:
         issues.append(str(exc))
-    content_issues = list(timeline.unresolved) if isinstance(timeline.unresolved, (list, tuple)) else []
-    report = {"schema": "production-qc-v1", "task_id": timeline.task_id, "revision": timeline.revision,
-        "status": "BLOCKED" if issues or content_issues else "UNCERTIFIED", "formal_delivery_allowed": False,
-        "structure_media": {"status": "FAIL" if issues else "PASS", "issues": issues},
-        "content_semantics": {"status": "BLOCKED" if content_issues else "NOT_RUN",
-            "reason": "UNRESOLVED_TIMELINE_REQUIREMENTS" if content_issues else "INDEPENDENT_CONTENT_REVIEW_REQUIRED",
-            "issues": content_issues},
-        "viewing_quality": {"status": "NOT_RUN", "reason": "ACTION_RHYTHM_SUBTITLE_AND_MIX_REVIEW_REQUIRED"},
-        "export_fidelity": {"status": "NOT_RUN", "reason": "JIAN_YING_EXPORT_NOT_IMPLEMENTED"}}
-    root.mkdir(parents=True, exist_ok=True)
-    (root / "production_qc.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    return report
+    return issues

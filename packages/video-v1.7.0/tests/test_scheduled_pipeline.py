@@ -54,16 +54,16 @@ class ScheduledPipelineTests(unittest.TestCase):
         self.assertIsNone(stage)
         self.assertEqual(reason, "FAILED_OR_ATTEMPTED_REQUIRES_RECOVERY")
 
-    def test_slow_delivery_allows_edits_and_only_passed_formal_jobs_follow(self):
+    def test_explicit_delivery_retry_allows_edits_and_does_not_auto_ship_new_cuts(self):
         from tools import batch_dispatch
         from types import SimpleNamespace
 
         ids = ["retry", "one", "two", "failed", "local"]
-        self.queue_tasks([{"record_id": rid, "catalog_draft": {"edl": "fixture"},
+        self.queue_tasks([{"record_id": rid, "category": "weipin", "catalog_draft": {"edl": "fixture"},
                            "delivery_mode": "preview" if rid == "local" else "formal"}
                           for rid in ids])
         self.done("retry", {"record_id": "retry", "status": "PARTIAL", "drafts": ["retained"],
-                            "resume_stage": "delivery"})
+                            "resume_stage": "delivery", "run_id": "retry-run"})
         (self.work / "retry/task.json").write_text(json.dumps(json.loads(
             self.queue.read_text(encoding="utf-8-sig"))[0]))
         running, edits_done = threading.Event(), threading.Event()
@@ -75,6 +75,7 @@ class ScheduledPipelineTests(unittest.TestCase):
             calls.append((rid, stage))
             if stage == "delivery":
                 self.assertNotEqual(env.get("JY_SKIP_SHIP"), "1")
+                self.assertEqual(env["JY_DISPATCH_DELIVERY_RUN"], rid + "-run")
                 if rid == "retry":
                     running.set()
                     self.assertTrue(edits_done.wait(10), "shipping blocked the next build")
@@ -100,16 +101,16 @@ class ScheduledPipelineTests(unittest.TestCase):
         policy = batch_dispatch.RuntimePolicy(task_workers=1, delivery_workers=1, slot_dir=str(self.root / "slots"))
         with patch.object(batch_dispatch, "load_policy", return_value=policy), \
              patch.object(batch_dispatch, "_production_preflight", return_value={"ready": True}), \
-             patch.dict(os.environ, {"JY_SKIP_SHIP": "0"}), \
+             patch.dict(os.environ, {"JY_SKIP_SHIP": "0", "CATALOG_BOT_STAGE": "ship"}), \
              patch.object(batch_dispatch, "subprocess", run=child):
             result = scheduled.run_once(self.queue, self.work)
         rows = {r["record_id"]: r for r in result["dispatch_results"]}
         self.assertEqual(len(result["dispatch_results"]), len(ids), result)
-        self.assertEqual([rows[k]["status"] for k in ids], ["OK", "OK", "OK", "PARTIAL", "PREVIEW_READY"], result)
-        self.assertEqual([rid for rid, stage in calls if stage == "delivery"], ["retry", "one", "two"])
+        self.assertEqual([rows[k]["status"] for k in ids], ["OK", "PREVIEW_READY", "PREVIEW_READY", "PARTIAL", "PREVIEW_READY"], result)
+        self.assertEqual([rid for rid, stage in calls if stage == "delivery"], ["retry"])
         for rid in ("one", "two"):
-            self.assertEqual(rows[rid]["final_stage"], "delivery")
-            self.assertGreaterEqual(rows[rid]["delivery_queue_wait_s"], 0)
+            self.assertEqual(rows[rid]["resume_stage"], "delivery")
+            self.assertEqual(rows[rid]["stage"], "build")
             self.assertEqual(rows[rid]["verified_draft_deliveries"], 0)
 
     def test_revised_copy_runs_in_its_own_root_and_retains_each_original_receipt(self):

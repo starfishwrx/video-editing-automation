@@ -47,7 +47,6 @@ def _worker_skill_root() -> pathlib.Path:
 SKILL = _worker_skill_root()
 DRAFTS = pathlib.Path(os.environ.get("JY_DRAFT_ROOT", str(PIPE_ROOT / "drafts")))
 PY = os.environ.get("JY_PYTHON_EXE", sys.executable)
-POST_DRAFT_QC = SKILL / "orchestrator" / "draft_visual_qc.py"
 PROGRESS = WORK / "batch_progress.jsonl"
 STATUS_SNAPSHOT = WORK / "task_status_snapshot.json"
 LOG = WORK / "batch_worker.log"
@@ -316,154 +315,20 @@ def _write_status_snapshot_locked() -> None:
     atomic_write_text(STATUS_SNAPSHOT, json.dumps(payload, ensure_ascii=False, indent=2))
 
 
-def run_post_draft_qc(draft_dir: pathlib.Path, report_dir: pathlib.Path) -> dict:
-    output = report_dir / "draft_visual_qc.json"
-    def finish(payload: dict) -> dict:
-        from orchestrator.file_safety import atomic_write_text
-        status = payload.get("status") or "UNCERTIFIED"
-        atomic_write_text(report_dir / "qc_stage.json", json.dumps({
-            "draft": str(draft_dir), "report_dir": str(report_dir),
-            "status": status, "completed": status == "PASS",
-            "failed_stage": None if status == "PASS" else "qc",
-            "resume_stage": None if status == "PASS" else "qc",
-            "updated_at": time.time()}, ensure_ascii=False, indent=2))
-        return payload
-    if str(SKILL) not in sys.path:
-        sys.path.insert(0, str(SKILL))
-    if not POST_DRAFT_QC.is_file():
-        return finish({"rc": 2, "status": "UNCERTIFIED",
-                "message": "DRAFT_VISUAL_QC_BLOCKED: script missing",
-                "output": str(output)})
-    cmd = [PY, str(POST_DRAFT_QC), "--draft", str(draft_dir),
-           "--report-dir", str(report_dir), "--output", str(output)]
-    if str(SKILL) not in sys.path:
-        sys.path.insert(0, str(SKILL))
-    from orchestrator.runtime_policy import load_policy
-    policy = load_policy()
-    request_timeout = policy.request_timeout
-    stage_timeout = policy.qc_stage_timeout
-    task_deadline = (os.environ.get("JY_TASK_DEADLINE_TS") or os.environ.get("JY_TASK_DEADLINE_EPOCH", "")).strip()
-    if task_deadline:
-        stage_timeout = min(stage_timeout, max(0, float(task_deadline) - time.time()))
-    if stage_timeout <= 0:
-        return finish({"rc": 2, "status": "UNCERTIFIED_TIMEOUT",
-                "message": "TASK_DEADLINE_EXCEEDED: draft retained for deferred QC",
-                "output": str(output), "nonblocking_timeout": True,
-                "failed_stage": "qc", "resume_stage": "qc"})
-    stage_deadline = time.time() + stage_timeout
-    env = dict(os.environ, PYTHONUTF8="1",
-               JY_POST_QC_TIMEOUT_S=str(int(request_timeout)) if float(request_timeout).is_integer() else str(request_timeout),
-               JY_POST_QC_STAGE_TIMEOUT_S=str(stage_timeout),
-               JY_STAGE_DEADLINE_EPOCH=str(stage_deadline),
-               JY_STAGE_DEADLINE_TS=str(stage_deadline))
-    finish({"status": "RUNNING"})
-    try:
-        p = subprocess.run(cmd, cwd=str(SKILL), env=env, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace",
-                           timeout=stage_timeout + 30)
-    except subprocess.TimeoutExpired as exc:
-        return finish({"rc": 2, "status": "UNCERTIFIED_TIMEOUT",
-                "message": "POST_DRAFT_VISION_QC_TIMEOUT: post-draft visual QC timeout (%ss); draft retained for deferred QC" % exc.timeout,
-                "output": str(output), "nonblocking_timeout": True,
-                "failed_stage": "qc", "resume_stage": "qc"})
-    payload = {}
-    if output.is_file():
-        try:
-            payload = json.loads(output.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    status = production_eval.visual_qc_contract.report_status(payload, report_dir=output.parent)
-    if p.returncode != 0 and status in {"PASS", "PASS_WITH_DEGRADED", "PASS_WITH_GAPS"}:
-        status = "UNCERTIFIED"
-        payload.setdefault("issues", []).append("QC_CHILD_EXIT_NONZERO")
-    if status in {"PASS", "PASS_WITH_DEGRADED", "PASS_WITH_GAPS"} and not production_eval.visual_qc_contract.report_matches_draft(payload, draft_dir):
-        status = "UNCERTIFIED"
-        payload.setdefault("issues", []).append("QC_REPORT_CURRENT_DRAFT_BINDING_MISMATCH")
-    if p.returncode != 0 or status not in {"PASS", "PASS_WITH_DEGRADED", "PASS_WITH_GAPS"}:
-        error_codes = {row.get("error_code") for row in payload.get("batch_results", []) if isinstance(row, dict)}
-        if status != "FAIL" and error_codes & {"REQUEST_TIMEOUT", "DEADLINE_EXCEEDED", "LIMIT_WAIT_TIMEOUT", "LEDGER_WAIT_TIMEOUT"}:
-            return finish({"rc": 2, "status": "UNCERTIFIED_TIMEOUT",
-                    "message": "POST_DRAFT_VISION_QC_TIMEOUT: internal visual call timed out; draft retained for deferred QC",
-                    "output": str(output), "report": payload,
-                    "nonblocking_timeout": True, "failed_stage": "qc", "resume_stage": "qc"})
-        issues = payload.get("issues") or ((p.stdout or "") + (p.stderr or ""))[-1200:]
-        return finish({"rc": p.returncode or 2, "status": status,
-                "message": "DRAFT_VISUAL_QC_BLOCKED: %s" % str(issues)[-1600:],
-                "output": str(output), "report": payload})
-    return finish({"rc": 0, "status": status, "output": str(output),
-            "report": payload})
-
-
 def resume_task_qc(task: dict, *, delivery_only: bool = False) -> dict:
-    if str(SKILL) not in sys.path:
-        sys.path.insert(0, str(SKILL))
-    from orchestrator.file_safety import atomic_write_text
-    rid = str(task.get("record_id") or "")
-    if not rid or pathlib.Path(rid).name != rid:
-        raise ValueError("invalid record_id")
-    task_dir = WORK / rid
-    task_dir.mkdir(parents=True, exist_ok=True)
-    run_id = "%s-qc-%s" % (rid, uuid.uuid4().hex[:8])
-    record_lock = _acquire_record_lock(task_dir, run_id)
-    try:
-        previous = _read_json(task_dir / "done.json")
-        retained = {}
-        requested = {str(name) for name in previous.get("drafts") or []}
-        for state_path in (task_dir / "report").glob("**/qc_stage.json"):
-            state = _read_json(state_path)
-            draft = pathlib.Path(str(state.get("draft") or ""))
-            if draft.is_dir() and draft.name in requested:
-                retained[draft.name] = (draft, state_path.parent)
-        for index, name in enumerate(previous.get("drafts") or [], 1):
-            draft = DRAFTS / str(name)
-            report = task_dir / "report" / (str(task.get("title") or rid) if index == 1 else "report_%d" % index)
-            if draft.is_dir():
-                retained[str(name)] = retained.get(str(name), (draft, report))
-        if not retained:
-            raise ValueError("QC_RESUME_NO_RETAINED_DRAFT")
-        reports = []
-        if delivery_only:
-            reports = list(previous.get("qc_reports") or [])
-            if {row.get("draft") for row in reports if isinstance(row, dict) and row.get("status") == "PASS"} != set(retained):
-                raise ValueError("DELIVERY_RESUME_QC_EVIDENCE_MISSING")
-        else:
-            for name, (draft, report_dir) in retained.items():
-                answer = run_post_draft_qc(draft, report_dir)
-                reports.append({"draft": name, "status": answer.get("status"),
-                                "report": answer.get("output")})
-        all_pass = all(row["status"] == "PASS" for row in reports)
-        preview = requested_mode(task) == "preview"
-        missing_drafts = max(0, max(1, int(task.get("count") or 1)) - len(retained))
-        complete = all_pass and not missing_drafts
-        payload = dict(previous, record_id=rid, drafts=list(retained), qc_reports=reports,
-                       status="PREVIEW_READY" if complete else "PARTIAL",
-                       resume_stage=((None if preview else "delivery") if complete else
-                                     "build" if all_pass else "qc"),
-                       terminal_state=(("PREVIEW_LOCAL_ONLY" if preview else "QC_READY_FOR_DELIVERY") if complete else
-                                       "MISSING_REQUESTED_DRAFTS" if all_pass else "QC_PENDING"),
-                       failed_stage=None if complete else "build" if all_pass else "qc",
-                       missing_draft_count=missing_drafts, safe_to_continue=True,
-                       finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
-        if preview:
-            payload.update(delivery_mode="preview", distribution_status="LOCAL_ONLY")
-        atomic_write_text(task_dir / "done.json", json.dumps(payload, ensure_ascii=False, indent=2))
-        if complete and not SKIP_SHIP and not preview:
-            result = finalize_closed_loop(task_dir, task, list(retained), reports)
-            payload = _read_json(task_dir / "done.json")
-            payload["resume_stage"] = None if result.get("ok") else "delivery"
-            payload["terminal_state"] = "DELIVERED" if result.get("ok") else "QC_READY_FOR_DELIVERY"
-            payload["safe_to_continue"] = True
-            atomic_write_text(task_dir / "done.json", json.dumps(payload, ensure_ascii=False, indent=2))
-        return payload
-    finally:
-        _release_record_lock(record_lock, run_id)
+    """A retired review cannot be retried or converted to a delivery."""
+    return {"status": "BLOCKED", "terminal_state": "QC_MODULE_REMOVED",
+            "reason": "QC_MODULE_REMOVED", "record_id": task.get("record_id"),
+            "formal_delivery_allowed": False, "ok": False}
 
 
 def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
              frozen: dict | None = None, *, context: DeliveryContext | None = None,
              delivery_path: pathlib.Path | None = None) -> dict:
+    from tools.acceptance.delivery_gate import authorize_source
+    if task_dir is None:
+        raise ValueError("DELIVERY_TASK_REQUIRED")
+    authorize_source(task_dir, draft_dir)
     skill = context.skill_root if context else SKILL
     work = context.work_root if context else WORK
     python = context.python if context else PY
@@ -495,7 +360,8 @@ def ship_one(draft_dir: pathlib.Path, task_dir: pathlib.Path | None = None,
             return {'rc': 2, 'out': str(exc), 'staging_path': str(staging),
                     'source_output_sha256': source_identity['sha256']}
     cmd = [python, str(skill / "orchestrator" / "ship_distribute.py"),
-           "--draft", str(draft_dir), "--style", "unc", "--work", str(staging.parent)]
+           "--draft", str(draft_dir), "--style", "unc", "--work", str(staging.parent),
+           "--task-dir", str(task_dir)]
     if delivery_path is not None:
         cmd.extend(["--delivery-path", delivery_path.as_posix()])
     env = dict(os.environ, PYTHONUTF8="1")
@@ -629,8 +495,7 @@ def _queue_preflight(task: dict) -> dict:
     except ValueError as exc:
         issues.append(str(exc))
     configuration_error = _runtime_facts().get("vision_configuration_error")
-    from tools.acceptance import catalog_cut_qc
-    if configuration_error and ("catalog_draft" not in task or catalog_cut_qc.reviewer(task) != "agent"):
+    if configuration_error and "catalog_draft" not in task:
         issues.append(configuration_error)
     rid = str(task.get("record_id") or "").strip()
     if not rid:

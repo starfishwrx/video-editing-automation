@@ -44,7 +44,7 @@ def main(argv=None):
     from orchestrator.application.production import prepare_timeline
     from orchestrator.domain.timeline import EditTimeline
     from orchestrator.media.timeline_render import render_timeline
-    from orchestrator.quality.production_qc import check_production
+    from orchestrator.quality.render_validation import validate_render
     from orchestrator.runtime.production_env import production_environment
     try:
         env = production_environment(ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
@@ -63,9 +63,13 @@ def main(argv=None):
             output = args.output if args.command == "render" else args.report_dir / "render"
             receipt = render_timeline(timeline, output, width=args.width, **tools)
             result = {"status": "review_rendered", "video": receipt["video"], "formal_delivery_allowed": False}
-            result["qc"] = check_production(timeline, output, **tools)
+            result["structural_issues"] = validate_render(timeline, output, **tools)
+            if result["structural_issues"]:
+                result["status"] = "BLOCKED"
         elif args.command == "check":
-            result = check_production(timeline, args.render_dir, **tools)
+            result = {"status": "BLOCKED", "reason": "QC_MODULE_REMOVED",
+                      "formal_delivery_allowed": False,
+                      "structural_issues": validate_render(timeline, args.render_dir, **tools)}
         elif args.command == "headless-plan":
             from orchestrator.delivery.jianying_export import prepare_headless_export, headless_plan
             headless_plan(timeline, args.name, args.font, review_only=args.review_only)
@@ -87,7 +91,7 @@ def main(argv=None):
             result["prepared_timeline"] = str(render_dir.parent / "timeline.json") if args.task_json else str(args.timeline)
             result["bgm_completion"] = "TASK_BGM_PREPARED" if args.task_json else "PREPARED_TIMELINE_ONLY"
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 2 if result.get("status") == "BLOCKED" or result.get("qc", {}).get("status") == "BLOCKED" else 0
+        return 2 if result.get("status") == "BLOCKED" else 0
     except (OSError, ValueError, TypeError, KeyError, ZeroDivisionError, RuntimeError, subprocess.SubprocessError) as exc:
         print(json.dumps({"status": "BLOCKED", "reason": str(exc), "formal_delivery_allowed": False}, ensure_ascii=False))
         return 2

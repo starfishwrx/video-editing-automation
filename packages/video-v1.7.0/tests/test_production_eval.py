@@ -27,10 +27,11 @@ class WindowsCoreEvaluationTests(unittest.TestCase):
             package_validator=lambda path: task_review.validate_draft_package(
                 path, video_extensions=(".mp4", ".mov", ".m4v")), read_json=pe.read)
 
-    def test_four_current_core_criteria_are_sufficient_and_replayable(self):
+    def test_four_core_criteria_replay_and_reject_historical_evidence(self):
         self.assertEqual(pe.CRITERIA, ("INPUT-IDENTITY", "RUNTIME-IDENTITY", "DRAFT-PACKAGE", "VISUAL-QC"))
         self.assertEqual(self.receipt["schema_version"], 2)
-        self.assertEqual(self.receipt["status"], "PASS")
+        self.assertEqual(self.receipt["status"], "UNCERTIFIED")
+        self.assertEqual(self.receipt["criteria"][-1]["status"], "UNCERTIFIED")
         self.assertEqual([row["id"] for row in self.receipt["criteria"]], list(pe.CRITERIA))
         self.assertTrue(pe.verify_receipt(self.receipt, self.contract, self.data["task"],
                                          self.data["runtime"], [self.draft]))

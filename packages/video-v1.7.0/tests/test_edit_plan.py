@@ -90,7 +90,6 @@ class PlanTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires real media tools")
     def test_real_preview_revises_windows_without_new_audio_or_distribution(self):
-        from tools.acceptance import catalog_cut_qc as qc
         from tools.native_drafts import timeline
         audio, music = self.root / "cue.wav", self.root / "music.wav"
         for source, target, options in [
@@ -103,28 +102,29 @@ class PlanTests(unittest.TestCase):
         self.cues[0]["shots"].append(dict(source=self.source.name, start_s=1.45, end_s=1.95))
         runtime = dict(tool_version="test", visual_policy_version="test",
                        package_sha256="a"*64, visual_policy_sha256="b"*64)
+        def inspect_cut(media, folder):
+            folder.mkdir()
+            answer = dict(overview="开包、展示", missing=False, unclear=[], issues=[])
+            pe.write_once(folder / "answer.json", answer)
+            return dict(answer=answer, seconds=.01)
+        reviewer = self.enterContext(mock.patch("tools.acceptance.review_agent.inspect_cut", side_effect=inspect_cut))
         drafts = self.root / "drafts"
         with mock.patch.object(batch_worker, "WORK", self.work), mock.patch.object(batch_worker, "DRAFTS", drafts), \
                 mock.patch.object(batch_worker, "SKIP_SHIP", False), \
                 mock.patch.object(batch_worker, "_runtime_facts", return_value={}), \
                 mock.patch.object(batch_worker, "finalize_closed_loop") as ship, \
                 mock.patch.object(pe, "runtime_identity", return_value=runtime), \
-                mock.patch.object(catalog_intake, "qc_status", side_effect=lambda report, **kw: report["status"]), \
-                mock.patch("tools.acceptance.catalog_cut_qc.check", side_effect=[{"status": "FAIL"}, {"status": "PASS"}]), \
+                mock.patch("tools.workflow.runtime_routes.guard_direct"), \
                 mock.patch.object(cli.voice_tts, "generate_batch", side_effect=AssertionError("unexpected TTS")), \
                 mock.patch.dict(os.environ, {"JY_MEDIA_CACHE_DIR": str(self.root / "cache")}):
             first_task = edit_plan.bind(copy.deepcopy(self.task), self.work)
             first = catalog_intake.process(first_task, stage="build", worker=batch_worker)
-            self.assertEqual(first["status"], "PARTIAL", first.get("error"))
-            self.assertEqual(first["qc_reports"][0]["status"], "FAIL")
+            self.assertEqual(first["status"], "PREVIEW_READY", first)
+            self.assertEqual((first["terminal_state"], first["qc_reports"][0]["status"]),
+                             ("PREVIEW_LOCAL_ONLY", "PASS"))
+            self.assertEqual(reviewer.call_count, 1)
             edl = pe.read(Path(first_task["catalog_draft"]["edl"]))
             self.assertEqual([s["duration_us"] for s in edl["shots"]], [500000, 500000, 1000000])
-            current = qc._load_current(drafts / first["drafts"][0], first_task)
-            scope = qc._scope(first_task, current, [1], "sentence")
-            proof = qc._ensure_render(scope, self.root, self.root / "first.mp4")
-            self.assertEqual(proof["window_frames"], [15, 15])
-            self.assertEqual(proof["output"]["frames"], 30)
-            self.assertTrue(qc._render_proof_valid(scope, self.root / "first.mp4", proof))
             self.assertEqual(edl["provenance"]["voice_tempo"], 1.1)
             self.cues[1]["shots"][0]["start_s"] = 4.9
             with self.assertRaisesRegex(ValueError, "WINDOW_OUT_OF_RANGE:2.1"):
@@ -134,9 +134,10 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(catalog_intake.revision_allowed(revised, self.work / "plan1", first))
             with mock.patch("orchestrator.audio.final_bgm.prepare_task_bgm", side_effect=AssertionError("new BGM")):
                 second = catalog_intake.process(revised, stage="build", worker=batch_worker)
-            self.assertEqual(second["status"], "PREVIEW_READY", second.get("error"))
+            self.assertEqual(second["status"], "PREVIEW_READY", second)
             self.assertEqual(second["distribution_status"], "LOCAL_ONLY")
             self.assertEqual(second["terminal_state"], "PREVIEW_LOCAL_ONLY")
+            self.assertEqual(reviewer.call_count, 2)
             edited = pe.read(Path(revised["catalog_draft"]["edl"]))
             self.assertEqual(edited["provenance"], edl["provenance"])
             self.assertEqual(edited["shots"][:2], edl["shots"][:2])
@@ -145,3 +146,9 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(output["materials"]["videos"][0]["duration"], 5000000)
             self.assertNotEqual(first["drafts"], second["drafts"])
             ship.assert_not_called()
+            from tools.acceptance import delivery_gate
+            task_dir = self.work / revised["record_id"]
+            self.assertEqual(delivery_gate.qc_statuses(task_dir, second, drafts, task=revised), ["PASS"])
+            self.assertIn("PREVIEW_NOT_FORMAL", delivery_gate.issues(task_dir, revised, second, drafts))
+            self.source.write_bytes(b"changed source")
+            self.assertEqual(delivery_gate.qc_statuses(task_dir, second, drafts, task=revised), ["UNCERTIFIED"])

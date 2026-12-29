@@ -7,6 +7,7 @@ import tempfile
 import shutil
 from PIL import ImageFont
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from orchestrator.media.caption_layout import layout_subtitle
@@ -86,6 +87,14 @@ class HeadlessPlanTests(unittest.TestCase):
             prepare_headless_export(self.t, render_dir=self.root / "missing", name="review",
                 font_path=self.font, report_dir=self.root / "out", review_only=True)
         self.assertFalse((self.root / "out").exists())
+
+    def test_valid_structure_does_not_allow_formal_delivery(self):
+        with patch("orchestrator.delivery.jianying_export.validate_render", return_value=[]):
+            receipt = prepare_headless_export(self.t, render_dir=self.root / "render", name="review",
+                font_path=self.font, report_dir=self.root / "out", review_only=True)
+        self.assertEqual(receipt["delivery_mode"], "preview")
+        self.assertFalse(receipt["formal_delivery_allowed"])
+        self.assertEqual(receipt["content_issues"], list(self.t.unresolved))
 
     def test_readback_detects_submillisecond_target_and_speed_material_drift(self):
         plan = self.plan()

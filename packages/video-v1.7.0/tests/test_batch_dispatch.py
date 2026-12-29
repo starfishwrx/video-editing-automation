@@ -28,7 +28,7 @@ class BatchDispatchTests(unittest.TestCase):
         orders = []
         for task in tasks:
             script = task.get("script") or "试音"
-            orders.append({**task, "material_dir": str(self.root), "category": "general",
+            orders.append({**task, "material_dir": str(self.root), "category": task.get("category") or "general",
                            "voice": task.get("voice") or task.get("voice_original") or "憨熊",
                            "script": script, "catalog_draft": {"plan": [
                                {"text": script, "shots": [{"source": "demo.mp4", "start_s": 0}]}]}})
@@ -82,14 +82,14 @@ class BatchDispatchTests(unittest.TestCase):
         self.preflight.stop()
         with patch.object(dispatch, '_production_preflight', return_value={
                 'ready': False, 'reason': 'font missing', 'runtime': {}}) as check:
-            result = self.dispatch_orders([{'record_id': 'qc', 'selection_mode': 'ai_editor'}],
+            result = self.dispatch_orders([{'record_id': 'qc', 'selection_mode': 'ai_editor', 'category': 'zhipin'}],
                 work=self.root, policy=self.policy, resume_stage='qc',
                 runner=lambda *args: self.fail('QC must not call the model'))
         self.assertEqual(check.call_args.args[0]['selection_mode'], 'legacy')
         self.assertEqual(result[0]['stage'], 'preflight')
         self.assertEqual(result[0]['status'], 'BLOCKED')
 
-    def test_mixed_catalog_preflight_keeps_legacy_gate(self):
+    def test_mixed_catalog_preflight_selects_current_review(self):
         self.preflight.stop()
         with patch.dict(dispatch.os.environ, JY_CATALOG_QC_REVIEWER="agent"), \
              patch("orchestrator.runtime.task_log.runtime_facts",
@@ -102,7 +102,9 @@ class BatchDispatchTests(unittest.TestCase):
                 result = dispatch._production_preflight(
                     {"record_id": "one", "category": category, "catalog_draft": {"edl": "test"}},
                     environment_cache=cache)
-                self.assertEqual(result["ready"], category in ("weipin", "zhipin"))
+                self.assertTrue(result["ready"])
+                self.assertEqual(result["runtime"]["content_qc"],
+                                 "lean_review" if category in ("weipin", "zhipin") else "QC_MODULE_REMOVED")
 
     def test_agent_preflight_does_not_require_legacy_provider(self):
         self.preflight.stop()
@@ -116,7 +118,7 @@ class BatchDispatchTests(unittest.TestCase):
         self.assertFalse(preflight.call_args.kwargs["require_vision"])
         inputs.assert_called_once()
 
-    def test_missing_qwen_configuration_blocks_before_build(self):
+    def test_missing_legacy_qwen_configuration_does_not_block_new_review(self):
         self.preflight.stop()
         from orchestrator.runtime import platform_env
         env = {'JY_CATALOG_QC_REVIEWER': 'legacy', 'JY_VISION_TRANSPORT': 'qwen', 'JY_QWEN_BASE_URL': '', 'JY_QWEN_MODEL': '',
@@ -124,24 +126,24 @@ class BatchDispatchTests(unittest.TestCase):
                'JY_VISION_TEXT_API_KEY': ''}
         with patch.dict(dispatch.os.environ, env), \
              patch.object(platform_env, 'environment_report', return_value={'ready': True}), \
-             patch('orchestrator.runtime.headless.preflight', return_value={'status': 'READY'}):
-            result = self.dispatch_orders([{'record_id': 'missing'}], work=self.root, policy=self.policy,
-                runner=lambda *args: self.fail('build must not start'))
-        self.assertEqual(result[0]['stage'], 'preflight')
-        self.assertIn('JY_QWEN_MODEL', result[0]['error'])
-        self.assertIn('JY_QWEN_API_KEY', result[0]['error'])
+             patch('orchestrator.application.cli._production_environment_report', return_value={'ready': True}), \
+             patch('tools.edit_plan.sources'):
+            result = self.dispatch_orders([{'record_id': 'missing', 'category': 'zhipin'}],
+                work=self.root, policy=self.policy, runner=lambda task, *args: {"status": "OK", "record_id": task["record_id"]})
+        self.assertEqual(result[0]['status'], 'OK')
 
-    def test_glm_with_qwen_editor_requires_the_qwen_route_before_build(self):
+    def test_old_model_configuration_does_not_leak_during_new_preflight(self):
         self.preflight.stop()
         from orchestrator.runtime import platform_env
         env = {'JY_CATALOG_QC_REVIEWER': 'legacy', 'JY_VISION_TRANSPORT': 'glm', 'ARK_API_KEY': 'fixture-secret', 'JY_AI_EDITOR_QWEN': '1',
                'JY_VISION_TEXT_BASE_URL': '', 'JY_VISION_TEXT_MODEL': '', 'JY_VISION_TEXT_API_KEY': ''}
         with patch.dict(dispatch.os.environ, env), \
              patch.object(platform_env, 'environment_report', return_value={'ready': True}), \
-             patch('orchestrator.runtime.headless.preflight', return_value={'status': 'READY'}):
-            result = self.dispatch_orders([{'record_id': 'missing'}], work=self.root, policy=self.policy,
-                runner=lambda *args: self.fail('vision must not start'))
-        self.assertIn('JY_VISION_TEXT_MODEL', result[0]['error'])
+             patch('orchestrator.application.cli._production_environment_report', return_value={'ready': True}), \
+             patch('tools.edit_plan.sources'):
+            result = self.dispatch_orders([{'record_id': 'missing', 'category': 'weipin'}],
+                work=self.root, policy=self.policy, runner=lambda task, *args: {"status": "OK", "record_id": task["record_id"]})
+        self.assertEqual(result[0]['status'], 'OK')
         self.assertNotIn('fixture-secret', json.dumps(result))
 
     def test_invalid_qwen_url_is_reported_without_echoing_it(self):
@@ -182,7 +184,7 @@ class BatchDispatchTests(unittest.TestCase):
         def run(task, stage, env, work):
             ran.append((task["record_id"], stage))
             return {"record_id": task["record_id"]}
-        tasks = [{"record_id": rid, "material_dir": "same"} for rid in ("b1", "q1", "q2", "b2", "b1")]
+        tasks = [{"record_id": rid, "material_dir": "same", "category": "zhipin"} for rid in ("b1", "q1", "q2", "b2", "b1")]
         self.dispatch_orders(tasks, work=self.root, policy=self.policy,
                           runner=run)
         self.assertEqual(ran, [("q1", "qc"), ("q2", "qc"), ("b1", "build"), ("b2", "build")])
@@ -349,7 +351,7 @@ class BatchDispatchTests(unittest.TestCase):
             self.assertEqual(rows[0]["status"], "BLOCKED")
             self.assertIn("RUNTIME_CATALOG_MISSING:cloud_music_library.csv", rows[0]["error"])
         with patch.object(library_resources, "CATALOGS_ROOT", self.root / "absent"):
-            rows = self.dispatch_orders([{"record_id": "qc", "voice": "憨熊3.0"}],
+            rows = self.dispatch_orders([{"record_id": "qc", "voice": "憨熊3.0", "category": "zhipin"}],
                 work=self.root, policy=self.policy, resume_stage="qc",
                 runner=lambda task, *args: {"record_id": task["record_id"], "status": "OK"})
             self.assertEqual(rows[0]["status"], "OK")

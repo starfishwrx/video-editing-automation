@@ -123,7 +123,7 @@ assert "batch_worker" not in sys.modules
     def test_pure_contracts_do_not_load_application_or_expose_retired_engine(self):
         script = (
             "import sys; sys.path.insert(0, sys.argv[1]); "
-            "from orchestrator import __version__, ai_editor_contract, visual_qc_contract; "
+            "from orchestrator import __version__, ai_editor_contract; "
             "assert 'orchestrator.application.cli' not in sys.modules; "
             "assert not hasattr(sys.modules['orchestrator'], 'OrchestrationEngine')"
         )

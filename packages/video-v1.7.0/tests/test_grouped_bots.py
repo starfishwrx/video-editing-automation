@@ -40,7 +40,7 @@ def fake_child(path, stage):
         time.sleep(.25)
         passed = rid != "qc-fail"
         status = "PASS" if passed else "FAIL"
-        report = path.with_name("report.json")
+        report = path.parent / "report" / rid / "lean_review.json"
         g.ledger._write(report, dict(status=status, draft=rid))
         g.ledger._write(done, dict(record_id=rid, run_id="run-" + rid, delivery_mode=t["delivery_mode"],
                                    status="PREVIEW_READY" if passed else "PARTIAL", drafts=[rid],
@@ -171,11 +171,22 @@ class GroupTest(unittest.TestCase):
         paper = next(t for t, _, rid, stage, kind in events if (rid, stage, kind) == ("P", "build", "start"))
         finish = max(t for t, _, rid, stage, kind in events if rid.startswith("W") and stage == "build")
         self.assertLess(paper, finish)
-        self.assertEqual(peak, {"build": 9, "delivery": 1})
+        self.assertEqual(peak, {"build": 9, "delivery": 0})
         self.assertEqual(sum(e[3:] == ["build", "start"] for e in events), 21)
-        self.assertEqual(sum(e[3:] == ["delivery", "end"] for e in events), 21)
-        self.assertLess(next(t for t, _, _, s, _ in events if s == "delivery"), finish)
+        self.assertEqual(sum(e[3:] == ["delivery", "end"] for e in events), 0)
         self.assertEqual(len(set(row["group"] for row in a["tasks"])), 4)
+        shipped = self.result(self.start("large", ["W%02d" % i for i in range(20)], CATALOG_BOT_STAGE="ship"))
+        shipped_paper = self.result(self.start("small", ["P"], CATALOG_BOT_STAGE="ship"))
+        self.assertEqual(shipped["status"], "OK", shipped)
+        self.assertEqual(shipped_paper["status"], "OK", shipped_paper)
+        events = self.events()
+        active_delivery = peak_delivery = 0
+        for _, _, _, stage, event in events:
+            if stage == "delivery":
+                active_delivery += 1 if event == "start" else -1
+                peak_delivery = max(peak_delivery, active_delivery)
+        self.assertEqual(peak_delivery, 1)
+        self.assertEqual(sum(e[3:] == ["delivery", "end"] for e in events), 21)
         print(json.dumps(dict(pids=[big.pid, small.pid], paper_start=paper, last_build=finish,
                               peak=peak, events=events)))
 
@@ -184,10 +195,11 @@ class GroupTest(unittest.TestCase):
         folder = self.home / "forged"
         saved = dict(record_id="forged", run_id="run", status="PREVIEW_READY",
                      delivery_mode="formal", drafts=["D"], resume_stage="delivery",
-                     qc_reports=[dict(draft="D", status="PASS", report=str(self.home / "missing"))])
+                     qc_reports=[dict(draft="D", status="PASS", report=str(self.home / "lean_review.json"))])
         g.ledger._write(folder / "done.json", saved)
         fake = types.SimpleNamespace(SKIP_SHIP=False, DRAFTS=self.home)
-        with patch.dict(sys.modules, batch_worker=fake), patch.dict(os.environ, JY_DISPATCH_DELIVERY_RUN="run"):
+        with patch.dict(sys.modules, batch_worker=fake), patch.dict(os.environ, JY_DISPATCH_DELIVERY_RUN="run",
+                                                                  CATALOG_BOT_STAGE="ship"):
             with self.assertRaisesRegex(ValueError, "DELIVERY_EVIDENCE_INVALID"):
                 child.invoke(order, "delivery", folder)
         self.assertEqual(g.ledger._read(folder / "done.json"), saved)
@@ -196,8 +208,10 @@ class GroupTest(unittest.TestCase):
         rows = ["qc-fail", "preview", "retry", "valid", "valid"]
         first = self.result(self.start("batch", rows, JY_TASK_WORKERS="2"))
         self.assertEqual([t["status"] for t in first["tasks"]],
-                         ["ERROR", "DISPATCHED", "ERROR", "DISPATCHED", "SKIPPED"], first)
-        replay = self.result(self.start("batch", rows))
+                         ["ERROR", "DISPATCHED", "DISPATCHED", "DISPATCHED", "SKIPPED"], first)
+        shipped = self.result(self.start("batch", rows, CATALOG_BOT_STAGE="ship"))
+        self.assertEqual([shipped["tasks"][i]["status"] for i in (2, 3)], ["ERROR", "DISPATCHED"])
+        replay = self.result(self.start("batch", rows, CATALOG_BOT_STAGE="ship"))
         self.assertEqual(replay["tasks"][2]["formal_deliveries"], 1, replay)
         self.assertEqual(replay["tasks"][0]["reason"], "QC_FAILED_REQUIRES_RECOVERY")
         self.assertEqual(replay["tasks"][3]["reason"], "ALREADY_COMPLETED")

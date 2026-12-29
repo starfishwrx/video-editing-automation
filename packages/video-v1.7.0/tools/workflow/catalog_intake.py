@@ -232,7 +232,9 @@ def _activate(task: dict, task_dir: Path, run_id: str, worker, previous: dict) -
 
 def process(task: dict, *, stage: str, worker) -> dict:
     from orchestrator.runtime.file_safety import atomic_write_text
-    from tools.acceptance import catalog_cut_qc
+    from tools.acceptance import lean_review
+    if stage not in {"build", "qc", "delivery"}:
+        raise ValueError("INVALID_REVIEW_STAGE")
 
     rid = str(task.get("record_id") or "")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
@@ -252,7 +254,7 @@ def process(task: dict, *, stage: str, worker) -> dict:
     parent = str(previous.get("run_id") or "").strip() or None
     runtime = worker._runtime_facts(task)
     runtime["delivery_mode"] = mode
-    runtime["content_qc"] = catalog_cut_qc.selected_schema(task)
+    runtime["content_qc"] = lean_review.NAME
     runtime["selection"] = "planned_cuts" if edit_plan.planned(task) else "explicit_edl"
     frozen_path = task_dir / "eval" / "active_contract.json"
     output = None
@@ -261,7 +263,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
     activated = False
     try:
         expected_run = os.environ.get("JY_DISPATCH_DELIVERY_RUN")
-        if stage == "delivery" and expected_run and (
+        if stage == "delivery" and (not expected_run or mode != "formal"
+                or os.environ.get("CATALOG_BOT_STAGE") != "ship" or worker.SKIP_SHIP or
                 previous.get("run_id") != expected_run
                 or previous.get("terminal_state") != "QC_READY_FOR_DELIVERY"):
             return {"attempt_error": "CATALOG_DELIVERY_HANDOFF_CHANGED"}
@@ -307,8 +310,7 @@ def process(task: dict, *, stage: str, worker) -> dict:
         checked = windows_check(task, output)
         report_dir = report_root / output.name
         report_dir.mkdir(parents=True, exist_ok=True)
-        qc_file = report_dir / ("catalog_cut_qc.json" if catalog_cut_qc.reviewer(task) == "legacy"
-                                else "catalog_agent_qc.json")
+        qc_file = report_dir / "lean_review.json"
         report = worker._read_json(qc_file)
         status = qc_status(report, draft=output, task=task, report_dir=report_dir) if report else "UNCERTIFIED"
         if stage != "delivery" and status not in {"PASS", "FAIL"}:
@@ -316,10 +318,12 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 # Preserve superseded reports including unparseable attempts and the original evidence.
                 history = report_dir / ("previous-" + attempt_id + ".json")
                 history.write_bytes(qc_file.read_bytes())
-            report = catalog_cut_qc.check(output, task, report_dir)
+            report = lean_review.check(output, task, report_dir)
             atomic_write_text(qc_file, json.dumps(report, ensure_ascii=False, indent=2))
             status = qc_status(report, draft=output, task=task, report_dir=report_dir)
         reports = [{"draft": output.name, "status": status, "report": str(qc_file)}]
+        if stage == "delivery" and (status != "PASS" or previous.get("qc_reports") != reports):
+            return {**previous, "attempt_error": "LOCAL_PASS_REQUIRED"}
         qc_failures = ([{"phase": "qc", "type": "qc", "message": report.get("error") or "CATALOG_QC_" + status,
                         "failure_code": "QC_CONTENT_REJECTED" if status == "FAIL" else "QC_OBSERVATION_UNVERIFIED",
                         "failure_class": "semantic" if status == "FAIL" else "vision",
@@ -334,14 +338,17 @@ def process(task: dict, *, stage: str, worker) -> dict:
             previous = {k: v for k, v in previous.items() if k not in {
                 "eval_receipt", "distribution_receipts", "nas_links", "closed_loop_receipts",
                 "table_update_receipt", "failure_notification", "error"}}
-        payload = dict(previous, **receipt, record_id=rid, status="PARTIAL" if status != "PASS" else "PREVIEW_READY",
+        payload = {**previous, **receipt}
+        payload.update(record_id=rid, status="PARTIAL" if status != "PASS" else "PREVIEW_READY",
                        delivery_mode=mode, drafts=[output.name], local_only_drafts=[output.name],
                        qc_reports=reports, failures=qc_failures,
                        distribution_status=previous.get("distribution_status") or "PENDING_ACCEPTANCE",
                        catalog_windows_check=checked, finished_at=time.strftime("%Y-%m-%d %H:%M:%S"))
         if status != "PASS":
-            payload.update(resume_stage="qc" if status == "UNCERTIFIED" else None,
+            payload.update(failure_code=qc_failures[0]["failure_code"], resume_stage="qc" if status == "UNCERTIFIED" else None,
                            terminal_state="QC_UNCERTIFIED" if status == "UNCERTIFIED" else "QC_REJECTED")
+        else:
+            payload.pop("failure_code", None)
         if mode == "preview":
             payload.update(distribution_status="LOCAL_ONLY", resume_stage="qc" if status == "UNCERTIFIED" else None)
             if status == "PASS":
@@ -353,7 +360,7 @@ def process(task: dict, *, stage: str, worker) -> dict:
         pending = worker._read_json(pending_path)
         if pending.get("status") == "PENDING" and pending.get("run_id") == run_id:
             atomic_write_text(pending_path, json.dumps(dict(pending, status="COMPLETED"), ensure_ascii=False, indent=2))
-        if mode == "formal" and status == "PASS" and not worker.SKIP_SHIP:
+        if stage == "delivery" and mode == "formal" and status == "PASS" and not worker.SKIP_SHIP:
             result = worker.finalize_closed_loop(task_dir, task, [output.name], reports)
             payload = worker._read_json(task_dir / "done.json")
             if result.get("ok"):
@@ -368,7 +375,8 @@ def process(task: dict, *, stage: str, worker) -> dict:
                 payload.update(worker._batch_result_contract("PARTIAL", run_id=run_id, failures=[failure],
                     parent_run_id=parent, task_id=str(task.get("task_id") or rid),
                     manifest_sha256=worker._payload_sha256(task), runtime=runtime, task_log=str(report_root)))
-                payload.update(status="PARTIAL", failures=[failure], resume_stage="delivery")
+                payload.update(status="PARTIAL", failures=[failure], resume_stage="delivery",
+                               terminal_state="QC_READY_FOR_DELIVERY")
             atomic_write_text(task_dir / "done.json", json.dumps(payload, ensure_ascii=False, indent=2))
         result_dir = report_root / ("catalog-run-" + run_id + "-" + attempt_id)
         result_dir.mkdir(parents=True, exist_ok=True)

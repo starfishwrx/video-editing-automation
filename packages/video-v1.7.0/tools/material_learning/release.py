@@ -109,7 +109,7 @@ def decide(rows, minimum, jitter):
 
 def verified_pairs(home, receipt, policy, previous):
     """Only a frozen holdout and independently verifiable current draft reports can authorize activation."""
-    from tools.acceptance.catalog_cut_qc import report_status
+    from tools.acceptance.catalog_draft import qc_status as report_status
     from .store import scope
     try:
         root = (home / "paired").resolve()

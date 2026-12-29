@@ -76,7 +76,7 @@ class ClosedLoopEntrypointsTests(unittest.TestCase):
                     result = module.audit(self.task, self.done, self.policy)
                 self.assertFalse(result["eligible"])
                 self.assertIn("QC_BLOCKED", result["reasons"])
-                self.assertTrue(workflow.audit(self.task, self.done, self.policy)["eligible"])
+                self.assertFalse(workflow.audit(self.task, self.done, self.policy)["eligible"])
 
     def test_uncertified_or_failed_qc_blocks_table_without_sending(self):
         original = self.done.read_bytes()
@@ -113,8 +113,9 @@ class ClosedLoopEntrypointsTests(unittest.TestCase):
                                          "--task-json", str(self.task), "--done-json", str(self.done),
                                          "--policy", str(self.policy)], cwd=self.root,
                                         capture_output=True, text=True, encoding="utf-8", timeout=20)
-                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-                self.assertTrue(json.loads(result.stdout)["eligible"])
+                self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+                self.assertFalse(json.loads(result.stdout)["eligible"])
+                self.assertIn("QC_BLOCKED", json.loads(result.stdout)["reasons"])
 
 
 if __name__ == "__main__":

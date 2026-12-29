@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from orchestrator import draft_visual_qc, runtime_policy, vision_analyzer, vision_client  # noqa: E402
+from orchestrator import runtime_policy, vision_analyzer, vision_client  # noqa: E402
 from orchestrator.json_extract import (EmptyResponseError, extract_json,  # noqa: E402
                                        iter_json_values)
 
@@ -102,12 +102,6 @@ class VisionRetryTests(_RequestEnv):
         self.assertEqual(len(server.calls), 1)
 
 
-class QcEmptyResponseTests(_RequestEnv):
-    def test_empty_text_never_parses_as_pass(self):
-        with self.assertRaises(ValueError):
-            draft_visual_qc._parse_model("")
-
-
 class JsonExtractTests(unittest.TestCase):
     def test_extracts_json_surrounded_by_model_formatting(self):
         payload = {"shots": [{"shot_id": "S2"}]}
@@ -123,18 +117,9 @@ class JsonExtractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extract_json("模型没有给出结构化结果")
 
-    def test_iter_values_for_qc_merge(self):
-        text = '[{"index": 1, "match_level": "DIRECT"}]\n{"segments": [{"index": 1, "match_level": "DIRECT"}]}'
+    def test_iterates_multiple_json_values(self):
+        text = '[{"index": 1}]\n{"segments": [{"index": 1}]}'
         self.assertEqual(len(list(iter_json_values(text))), 2)
-        parsed = draft_visual_qc._parse_model(text)
-        self.assertEqual([row["index"] for row in parsed["segments"]], [1])
-
-    def test_qc_parse_fenced_with_prose(self):
-        text = ('好的，验收结果：\n```json\n{"segments":[{"index":1,"match_level":"MISMATCH",'
-                '"visual_ok":false}],"overall":"FAIL"}\n```\n补充说明：第1段不匹配。')
-        parsed = draft_visual_qc._parse_model(text)
-        self.assertEqual(parsed["overall"], "FAIL")
-        self.assertEqual(parsed["segments"][0]["match_level"], "MISMATCH")
 
 
 if __name__ == "__main__":

@@ -33,7 +33,6 @@ PIPELINE_FILES = (
     "tools/edit_plan.py",
     "scripts/run_grouped.ps1",
     "scripts/install_pipeline_task.ps1",
-    "doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py",
     "doubao-jianying-orchestrator/orchestrator/runtime/vision_config.py",
 )
 

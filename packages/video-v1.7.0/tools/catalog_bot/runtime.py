@@ -20,7 +20,10 @@ ROUTES = "local/runtime-routes.json"
 LEGACY = "local/grouped-bots/legacy.json"
 ENTRY = "scripts/run_grouped.ps1"
 REF = "doubao-jianying-orchestrator/references/edit_plan.md"
-REVIEW = "tools/acceptance/agent_cut_qc.py"
+REVIEW = "tools/acceptance/lean_review.py"
+RETIRED_QC = frozenset("tools/acceptance/" + name + ".py" for name in (
+    "agent_cut_qc", "agent_media", "agent_runner", "catalog_continuity",
+    "catalog_cut_qc", "catalog_decision_qc", "catalog_native_frames"))
 PIN = "catalog-runtime.json"
 ORDERS = "catalog-orders.json"
 SKILLS = {"zhipin": "doubao-jianying-orchestrator/SKILL.md",
@@ -137,7 +140,7 @@ def package_identity(root):
 def verify(root, key=None):
     manifest = read(root / "release-manifest.json")
     files = [row["path"] for row in manifest["files"]]
-    required = {ENTRY, REF, REVIEW, "uv.lock", "tools/workflow/grouped.py",
+    required = {ENTRY, REF, "uv.lock", "tools/workflow/grouped.py",
                 "tools/workflow/runtime_routes.py", "tools/catalog_bot/__main__.py",
                 "tools/catalog_bot/__init__.py", "tools/catalog_bot/runtime.py", "tools/catalog_bot/catalog.py",
                 "tools/catalog_bot/report.py",
@@ -147,6 +150,15 @@ def verify(root, key=None):
     actual = package_identity(root)
     check(key is None or actual == key, "PACKAGE_DRIFT")
     return files, actual
+
+
+def safe_runtime(root):
+    """A legacy snapshot may be inspected, but its executable code is retired."""
+    files = {row["path"] for row in read(root / "release-manifest.json")["files"]}
+    needed = {REVIEW, "tools/acceptance/review_media.py", "tools/acceptance/review_agent.py"}
+    return (needed <= files and all((root / name).is_file() for name in needed)
+            and not (RETIRED_QC & files)
+            and all(not (root / name).exists() for name in RETIRED_QC))
 
 
 def routes(root, *, create=False):
@@ -178,8 +190,9 @@ def keypath(key):
 
 
 def snapshot():
-    info, host_routes = routes(HOST, create=True)
     files, key = verify(HOST)
+    check(safe_runtime(HOST), "OLD_RUNTIME_DISABLED")
+    info, host_routes = routes(HOST, create=True)
     if info:
         check(info.get("runtime_package_sha256") == key, "ACTIVE_PACKAGE_DRIFT")
     root = keypath(key)
@@ -225,7 +238,7 @@ def pin(batch, orders, root):
           ("work", "drafts", ORDERS, "weipin-runtime.json", "weipin-orders.json")),
           "USE_ORIGINAL_BATCH")
     data = dict(batch=str(batch), host=str(HOST), config=str(CONFIG), package=root.name,
-                reviewer="agent", orders=digest(orders), files=signature(root))
+                reviewer="lean_review", orders=digest(orders), files=signature(root))
     with lock(STATE / "pins.lock"):
         ref = batch_ref(batch)
         check(not ref.exists(), "BATCH_ALREADY_PINNED")
@@ -240,7 +253,7 @@ def load(batch):
     data = read(batch / PIN)
     check(data == read(batch_ref(batch)) and data["batch"] == str(batch)
           and data["host"] == str(HOST) and data["config"] == str(CONFIG)
-          and data["reviewer"] == "agent", "BATCH_PIN_CHANGED")
+          and data["reviewer"] in {"agent", "removed", "lean_review"}, "BATCH_PIN_CHANGED")
     orders = read(batch / ORDERS)
     check(digest(orders) == data["orders"], "ORDERS_CHANGED")
     root = keypath(data["package"])
@@ -285,6 +298,9 @@ def admit(root, batch, tasks):
 
 
 def dispatch(root, batch, queue, tasks, stage, dry):
+    check(stage in {"local", "ship"}, "UNSUPPORTED_STAGE")
+    delivery_guard(tasks, stage)
+    check(safe_runtime(root), "OLD_RUNTIME_DISABLED")
     admit(root, batch, tasks)
     cmd = ["uv", "run", "--locked", "--no-sync", "pwsh", "-NoProfile", "-NonInteractive",
            "-File", ENTRY, "-ConfigPath", str(root / "tools/catalog_bot/config.ps1"),

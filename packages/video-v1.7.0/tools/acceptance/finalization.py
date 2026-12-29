@@ -28,6 +28,18 @@ def finalize_closed_loop(task_dir: pathlib.Path, task: dict, drafts: list[str],
                          ship, run, verify_shared, tree_identity) -> dict:
     done_path = task_dir / "done.json"
     existing_done = read_json(done_path)
+    if (os.environ.get("CATALOG_BOT_STAGE") != "ship"
+            or not delivery_gate.supported_task(task)
+            or existing_done.get("run_id") != os.environ.get("JY_DISPATCH_DELIVERY_RUN")
+            or not existing_done.get("run_id")
+            or existing_done.get("resume_stage") != "delivery"
+            or existing_done.get("drafts") != drafts
+            or existing_done.get("qc_reports") != qc_reports):
+        return {"ok": False, "status": "BLOCKED", "reason": "DELIVERY_HANDOFF_CHANGED", "delivery_started": False}
+    precheck = delivery_gate.issues(task_dir, task, existing_done, context.draft_root)
+    if precheck:
+        return {"ok": False, "status": "BLOCKED", "reason": precheck[0],
+                "issues": precheck, "delivery_started": False}
     provisional = dict(existing_done)
     provisional.update({"record_id": task.get("record_id"), "status": "PREVIEW_READY",
         "drafts": list(drafts), "local_only_drafts": list(drafts),

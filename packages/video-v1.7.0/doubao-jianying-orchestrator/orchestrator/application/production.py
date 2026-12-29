@@ -18,7 +18,7 @@ from ..runtime.production_env import production_environment
 def prepare_headless_task(timeline, task, *, render_dir, report_dir, state_dir,
                            ffmpeg="ffmpeg", ffprobe="ffprobe", width=540):
     from ..audio.final_bgm import prepare_task_bgm
-    from ..quality.production_qc import check_production
+    from ..quality.render_validation import validate_render
     from ..media.timeline_render import render_timeline, timeline_identity
     timeline.validate()
     if timeline.task_id not in {str(task.get("record_id") or ""), str(task.get("task_id") or "")}:
@@ -34,8 +34,7 @@ def prepare_headless_task(timeline, task, *, render_dir, report_dir, state_dir,
     source_render = Path(render_dir).resolve()
     if root.is_relative_to(source_render) or source_render.is_relative_to(root):
         raise TimelineError("HEADLESS_TASK_REPORT_SOURCE_OVERLAP")
-    check = check_production(timeline, render_dir, ffmpeg=ffmpeg, ffprobe=ffprobe)
-    if check["structure_media"]["status"] != "PASS":
+    if validate_render(timeline, render_dir, ffmpeg=ffmpeg, ffprobe=ffprobe):
         raise TimelineError("HEADLESS_TASK_SOURCE_RENDER_INVALID")
     root.mkdir(parents=True, exist_ok=False)
     bgm = prepare_task_bgm(task["bgm"], script=script, task_id=timeline.task_id,
@@ -51,8 +50,7 @@ def prepare_headless_task(timeline, task, *, render_dir, report_dir, state_dir,
     prepared.save(root / "timeline.json")
     render = root / "render"
     render_timeline(prepared, render, ffmpeg=ffmpeg, ffprobe=ffprobe, width=width)
-    qc = check_production(prepared, render, ffmpeg=ffmpeg, ffprobe=ffprobe)
-    if qc["structure_media"]["status"] != "PASS":
+    if validate_render(prepared, render, ffmpeg=ffmpeg, ffprobe=ffprobe):
         raise TimelineError("HEADLESS_TASK_PREPARED_RENDER_INVALID")
     (root / "audio_completion.json").write_text(json.dumps({"task_id": timeline.task_id,
         "parent_timeline_identity": timeline_identity(timeline), "bgm": bgm,

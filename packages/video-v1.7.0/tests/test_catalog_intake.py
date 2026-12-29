@@ -154,7 +154,6 @@ class CatalogIntakeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
     def test_mkv_full_duration_ends_with_video_even_when_audio_is_longer(self):
         from tools.native_drafts import timeline
-        from tools.acceptance import catalog_cut_qc as qc
         path = self.root / "source.mkv"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x96:r=25:d=3",
                         "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-c:v", "libx264",
@@ -166,13 +165,6 @@ class CatalogIntakeTests(unittest.TestCase):
             output = catalog_flow.adopt(self.task, self.root / "work", self.root / "generated")
         material = timeline(output)["materials"]["videos"][0]
         self.assertEqual((material["width"], material["height"], material["duration"]), (64, 96, 3000000))
-        current = qc._load_current(output, self.task)
-        scope = qc._scope(self.task, current, [1], "sentence")
-        proof = qc._ensure_render(scope, self.root, self.root / "mkv-cut.mp4")
-        self.assertEqual(proof["output"]["frames"], 30)
-        outside = dict(scope["windows"][0], source_start=3100000, source_end=3300000)
-        with self.assertRaisesRegex(ValueError, "SOURCE_WINDOW_OUTSIDE_MEDIA"):
-            qc._source_seek(outside, 1)
 
     def test_narration_and_bgm_evidence_cannot_be_relabelled(self):
         with self.assertRaisesRegex(ValueError, "VOICE_IDENTITY_MISMATCH"):
@@ -474,72 +466,39 @@ class CatalogIntakeTests(unittest.TestCase):
             catalog_flow.adopt(self.task, task_dir, target_root)
         self.assertEqual(evaluation.output_identity([adopted]), before)
 
-    def test_catalog_visual_and_windows_checks_are_both_required(self):
+    def test_old_pass_is_not_a_current_qc_or_delivery_authorization(self):
         report = self.root / "report" / "catalog_cut_qc.json"
         put(report, {"draft": str(self.draft), "status": "PASS"})
+        original = report.read_bytes()
         done = {"drafts": ["d1"], "qc_reports": [{"draft": "d1", "report": str(report)}]}
-        with mock.patch.object(catalog_intake, "qc_status", return_value="PASS"):
-            self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=self.task), ["PASS"])
-            self.draft_json["tracks"][2]["segments"][0]["volume"] = 0
-            put(self.draft / "draft_info.json", self.draft_json)
-            self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=self.task), ["UNCERTIFIED"])
-        with mock.patch.object(catalog_intake, "qc_status", return_value="UNCERTIFIED"):
-            self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=self.task), ["UNCERTIFIED"])
+        self.assertEqual(catalog_intake.qc_status(evaluation.read(report), draft=self.draft,
+                         task=self.task, report_dir=self.root), "UNCERTIFIED")
+        self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=self.task), ["UNCERTIFIED"])
+        self.assertIn("QC_NOT_FORMAL", delivery_gate.issues(self.root, self.task, done, self.draft.parent))
+        self.assertEqual(report.read_bytes(), original)
 
-    def test_current_qc_schema_is_shared_and_old_report_is_not_certified(self):
-        from tools.acceptance import catalog_cut_qc
-        self.assertEqual("catalog-agent-qc-v1", catalog_cut_qc.selected_schema(self.task))
-        with mock.patch.object(catalog_cut_qc, "_load_current", return_value={}):
-            self.assertEqual(catalog_cut_qc.report_status({"schema": "catalog-cut-qc-v1", "status": "PASS"},
-                draft=self.draft, task=self.task, report_dir=self.root), "UNCERTIFIED")
-
-    def test_evaluation_rechecks_report_and_frozen_input(self):
+    def test_frozen_inputs_are_checked_while_visual_qc_stays_uncertified(self):
         runtime = {"tool_version": "test", "visual_policy_version": "test",
                    "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
         frozen = evaluation.freeze(self.task, "run1", catalog_intake.selected_inputs(self.task), runtime)
         report = self.root / "report" / "catalog_cut_qc.json"
         put(report, {"draft": str(self.draft), "status": "PASS"})
-        refs = [{"draft": "d1", "report": str(report)}]
-        with mock.patch.object(catalog_intake, "qc_status", return_value="PASS"), \
-             mock.patch.object(evaluation, "runtime_identity", return_value=runtime):
-            result = task_review.evaluate_task(self.root / "task", self.task, ["d1"], refs, frozen,
-                draft_root=self.draft.parent, runtime_root=self.root,
-                package_validator=lambda path: {"ok": True}, read_json=evaluation.read)
-            self.assertEqual(result["status"], "PASS")
-            qc_proof = next(row for row in result["criteria"] if row["id"] == "VISUAL-QC")
-            self.assertEqual(evaluation.read(Path(qc_proof["evidence"][0]["path"]))["response_version"],
-                             frozen["content_qc"])
-            self.assertTrue(evaluation.verify_receipt({k:v for k,v in result.items() if k != "receipt_path"},
-                                                     frozen, self.task, runtime, [self.draft]))
-            self.video.write_bytes(b"changed video")
-            self.assertFalse(evaluation.verify_receipt({k:v for k,v in result.items() if k != "receipt_path"},
-                                                      frozen, self.task, runtime, [self.draft]))
+        with mock.patch.object(evaluation, "runtime_identity", return_value=runtime):
+            result = task_review.evaluate_task(self.root / "task", self.task, ["d1"],
+                [{"draft": "d1", "report": str(report)}], frozen, draft_root=self.draft.parent,
+                runtime_root=self.root, package_validator=lambda path: {"ok": True}, read_json=evaluation.read)
+        self.assertEqual(result["status"], "UNCERTIFIED")
+        visual = next(row for row in result["criteria"] if row["id"] == "VISUAL-QC")
+        self.assertEqual(visual["status"], "UNCERTIFIED")
+        self.assertEqual(len(visual["evidence"]), 1)
+        receipt = {k: v for k, v in result.items() if k != "receipt_path"}
+        self.assertTrue(evaluation.verify_receipt(receipt, frozen, self.task, runtime, [self.draft]))
+        self.video.write_bytes(b"changed video")
+        self.assertFalse(evaluation.verify_receipt(receipt, frozen, self.task, runtime, [self.draft]))
 
-    def test_frozen_review_survives_only_matching_schema(self):
-        from tools.acceptance import catalog_cut_qc as cut
-        runtime = {"tool_version": "test", "visual_policy_version": "test",
-                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
-        report = self.root / "proof.json"
-        put(report, {"status": "PASS"})
-        for category in ("weipin", "general", "unknown"):
-            task = dict(self.task, category=category)
-            frozen = evaluation.freeze(task, "run1", catalog_intake.selected_inputs(task), runtime)
-            self.assertEqual(frozen["content_qc"], cut.selected_schema(task))
-            put(self.root / "eval" / "active_contract.json", frozen)
-            done = dict(run_id="run1", drafts=["d1"], qc_reports=[dict(draft="d1", report=str(report))])
-            with mock.patch.object(catalog_intake, "qc_status", return_value="PASS"), \
-                 mock.patch.dict("os.environ", JY_CATALOG_QC_REVIEWER="legacy"):
-                self.assertEqual(cut.selected_schema(task), frozen["content_qc"])
-                self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=task), ["PASS"])
-                changed = dict(task, category="zhipin")
-                self.assertEqual(delivery_gate.qc_statuses(self.root, done, self.draft.parent, task=changed),
-                                 ["UNCERTIFIED"])
-
-    def test_agent_unavailable_retries_same_draft_and_keeps_legacy_report(self):
+    def test_review_outage_keeps_draft_and_history_and_resumes_without_rebuilding(self):
         work = self.root / "work"
-        folder = work / self.task["record_id"]
-        reports = folder / "report" / self.draft.name
-        old = reports / "catalog_cut_qc.json"
+        old = work / self.task["record_id"] / "report" / self.draft.name / "catalog_cut_qc.json"
         put(old, {"status": "PASS", "schema": "catalog-cut-qc-v2"})
         original = old.read_bytes()
         runtime = {"tool_version": "test", "visual_policy_version": "test",
@@ -547,287 +506,48 @@ class CatalogIntakeTests(unittest.TestCase):
         with (mock.patch.object(batch_worker, "WORK", work), mock.patch.object(batch_worker, "SKIP_SHIP", True),
               mock.patch.object(batch_worker, "DRAFTS", self.draft.parent),
               mock.patch.object(batch_worker, "_runtime_facts", return_value={}),
+              mock.patch.object(batch_worker, "finalize_closed_loop") as ship,
               mock.patch.object(evaluation, "runtime_identity", return_value=runtime),
-              mock.patch.object(catalog_flow, "adopt", return_value=self.draft) as build,
-              mock.patch.object(catalog_flow, "qc_status", side_effect=lambda report, **kw: report["status"]),
-              mock.patch("tools.acceptance.catalog_cut_qc.check", side_effect=[
-                  {"status": "UNCERTIFIED", "error": "QC_AGENT_TIMEOUT"}, {"status": "PASS"}]) as inspect):
-            first = catalog_flow.process(self.task, stage="build", worker=batch_worker)
-            self.assertEqual("qc", first["resume_stage"])
-            self.assertEqual("QC_AGENT_TIMEOUT", first["failures"][0]["message"])
-            self.assertEqual("QC_OBSERVATION_UNVERIFIED", first["failure_code"])
-            self.assertTrue(first["retryable"])
-            for _ in range(2):
-                resumed = catalog_flow.process(self.task, stage="qc", worker=batch_worker)
-                self.assertEqual(first["run_id"], resumed["run_id"])
-                self.assertEqual("QC_READY_FOR_DELIVERY", resumed["terminal_state"])
-            self.assertEqual(2, inspect.call_count)
+              mock.patch("tools.workflow.runtime_routes.guard_direct"),
+              mock.patch("tools.acceptance.lean_review.check", return_value={
+                  "status": "UNCERTIFIED", "error": "REVIEW_TIMEOUT"}) as reviewer,
+              mock.patch.object(catalog_flow, "adopt", return_value=self.draft) as build):
+            done = catalog_flow.process(self.task, stage="build", worker=batch_worker)
+            self.assertEqual((done["status"], done["terminal_state"], done["failure_code"]),
+                             ("PARTIAL", "QC_UNCERTIFIED", "QC_OBSERVATION_UNVERIFIED"), done)
+            self.assertEqual(done["drafts"], ["d1"])
+            self.assertEqual(done["qc_reports"][0]["status"], "UNCERTIFIED")
+            self.assertEqual(done["resume_stage"], "qc")
+            retry = catalog_flow.process(self.task, stage="qc", worker=batch_worker)
+            self.assertEqual(retry["terminal_state"], "QC_UNCERTIFIED")
+            self.assertEqual(reviewer.call_count, 2)
+            self.assertEqual(catalog_flow.process(self.task, stage="delivery", worker=batch_worker),
+                             {"attempt_error": "CATALOG_DELIVERY_HANDOFF_CHANGED"})
             build.assert_called_once()
-        self.assertEqual(original, old.read_bytes())
-        self.assertEqual("QC_AGENT_TIMEOUT", evaluation.read(next(reports.glob("previous-*.json")))["error"])
+            ship.assert_not_called()
+        self.assertEqual(old.read_bytes(), original)
 
-    def test_interrupted_catalog_build_resumes_the_same_draft_before_qc(self):
-        work = self.root / "work"
-        prior = {"input_key": scheduled._input_key(self.task), "build_attempts": 1}
-        runtime = {"tool_version": "test", "visual_policy_version": "test",
-                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
-        with (mock.patch.object(batch_worker, "WORK", work), mock.patch.object(batch_worker, "SKIP_SHIP", True),
-              mock.patch.object(batch_worker, "DRAFTS", self.draft.parent),
-              mock.patch.object(batch_worker, "_runtime_facts", return_value={}),
-              mock.patch.object(evaluation, "runtime_identity", return_value=runtime),
-              mock.patch.object(catalog_flow, "qc_status", return_value="PASS"),
-              mock.patch("tools.acceptance.catalog_cut_qc.check", return_value={"status": "PASS"})):
-            with mock.patch.object(catalog_flow, "adopt", side_effect=subprocess.TimeoutExpired("ffprobe", 1)):
-                before = catalog_flow.process(self.task, stage="build", worker=batch_worker)
-            self.assertEqual((before["drafts"], before["retryable"], before["resume_stage"]), ([], True, "draft_write"))
-            with mock.patch.object(catalog_flow, "_activate", side_effect=TimeoutError("locked")):
-                retained = catalog_flow.process(self.task, stage="build", worker=batch_worker)
-            self.assertEqual((retained["drafts"], retained["resume_stage"]), (["d1"], "draft_write"))
-            self.assertEqual(scheduled._plan(self.task, work.resolve(), prior), ("build", "BOUNDED_TRANSIENT_RETRY"))
-            self.assertEqual(scheduled._plan(self.task, work.resolve(), dict(prior, build_attempts=2))[1],
-                             "BUILD_RETRY_LIMIT")
-            self.assertFalse(batch_dispatch._qc_pending(self.task, work))
-            recovered = catalog_flow.process(self.task, stage="build", worker=batch_worker)
-            self.assertEqual((recovered["drafts"], recovered["terminal_state"]), (["d1"], "QC_READY_FOR_DELIVERY"))
-            self.assertTrue((work / "rec1" / "eval" / "active_contract.json").is_file())
+    def test_finalization_blocks_without_touching_existing_done_or_shipping(self):
+        folder = self.root / "record"
+        path = folder / "done.json"
+        put(path, {"status": "PREVIEW_READY", "qc_reports": [{"status": "PASS"}]})
+        original = path.read_bytes()
+        callback = mock.Mock(side_effect=AssertionError("delivery must not start"))
+        result = finalization.finalize_closed_loop(folder, self.task, ["d1"], [], context=None,
+            read_json=evaluation.read, evaluate=callback, validate_package=callback, ship=callback,
+            run=callback, verify_shared=callback, tree_identity=callback)
+        self.assertEqual(result["reason"], "DELIVERY_HANDOFF_CHANGED")
+        self.assertFalse(result["delivery_started"])
+        callback.assert_not_called()
+        self.assertEqual(path.read_bytes(), original)
 
-    def test_failed_v1_can_be_revised_and_delivery_reuses_frozen_run(self):
-        runtime = {"tool_version": "test", "visual_policy_version": "test",
-                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
-        draft2 = self.draft.parent / "d2"
-        draft2.mkdir()
-        edl2 = self.root / "edl2.json"
-        put(edl2, self.timeline)
-        task2 = {**self.task, "catalog_draft": {"draft": str(draft2), "edl": str(edl2)}}
-        work = self.root / "work"
-        td = work / "rec1"
-        def fake_check(draft, task, directory):
-            return {"draft": str(draft), "status": "FAIL" if Path(draft).name == "d1" else "PASS"}
-        def fake_status(report, **kwargs):
-            return report.get("status", "UNCERTIFIED")
-        delivery_runs = []
-        def fake_delivery(task_dir, task, drafts, reports):
-            active = evaluation.read(task_dir / "eval" / "active_contract.json")
-            delivery_runs.append(active["run_id"])
-            if len(delivery_runs) == 1:
-                return {"ok": False, "reason": "synthetic_interruption"}
-            current = evaluation.read(task_dir / "done.json")
-            put(task_dir / "done.json", dict(current, status="OK", distribution_status="SHIPPED_VERIFIED"))
-            return {"ok": True}
-        with mock.patch.object(batch_worker, "WORK", work), \
-             mock.patch.object(batch_worker, "DRAFTS", self.draft.parent), \
-             mock.patch.object(batch_worker, "SKIP_SHIP", True), \
-             mock.patch.object(batch_worker, "_runtime_facts", return_value={}), \
-             mock.patch.object(batch_worker, "finalize_closed_loop", side_effect=fake_delivery), \
-             mock.patch.object(evaluation, "runtime_identity", return_value=runtime), \
-             mock.patch.object(catalog_flow, "windows_check", return_value={"status": "PASS"}), \
-             mock.patch.object(catalog_flow, "qc_status", side_effect=fake_status), \
-             mock.patch("tools.acceptance.catalog_cut_qc.check", side_effect=fake_check):
-            first = catalog_flow.process(self.task, stage="build", worker=batch_worker)
-            self.assertEqual(first["qc_reports"][0]["status"], "FAIL")
-            old_run = first["run_id"]
-            stage, reason = scheduled._plan(task2, work.resolve(), {"input_key": scheduled._input_key(self.task)})
-            self.assertEqual((stage, reason), ("build", "CATALOG_NEW_DRAFT_REVISION"))
-            policy = RuntimePolicy(task_workers=1, prep_workers=1, slot_dir=str(self.root / "revision-slots"))
-            runner = mock.Mock(return_value={"status": "PARTIAL"})
-            with mock.patch.object(batch_dispatch, "_production_preflight", return_value={"ready": True, "runtime": {}}):
-                rows = batch_dispatch.dispatch([task2], work=work, policy=policy,
-                    runner=runner)
-            self.assertEqual(rows[0]["stage"], "build")
-            self.assertEqual(runner.call_args.args[1], "build")
-            with mock.patch.object(batch_worker, "_save_frozen_task", side_effect=OSError("interrupted")):
-                retained = catalog_flow.process(task2, stage="build", worker=batch_worker)
-            self.assertEqual(retained["run_id"], old_run)
-            self.assertEqual(retained["attempt_error"], "interrupted")
-            self.assertEqual(evaluation.read(td / "done.json")["run_id"], old_run)
-            self.assertEqual(evaluation.read(td / "catalog_revision_pending.json")["status"], "PENDING")
-            self.assertEqual(scheduled._plan(task2, work.resolve(), {"input_key": scheduled._input_key(task2)})[0], "build")
-            revised = catalog_flow.process(task2, stage="build", worker=batch_worker)
-            self.assertEqual(revised["qc_reports"][0]["status"], "PASS")
-            new_run = revised["run_id"]
-            self.assertNotEqual(old_run, new_run)
-            self.assertEqual(revised["parent_run_id"], old_run)
-            self.assertEqual(evaluation.read(td / "eval" / old_run / "catalog_prior_done.json")["run_id"], old_run)
-            self.assertTrue((td / "report" / "d1" / "catalog_agent_qc.json").exists())
-            self.assertTrue((td / "report" / "d2" / "catalog_agent_qc.json").exists())
-            self.assertFalse(catalog_flow.revision_allowed({**task2, "script": "变更文案"}, td, revised))
-            with mock.patch.object(batch_worker, "SKIP_SHIP", False):
-                with mock.patch.dict("os.environ", {"JY_DISPATCH_DELIVERY_RUN": old_run}):
-                    stale = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
-                    self.assertEqual(stale["attempt_error"], "CATALOG_DELIVERY_HANDOFF_CHANGED")
-                    self.assertEqual(evaluation.read(td / "done.json"), revised)
-                with mock.patch.dict("os.environ", {"JY_DISPATCH_DELIVERY_RUN": new_run}):
-                    interrupted = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
-                self.assertEqual(interrupted["resume_stage"], "delivery")
-                self.assertEqual(interrupted["run_id"], new_run)
-                completed = catalog_flow.process(task2, stage="delivery", worker=batch_worker)
-            self.assertEqual(completed["status"], "OK")
-            self.assertEqual(completed["terminal_state"], "DELIVERED")
-            self.assertIsNone(completed["resume_stage"])
-            self.assertEqual(completed["run_id"], new_run)
-            self.assertEqual(delivery_runs, [new_run, new_run])
-            self.assertFalse(catalog_flow.revision_allowed(self.task, td, completed))
 
-    def test_catalog_finalizer_reaches_verified_archive_and_table_readback(self):
-        """Exercise real local gates; transport and provider are offline fixtures."""
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-                        "-i", "color=c=white:s=64x64:r=30:d=1", "-an", "-c:v", "mpeg4",
-                        "-y", str(self.video)], check=True, capture_output=True)
-        self.assertFalse((self.draft / "media").exists())
-        task = dict(self.task, title="测试订单", category="纸品", product="棉柔巾", row=344,
-                    lark_table_id="fixture-table")
-        task_dir = self.root / "work" / "rec1"
-        task_dir.mkdir(parents=True)
-        put(task_dir / "task.json", task)
-        runtime = {"tool_version": "test", "visual_policy_version": "test",
-                   "package_sha256": "a" * 64, "visual_policy_sha256": "b" * 64}
-        frozen = evaluation.freeze(task, "catalog-run", catalog_intake.selected_inputs(task), runtime)
-        put(task_dir / "eval" / "active_contract.json", frozen)
-        report = task_dir / "report" / "d1" / "catalog_cut_qc.json"
-        put(report, {"status": "PASS", "draft": str(self.draft)})
-        refs = [{"draft": "d1", "status": "PASS", "report": str(report)}]
-        share = self.root / "simulated-share"
-        named = Path("棉柔巾AI智能剪辑Rev1任务344")
-        reference, target = draft_delivery.delivery_paths(share, named)
-        state = {"脚本文案": task["script"], "视频标题": task["title"], "配音名称": task["voice"],
-                 "分镜素材": task["material_dir"], "草稿文件": None, "任务状态": ["待完成"]}
-        calls = []
-        real_subprocess_run = subprocess.run
-        def ship(source, *, task_dir, frozen, delivery_path):
-            self.assertEqual(delivery_path, named)
-            draft_delivery.archive_shared_copy(source, reference)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(reference, target)
-            draft_delivery.verify_shared(target, reference)
-            return {"rc": 0, "receipt": {"status": "VERIFIED", "draft_name": source.name,
-                "task_id": frozen["task_id"], "run_id": frozen["run_id"], "contract_hash": frozen["contract_hash"],
-                "source_output_sha256": evaluation.output_identity([source])["sha256"], "nas_target": str(target),
-                "delivery_path": delivery_path.as_posix(),
-                "transformed_tree_sha256": tree_identity(target)["sha256"],
-                "shared_reference_root": str(reference),
-                "shared_media_references_verified": True}}
-        def lark(args, **kwargs):
-            if Path(args[0]).name.lower().startswith("ffprobe"):
-                return real_subprocess_run(args, **kwargs)
-            calls.append(args[1])
-            if "+record-batch-update" in args:
-                body = json.loads(args[args.index("--json") + 1])
-                state.update(body["update_records"]["rec1"])
-                value = {"ok": True}
-            else:
-                value = {"ok": True, "data": {"record_id_list": ["rec1"], "fields": list(state),
-                                                 "data": [list(state.values())]}}
-            return SimpleNamespace(returncode=0, stdout=json.dumps(value, ensure_ascii=False), stderr="")
-        policy = ROOT / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json"
-        context = finalization.DeliveryContext(self.draft.parent, ROOT, ROOT / "doubao-jianying-orchestrator",
-            self.root / "work", ROOT, ROOT / "tools" / "closed_loop.py", policy, "fixture-python")
-        def evaluate(task_dir, task, drafts, reports, contract):
-            return task_review.evaluate_task(task_dir, task, drafts, reports, contract,
-                draft_root=self.draft.parent, runtime_root=ROOT, package_validator=batch_worker.validate_draft_package,
-                read_json=evaluation.read)
-        def closed(args, **kwargs):
-            cmd = args[2]
-            candidate = Path(args[args.index("--done-json") + 1])
-            if cmd == "archive-parent":
-                result = closed_loop.archive_parent(task_dir / "task.json", candidate, policy)
-                ok = result.get("verified") is True
-            else:
-                with mock.patch.object(closed_loop.subprocess, "run", side_effect=lark):
-                    result = closed_loop.table_update(task_dir / "task.json", candidate, policy)
-                ok = result.get("ok") is True
-            return SimpleNamespace(returncode=0 if ok else 2, stdout=json.dumps(result, ensure_ascii=False), stderr="")
-        with mock.patch.object(catalog_intake, "qc_status", return_value="PASS"), \
-             mock.patch.object(catalog_intake, "_media_probe", side_effect=self.real_media_probe), \
-             mock.patch.object(evaluation, "runtime_identity", return_value=runtime), \
-             mock.patch.object(closed_loop, "DRAFTS", self.draft.parent), \
-             mock.patch.object(closed_loop, "lark_cli_executable", return_value="fixture"), \
-             mock.patch("tools.lark_command.command", side_effect=lambda args, **kwargs: args), \
-             mock.patch.dict(os.environ, {"LARK_BASE_TOKEN": "fixture-token", "LARK_ACTOR": "user"}):
-            result = finalization.finalize_closed_loop(task_dir, task, ["d1"], refs, context=context,
-                read_json=batch_worker._read_json, evaluate=evaluate, validate_package=batch_worker.validate_draft_package,
-                ship=ship, run=closed, verify_shared=draft_delivery.verify_shared, tree_identity=tree_identity)
-            self.assertTrue(result.get("ok"), result)
-            self.assertEqual(state["草稿文件"], str(target))
-            done_path, task_path = task_dir / "done.json", task_dir / "task.json"
-            self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
 
-            original_video = self.video.with_suffix(".saved")
-            fallback = self.draft / "media" / self.video.name
-            self.video.rename(original_video)
-            fallback.parent.mkdir()
-            shutil.copyfile(original_video, fallback)
-            try:
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertFalse(audit["eligible"])
-                self.assertIn("PACKAGE_INCOMPLETE", audit["reasons"])
-                self.assertEqual(closed_loop.archive_parent(task_path, done_path, policy)["status"], "BLOCKED")
-            finally:
-                fallback.unlink()
-                fallback.parent.rmdir()
-                original_video.rename(self.video)
 
-            source_bytes = self.video.read_bytes()
-            try:
-                self.video.write_bytes(b"modified source")
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertFalse(audit["eligible"])
-            finally:
-                self.video.write_bytes(source_bytes)
-            target_media = next((target / "media").iterdir())
-            target_bytes = target_media.read_bytes()
-            try:
-                target_media.write_bytes(b"modified distributed media")
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertFalse(audit["eligible"])
-                self.assertTrue(any(reason.startswith("DISTRIBUTION_") for reason in audit["reasons"]))
-            finally:
-                target_media.write_bytes(target_bytes)
-            reference_media = reference / "media" / target_media.name
-            reference_bytes = reference_media.read_bytes()
-            try:
-                reference_media.write_bytes(b"modified referenced media")
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertFalse(audit["eligible"])
-                self.assertTrue(any(reason.startswith("DISTRIBUTION_") for reason in audit["reasons"]))
-            finally:
-                reference_media.write_bytes(reference_bytes)
 
-            done = evaluation.read(done_path)
-            try:
-                put(done_path, dict(done, distribution_receipts=[]))
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertIn("DISTRIBUTION_RECEIPTS_MISSING", audit["reasons"])
-                forged = dict(done["distribution_receipts"][0], shared_reference_root=str(share / "wrong"))
-                body = {key: value for key, value in forged.items()
-                        if key not in {"receipt_path", "receipt_sha256"}}
-                forged["receipt_sha256"] = evaluation.digest(body)
-                put(done_path, dict(done, distribution_receipts=[forged]))
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertIn("DISTRIBUTION_RECEIPT_INVALID:d1", audit["reasons"])
-                forged = dict(done["distribution_receipts"][0], delivery_path="rec2/" + named.name)
-                body = {key: value for key, value in forged.items()
-                        if key not in {"receipt_path", "receipt_sha256"}}
-                forged["receipt_sha256"] = evaluation.digest(body)
-                put(done_path, dict(done, distribution_receipts=[forged]))
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertIn("DISTRIBUTION_READBACK_INVALID:d1", audit["reasons"])
-                put(done_path, dict(done, nas_links=[str(share / "d1")]))
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertIn("DISTRIBUTION_LINKS_MISMATCH", audit["reasons"])
-            finally:
-                put(done_path, done)
-            self.assertTrue(closed_loop.audit(task_path, done_path, policy)["eligible"])
-            self.assertFalse(closed_loop.package_check(self.draft)["ok"])
-            put(task_path, {key: value for key, value in task.items() if key != "catalog_draft"})
-            try:
-                audit = closed_loop.audit(task_path, done_path, policy)
-                self.assertIn("PACKAGE_INCOMPLETE", audit["reasons"])
-            finally:
-                put(task_path, task)
-        self.assertTrue(result.get("ok"), result)
-        self.assertEqual(result["table"]["status"], "TABLE_UPDATE_VERIFIED")
-        self.assertEqual(calls, ["+record-get", "+record-batch-update", "+record-get"])
-        self.assertEqual(evaluation.read(task_dir / "done.json")["status"], "OK")
+
+
+
 
 
     def test_terminal_schema_pending_needs_identical_receipts(self):

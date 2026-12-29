@@ -1,5 +1,7 @@
 # Video automation candidate v1.7.0
 
+> 纸品和卫品共用独立轻量审片。只查卖点对应、大量相似动作、动作截断、同场吸水实验的三阶段连续性、画面与口播时长。按口播意思判断，几倍吸收力配吸水实验即可。没有精确包数镜头时，同款多包、整箱或堆放均可表达量感。无法数清不退稿，明确矛盾才指出。
+
 纸品与卫品 Bot 共用 [查表剪辑入口](tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
 纸品和通用商品从[通用剪辑](doubao-jianying-orchestrator/SKILL.md)接单。卫生巾、护垫、安睡裤等从[卫品剪辑](weipin-video-editing/SKILL.md)接单。混合批次逐条按任务品类选择入口。
