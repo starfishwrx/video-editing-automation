@@ -7,7 +7,7 @@
 
 ## 背景与选择
 
-2026-12-04 调整。原决定将活代码放在 `packages/video-v1.5.3/`。当前的 1.6.0 维护包迁到 `packages/video-v1.6.0/`。工具从包内 `VERSION` 读取版本，生产身份从部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 和实际安装文件核对。
+2026-12-04 调整。原决定将活代码放在 `packages/video-v1.5.3/`。当前维护包见 `packages/video-v1.7.0/`。工具从包内 `VERSION` 读取版本，生产身份从部署机器的 `ACTIVE_VIDEO_RUNTIME.json` 和实际安装文件核对。
 
 ## 原因与代价
 
@@ -15,4 +15,4 @@
 
 ## 证据
 
-[RFC 仓库形态](../rfc.md)、[活包版本](../../packages/video-v1.6.0/VERSION)。
+[RFC 仓库形态](../rfc.md)、[活包版本](../../packages/video-v1.7.0/VERSION)。

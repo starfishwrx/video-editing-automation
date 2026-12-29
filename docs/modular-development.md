@@ -1,6 +1,6 @@
 # 模块化开发
 
-本轮以 main `7775331` 为审计基线。当前维护源码位于 `packages/video-v1.6.0/`，当时历史包和实验包没有迁移；现在它们保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。安装组件和 `run.py`、worker、闭环命令的外部路径保留。
+本轮以 main `7775331` 为审计基线。当前维护源码位于 `packages/video-v1.7.0/`，当时历史包和实验包没有迁移；现在它们保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。安装组件和 `run.py`、worker、闭环命令的外部路径保留。
 
 ## 审计结论与实施边界
 
@@ -52,6 +52,6 @@
 
 ## Windows 脚本与验收模块
 
-整个项目的运行入口为 `scripts/run_pipeline.ps1`，内部调用 `tools/workflow/scheduled.py` 和 dispatcher；Windows 计划任务只负责周期触发这一完整入口。验收计算集中在 `tools/acceptance`，worker 负责调度适配与阶段调用。交付上下文显式传参，不修改 worker 全局路径或调用方环境。
+整个项目的运行入口为 `scripts/run_grouped.ps1`，内部调用 `tools/workflow/grouped.py` 和 dispatcher；Windows 计划任务只负责周期触发这一完整入口。验收计算集中在 `tools/acceptance`，worker 负责调度适配与阶段调用。交付上下文显式传参，不修改 worker 全局路径或调用方环境。
 
 Mac 交接及人工准备／收集已删除，正式交付只依据四项当前证据。历史导入仅保留仍有效的 `production_eval` 兼容层，不为退役交接保留可执行实现。详细运行方式见 [Windows 脚本流水线](windows-pipeline.md)。本次真实删除旧路径，因此同步路径型库存清单；不新增文件哈希门槛，不升级 VERSION。

@@ -1,6 +1,6 @@
 # 选镜首先判断动作有没有卖点信息
 
-2026-12-21 已移除这套实验工具，见 [ADR 0021](adr/0021-retire-automatic-selection.md)。历史实验保存在 Git 记录中。当前操作见[逐句选镜与返修](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)和[逐句画面复核](subsystems/visual-matching.md)。
+2026-12-21 已移除这套实验工具，见 [ADR 0021](adr/0021-retire-automatic-selection.md)。历史实验保存在 Git 记录中。当前操作见[逐句选镜与返修](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)和[逐句画面复核](subsystems/visual-matching.md)。
 
 ## 历史验证记录
 

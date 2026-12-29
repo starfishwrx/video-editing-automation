@@ -10,7 +10,7 @@
 - [0002 AI 选镜与直连视觉](0002-ai-selection.md)（含逐单批复、可数商品组、成稿原图抄字、动作结果、固定配音短窗补选、整稿动作去重、普通复看和穷举复看）
 - [0003 Windows 统一入口和功能包](0003-windows-modules.md)
 - [0004 逐句 TTS 字幕与必要校验](0004-subtitles-and-hashes.md)
-- [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)，含查表初稿接入、长素材主轨、卫品逐句画面与组内动作复核。
+- [0005 原生写稿、兼容回退与独立 QC](0005-writing-qc.md)，内容主审部分已由 [0026](0026-independent-cut-agent.md) 替代。
 - [0006 短窗证据继承与放置](0006-short-window.md)
 - [0007 实验组与默认接入意图](0007-experiment-groups.md)涵盖吸收速度措辞、实验组分窗、纸巾核验、配对预算和旧请求恢复及本轮选镜的整组校验复用。
 - [0008 独立时间线与预览边界](0008-timeline-preview.md)
@@ -47,3 +47,14 @@
 - [0021 移除停用的自动选镜与建稿链路](0021-retire-automatic-selection.md)
 
 - [0022 制作与交付分开调度](0022-parallel-editing-delivery.md)
+
+- [0023 纸品和卫品按工单分组执行](0023-grouped-bot-entry.md)
+- [0024 剪辑反馈、盲审与候选检索](0024-material-learning.md)
+
+- [0025 统一分组入口和安装版本](0025-one-runtime.md)
+- [0026 独立子代理实审最终裁片](0026-independent-cut-agent.md)（已采纳，含明确纸卫范围、跨进程并发与超时约束，部分替代 0005 的内容主审，待部署）
+- [0027 新单和历史合同分别使用各自运行包](0027-frozen-runtime-routing.md)（隔离候选，待部署）
+
+- [0028 纸卫独立审片并行使用 Terra](0028-terra-review.md)（替代 0026 的单路审片约束）
+
+- [0029 两个品类共用查表剪辑入口](0029-catalog-bot.md)
