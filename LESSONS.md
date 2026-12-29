@@ -25,7 +25,7 @@
 
 - status: OPEN
 - hits: 1
-- Windows 并发读写分组状态偶发 WinError 5 时，持锁复用已有原子写入的有界重试，不重跑任务或重复增加尝试次数。持续失败必须保留旧状态，见 [并发回归](packages/video-v1.7.0/tests/test_grouped_bots.py)。
+- Windows 并发读写分组状态偶发 WinError 5 时，持锁复用已有原子写入的有界重试，不重跑任务或重复增加尝试次数。持续失败必须保留旧状态，见 [并发回归](packages/video-v1.7.1/tests/test_grouped_bots.py)。
 
 ### L-20261228-agent-timeout
 
@@ -62,7 +62,7 @@
 - status: OPEN
 - hits: 1
 - 下线生成模块时，同时核对旧导入、命令行、恢复分支和测试替身。续验不重新写稿的检查应监视当前写稿与合成函数。历史稿质检用固定的已有收据，不再调用被删除的生成器。
-- 证据见 [ADR 0021](docs/adr/0021-retire-automatic-selection.md) 和 [续验测试](packages/video-v1.7.0/tests/test_visual_qc_delivery_contract.py)。
+- 证据见 [ADR 0021](docs/adr/0021-retire-automatic-selection.md) 和 [续验测试](packages/video-v1.7.1/tests/test_visual_qc_delivery_contract.py)。
 
 ### L-20261221-test-receipt-isolation 合并验收测试时隔离回执目录
 
@@ -105,19 +105,19 @@
 - status: OPEN
 - hits: 1
 - 单条看起来顺畅，合在一起仍可能是同一布景和亮相动作。正常速度对看后，分别选沿用、原片重切或从素材表换同款场景。交长素材稿时再按预览版本核对原片时间坐标。
-- 操作与正反例见[同款批量返工与长素材交付](packages/video-v1.7.0/doubao-jianying-orchestrator/references/batch_rework.md)。
+- 操作与正反例见[同款批量返工与长素材交付](packages/video-v1.7.1/doubao-jianying-orchestrator/references/batch_rework.md)。
 
 ### L-20261209-reference-action-flow 从示例学动作组织，不照搬镜头配额
 
 - status: OPEN
 - hits: 1
-- 先拆示例中的有效动作、可辨结果、参数展示与切换原因，再用本单源窗重建。衔接句可以延续动作或清楚结果；新信息要及时对应。保持原音轨试听新旧成片，短动作补逐帧看。示例的SKU、数字、镜头秒数与数量均不能直接迁移为本单事实或通用限制。预览认可后重新冻结并通过正式门禁。[可执行方法与反例](packages/video-v1.7.0/doubao-jianying-orchestrator/references/reference_editing.md)
+- 先拆示例中的有效动作、可辨结果、参数展示与切换原因，再用本单源窗重建。衔接句可以延续动作或清楚结果；新信息要及时对应。保持原音轨试听新旧成片，短动作补逐帧看。示例的SKU、数字、镜头秒数与数量均不能直接迁移为本单事实或通用限制。预览认可后重新冻结并通过正式门禁。[可执行方法与反例](packages/video-v1.7.1/doubao-jianying-orchestrator/references/reference_editing.md)
 
 ### L-20261209-portrait-quantity 竖拍尺寸和数量镜头
 
 - status: OPEN
 - hits: 1
-- 手机原片的编码宽高和显示宽高可能相反。保留带旋转标记的完整素材时，剪映登记显示尺寸，接收旧稿时独立核对。多包合计用全屏硬切展示包数和单包规格，复核实际画面是否分屏。[纸品规则](packages/video-v1.7.0/docs/PAPER_PRODUCTION_RULES.md)
+- 手机原片的编码宽高和显示宽高可能相反。保留带旋转标记的完整素材时，剪映登记显示尺寸，接收旧稿时独立核对。多包合计用全屏硬切展示包数和单包规格，复核实际画面是否分屏。[纸品规则](packages/video-v1.7.1/docs/PAPER_PRODUCTION_RULES.md)
 
 ### L-20261208-paper-group-onsets 组句不能用句长百分比补时
 
@@ -147,7 +147,7 @@
 
 - status: OPEN
 - hits: 2
-- 核对纸品交付名称时同时检查剪映登记名与飞书读回的 NAS 草稿目录。相同商品的不同订单使用任务编号区分，外层不暴露内部记录 ID；重命名前先核对草稿实际素材引用及原有链接。[命名规则](packages/video-v1.7.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
+- 核对纸品交付名称时同时检查剪映登记名与飞书读回的 NAS 草稿目录。相同商品的不同订单使用任务编号区分，外层不暴露内部记录 ID；重命名前先核对草稿实际素材引用及原有链接。[命名规则](packages/video-v1.7.1/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)
 
 ### L-20261204-display-range 同款展示素材的选择范围
 
@@ -159,7 +159,7 @@
 
 - status: OPEN
 - hits: 1
-- 核对可编辑性时，在打包后的主轨上同时读回素材全长、源入点和出点。两个镜头即使播放同样长，交付短片只能使用文件内留下的帧。[长素材打包回归](packages/video-v1.7.0/tests/test_catalog_intake.py)
+- 核对可编辑性时，在打包后的主轨上同时读回素材全长、源入点和出点。两个镜头即使播放同样长，交付短片只能使用文件内留下的帧。[长素材打包回归](packages/video-v1.7.1/tests/test_catalog_intake.py)
 
 ### L-20261204-catalog-cut-targets 具体部位要在对应口播内出现
 
@@ -178,7 +178,7 @@
 
 - status: OPEN
 - hits: 1
-- 媒体校验可能在其他探测结束前返回首个错误。使用真实文件的测试应先等待自己的读取任务退出，再删除临时目录。[对应回归](packages/video-v1.7.0/tests/test_catalog_intake.py)
+- 媒体校验可能在其他探测结束前返回首个错误。使用真实文件的测试应先等待自己的读取任务退出，再删除临时目录。[对应回归](packages/video-v1.7.1/tests/test_catalog_intake.py)
 
 ### L-20261204-catalog-verification 并行复核中的失败顺序
 
@@ -251,13 +251,13 @@
 
 - status: OPEN
 - hits: 1
-- 口播里的竞品对比（“比别家3层还厚实”）与否定数量（“不是一包两包”）不应被当成本品规格硬要求，但同句本品数值与正向总抽数须继续严守；包装实印“100%进口热带木纤维”在 100% 占比且无否定前缀时可作为“百分百植物纤维”的单向子集证据，不得反向或跨品类放宽；湿水不破结果判定须先排除“未出现破洞”类否定破损表达再拦截真实破损。回归见 [test_ai_editor_qc.py](packages/video-v1.7.0/doubao-jianying-orchestrator/tests/test_ai_editor_qc.py)。
+- 口播里的竞品对比（“比别家3层还厚实”）与否定数量（“不是一包两包”）不应被当成本品规格硬要求，但同句本品数值与正向总抽数须继续严守；包装实印“100%进口热带木纤维”在 100% 占比且无否定前缀时可作为“百分百植物纤维”的单向子集证据，不得反向或跨品类放宽；湿水不破结果判定须先排除“未出现破洞”类否定破损表达再拦截真实破损。回归见 [test_ai_editor_qc.py](packages/video-v1.7.1/doubao-jianying-orchestrator/tests/test_ai_editor_qc.py)。
 
 ### L-20261120-filter-pts 用解码器的整数时间戳核对实际画面
 
 - status: OPEN
 - hits: 1
-- 同一段实验原片在剪映和通用 FFmpeg 上首帧都能导出，剪映会把时间零的秒数字段打印为 `invalid param`。取该滤镜报告的整数 PTS、时间基与输出序号，再逐帧和源记录对齐。仍缺时间基、帧数或序号时继续拦截。[解码回归](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.7.0/doubao-jianying-orchestrator/tests/test_paper_action_events.py)
+- 同一段实验原片在剪映和通用 FFmpeg 上首帧都能导出，剪映会把时间零的秒数字段打印为 `invalid param`。取该滤镜报告的整数 PTS、时间基与输出序号，再逐帧和源记录对齐。仍缺时间基、帧数或序号时继续拦截。[解码回归](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.7.1/doubao-jianying-orchestrator/tests/test_paper_action_events.py)
 
 ### L-20261119-analysis-digest 复看原片时保护已绑定的选镜输入
 
@@ -276,7 +276,7 @@
 
 - status: OPEN
 - hits: 2
-- 口播说“几秒吸完”时，核对可见吸收变化。用同一原片换两种口播，再去掉吸收画面做反例，可以发现把形容词当秒表的误拦。[回归用例](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.7.0/doubao-jianying-orchestrator/tests/test_experiment_events.py)
+- 口播说“几秒吸完”时，核对可见吸收变化。用同一原片换两种口播，再去掉吸收画面做反例，可以发现把形容词当秒表的误拦。[回归用例](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.7.1/doubao-jianying-orchestrator/tests/test_experiment_events.py)
 - 高倍速时原片上存在的阶段可能落在播放采样点之间。先分配每阶段的最短可见时长，再到实际输出帧检查倒液、吸收和纸巾验证。
 
 ### L-20261118-material-format 素材响应格式错误会影响共享同一商品的任务
@@ -1040,7 +1040,7 @@
 - 现象: 模型推荐正确仍被旧词表否决；局部新输出又被worker旧字段合同阻断。
 - 根因: 推荐、实际分配、最终源窗和交付消费各自裁决；宽泛的观察区间也会使短口播无解。
 - 以后怎么做: 用正常入口验证统一收据，明确legacy优先级；AI给出最短必要证据，程序检查源窗及跨句重复，QC独立查看最终片段。
-- 证据: packages/video-v1.7.0/docs/AI_EDITOR.md；test_ai_editor.py；test_ai_editor_qc.py
+- 证据: packages/video-v1.7.1/docs/AI_EDITOR.md；test_ai_editor.py；test_ai_editor_qc.py
 
 ### L-20261023-06 整词字幕口径必须回灌技能包，不能只停在流水线机
 - status: OPEN
@@ -1067,7 +1067,7 @@
 - 现象: 目录存在或复制标记成功，接收稿仍可能依赖旧交付目录；只升级分发脚本会遗漏它实际导入的校验模块。
 - 根因: 修复入口与日常收集入口不一致，归档只复制不重绑定路径，安装检查只看部分文件与版本号。
 - 以后怎么做: 正常分发和修复共用实际引用收集；目的端暂存核验后发布；归档使用自身最终媒体路径；两个执行位置都按发布清单核对依赖和字节。不同会话使用独立工作树，提交前核对 HEAD。
-- 证据: `packages/video-v1.7.0/docs/NAS_DELIVERY_STABILITY.md`、`tests/test_draft_delivery.py`、`tests/test_delivery_runtime.py`。
+- 证据: `packages/video-v1.7.1/docs/NAS_DELIVERY_STABILITY.md`、`tests/test_draft_delivery.py`、`tests/test_delivery_runtime.py`。
 
 ### L-20261023-03 通过状态必须由当前观察和当前输出重新验证
 - status: OPEN
@@ -1076,7 +1076,7 @@
 - 现象: 缺字段的视觉响应、单包规格或换镜前的证据状态可能获得正式通过；旧参考片缺口又会误判当前素材永远不可用。
 - 根因: 观察、证据合同、排序、场景重排和交付消费者使用不同判据；任务反馈尚未形成可重复回放的句级标准。
 - 以后怎么做: 对当前观察逐项验证功能和数量要求，重排后重新验合同，QC消费者复核同一响应合同及草稿身份；未定义判据与素材缺口分开，人工允许/拒绝的候选与时间窗留在私有评估账本。
-- 证据: `packages/video-v1.7.0/docs/QUALITY_CONTRACT_FIXES.md`；`test_v156_quality_ranking.py`、`test_visual_qc_response_contract.py`、`test_sentence_review.py`。
+- 证据: `packages/video-v1.7.1/docs/QUALITY_CONTRACT_FIXES.md`；`test_v156_quality_ranking.py`、`test_visual_qc_response_contract.py`、`test_sentence_review.py`。
 
 ### L-20261022-02 新版本必须回收已验证的选镜热修
 - status: OPEN
@@ -1085,7 +1085,7 @@
 - 现象: 新候选沿用旧规则，正确的抽数/层数候选被旧闸门挡住，开场展示提前消耗后续直证。
 - 根因: 工具包版本升级与业务规则回流分离；排序、复用、场景相位和最终语义门采用不同口径。
 - 以后怎么做: 发版对照人工审稿案例与已验证修复，冻结文案、观察、模型响应及真实音频回放；验证候选实际窗口，缺证不得靠抬分通过。多镜组合共享证据门，明确反证在所有兜底前排除。
-- 证据: `packages/video-v1.7.0/docs/SELECTION_REVIEW_20261022.md`、`test_v156_selection_feedback.py`、`test_v156_feedback_semantics.py`。
+- 证据: `packages/video-v1.7.1/docs/SELECTION_REVIEW_20261022.md`、`test_v156_selection_feedback.py`、`test_v156_feedback_semantics.py`。
 
 ### L-20261022-01 视觉默认直连后 Codex 单测必须显式钉 transport
 - status: OPEN
@@ -1103,7 +1103,7 @@
 - 现象: ZIP 和 NAS 副本完整，接收方剪映仍显示媒体丢失；旧收据续跑也可能跳过修复。
 - 根因: 文字引用仍指向失效目录，或将相对运输包当成可直接打开的共享交付稿；旧明文 sidecar 也不代表当前加密时间轴。
 - 以后怎么做: 分发、续跑和 enforce 回填审核均检查实际时间轴的绝对路径与字节。恢复原生成版需要用户确认、成功任务证据、新 UUID 和编辑内容比较。维护入口为 `tools.draft_delivery`，合包验收入口为 `tools.release_package`。
-- 证据: `packages/video-v1.7.0/tests/test_draft_delivery.py` 与包内合包技能。
+- 证据: `packages/video-v1.7.1/tests/test_draft_delivery.py` 与包内合包技能。
 
 ### L-SEED-01 版本闸门要用“下限”不能用“等值”
 - status: OPEN
@@ -1132,7 +1132,7 @@
 - 模块: visual-matching
 - 现象: 多镜头拼图的模型观察可能把邻镜头动作归错，或把无编号黑色填充看成素材帧。
 - 以后怎么做: 每条观察只对应其分配的编号；全黑等相关旧负面观察走现有增量视觉复核，画面不清仍保留不通过。
-- 证据: `packages/video-v1.7.0/doubao-jianying-orchestrator/tests/test_v152_vision_v3.py`。
+- 证据: `packages/video-v1.7.1/doubao-jianying-orchestrator/tests/test_v152_vision_v3.py`。
 
 ### L-20261106-06 局部重选的合同应反映最终镜头类型
 - status: OPEN
@@ -1140,7 +1140,7 @@
 - 模块: visual-matching / runtime-and-recovery
 - 现象: 全部句子已有 AI 像素复核凭据，但局部重选后被错误标成规则与 AI 混合，导致预质检门按错误合同阻断。
 - 以后怎么做: 根据最终每句实际类型保留对应的现有合同，逐句来源、证据和时序仍由消费端核验；真正混合结果不得跳过规则门。
-- 证据: `packages/video-v1.7.0/doubao-jianying-orchestrator/tests/test_ai_editor.py`。
+- 证据: `packages/video-v1.7.1/doubao-jianying-orchestrator/tests/test_ai_editor.py`。
 
 2026-11-10 旧纸品配音恢复修复。semantic_match 复用缓存音频并在重选前完成归一、边缘静音处理和五帧预检，发布独立句长文件。draft_write 继续保留已匹配句长，旧任务气口超限需恢复 semantic_match。
 
@@ -1157,3 +1157,8 @@
 ## 2026-12-29　同一版本号可能包含多个入口
 
 恢复批次要看原工单和运行包身份。由安装包的固定入口分流品类，助手和独立审片程序按同版说明接单。表字段冲突先查分发回执，避免补录时再次分发。
+
+
+### 独立审片遇到网络重连
+
+同一轮可能在重连后收到完整答复。仅接受答复前已识别的连接提示，保留原始事件，仍核对请求、帧图、唯一答复和完成事件。连接中断且没有完整终态时保持未认证。

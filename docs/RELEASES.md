@@ -1,6 +1,10 @@
 # Release archive notes
 
-The current worktree retains only the maintained `packages/video-v1.7.0/` source. Historical `video-v1.4.0`, `video-v1.5.0`, `video-v1.5.1`, `video-v1.5.2`, `video-v1.5.4` and `video-v1.5.5` package trees remain in commit `6e62033d65798fd1db1e704c141c7bfab7c90df3`; [restore them to a separate directory](release-process.md#恢复历史源码到独立目录). Existing files in `releases/` are unchanged. The records below describe their respective historical states, not currently present worktree paths or deployed versions.
+The current worktree retains only the maintained `packages/video-v1.7.1/` source. Historical `video-v1.4.0`, `video-v1.5.0`, `video-v1.5.1`, `video-v1.5.2`, `video-v1.5.4` and `video-v1.5.5` package trees remain in commit `6e62033d65798fd1db1e704c141c7bfab7c90df3`; [restore them to a separate directory](release-process.md#恢复历史源码到独立目录). Existing files in `releases/` are unchanged. The records below describe their respective historical states, not currently present worktree paths or deployed versions.
+
+## 1.7.1
+
+独立子代理在网络重连后返回完整终态时，保留原始事件并核对同轮唯一答复。缺少终态、未知错误和工具调用仍拦截，历史审片原判不变。
 
 ## 1.7.0
 

@@ -3,7 +3,7 @@ name: doubao-jianying-orchestrator
 description: 纸品及通用商品短视频剪辑。根据已知原片逐句选镜，提交批量剪映草稿、独立实播质检和指定句返修。适用于抽纸、卷纸、厨房纸、湿厕纸和参考片复剪。
 ---
 
-# Doubao/Jianying orchestrator v1.7.0
+# Doubao/Jianying orchestrator v1.7.1
 
 ## 新单统一从查表开始
 

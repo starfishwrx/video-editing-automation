@@ -29,7 +29,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 在活包根执行（必须用 uv）：
 
 ```powershell
-cd packages/video-v1.7.0
+cd packages/video-v1.7.1
 uv sync --frozen
 uv run --frozen python -X utf8 -m unittest discover -s tests -q
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
@@ -77,7 +77,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 ## 3. 发版验收（合包命令）
 
 ```powershell
-cd packages/video-v1.7.0
+cd packages/video-v1.7.1
 uv run --frozen python -X utf8 -m tools.release_package build --output $releaseOutput --checks full
 ```
 
@@ -134,4 +134,4 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 
 ## 纸品和卫品的新单
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

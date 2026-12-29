@@ -10,6 +10,6 @@
 | 画面不合格 | 修订对应句和必要的关联组，生成独立版本 |
 | 已通过质检但交付中断 | 核对版本、目标路径和已完成复制与表格回执，仅处理未完成阶段 |
 
-命令和状态文件见 [Windows 流水线](../windows-pipeline.md)。加密稿迁移与已经有人编辑的草稿按[草稿分发与恢复](../../packages/video-v1.7.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)处理。
+命令和状态文件见 [Windows 流水线](../windows-pipeline.md)。加密稿迁移与已经有人编辑的草稿按[草稿分发与恢复](../../packages/video-v1.7.1/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)处理。
 
 回归涵盖 `test_scheduled_pipeline.py`、`test_task_control.py`、`test_visual_qc_delivery_contract.py` 和 `test_draft_delivery.py`。

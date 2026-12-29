@@ -1,6 +1,6 @@
 # 逐句画面与独立质检
 
-按[剪辑清单](../../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)记录对应口播、已确认原片与时间窗。禁止自动扩展到商品目录或对整库逐条发起识别。
+按[剪辑清单](../../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)记录对应口播、已确认原片与时间窗。禁止自动扩展到商品目录或对整库逐条发起识别。
 
 - `vision/source_review.py` 对点名原片按解码时间戳取帧。`vision/window_catalog.py` 记录动作、结果和不确定处。缓存命中不能代替成稿检查。
 - 代理主审和旧稿回退共用 `tools/acceptance/catalog_cut_qc.py`。
@@ -34,4 +34,4 @@
 
 ## 纸品和卫品的新单
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](../adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。
+纸品与卫品 Bot 共用 [查表剪辑入口](../../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](../adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

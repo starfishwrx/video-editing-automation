@@ -1,6 +1,6 @@
 [project]
 name = "video-automation"
-version = "1.7.0"
+version = "1.7.1"
 description = "Jianying / Doubao video automation skill pack (orchestrator + editor + tools)"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

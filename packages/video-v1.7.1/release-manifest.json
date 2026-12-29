@@ -6,7 +6,7 @@
     "machine-specific paths",
     "knowledge-base bodies"
   ],
-  "file_count": 415,
+  "file_count": 416,
   "files": [
     {
       "path": ".gitignore"
@@ -996,6 +996,9 @@
       "path": "tests/test_retired_runners.py"
     },
     {
+      "path": "tests/test_review_reconnect.py"
+    },
+    {
       "path": "tests/test_runtime_resources.py"
     },
     {
@@ -1254,8 +1257,8 @@
       "path": "weipin-video-editing/SKILL.md"
     }
   ],
-  "release_id": "video-v1.7.0",
+  "release_id": "video-v1.7.1",
   "schema_version": 2,
-  "version": "1.7.0",
+  "version": "1.7.1",
   "visual_policy_version": "1.4.1"
 }

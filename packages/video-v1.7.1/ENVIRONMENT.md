@@ -2,7 +2,7 @@
 
 纸品与卫品 Bot 共用 [查表剪辑入口](tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
-This contract applies to the maintained `video-v1.7.0` source tree; read its
+This contract applies to the maintained `video-v1.7.1` source tree; read its
 `VERSION` for the actual package version. The indexed 1.5.4/1.5.5 experiments
 have separate environment contracts. For a first local run, see the repository
 [quickstart](https://github.com/starfishwrx/video-editing-automation/blob/main/docs/quickstart.md).
@@ -12,7 +12,7 @@ have separate environment contracts. For a first local run, see the repository
 Use **uv** only (`uv sync` / `uv add` / `uv run`). Do not use `pip install`
 against the system interpreter for this package or its deployment host.
 
-- Package project: `packages/video-v1.7.0/pyproject.toml`
+- Package project: `packages/video-v1.7.1/pyproject.toml`
 - Host project: the `pyproject.toml` under the configured `JY_PIPE_ROOT`
 - Helper: `scripts/uv_sync.ps1` (package)
 

@@ -1,4 +1,4 @@
-# Video automation candidate v1.7.0
+# Video automation candidate v1.7.1
 
 纸品与卫品 Bot 共用 [查表剪辑入口](tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -c "irm https://astral.sh/uv/install.ps1 | ie
 $env:Path = "$env:USERPROFILE\.local\bin;$env:Path"
 
 # 在包根同步依赖（写入 .venv + uv.lock）
-cd packages/video-v1.7.0
+cd packages/video-v1.7.1
 uv sync --frozen
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
 uv run --frozen python -X utf8 -m unittest discover -s tests -q

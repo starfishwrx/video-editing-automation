@@ -1,6 +1,6 @@
 # 子系统：队列与闭环工具（package-tools）
 
-- 活跃代码：`packages/video-v1.7.0/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
+- 活跃代码：`packages/video-v1.7.1/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
 
 ## 1. Windows 整体脚本与队列
 
@@ -41,7 +41,7 @@
 机器人单条正式任务使用 `scripts/run_grouped.ps1 -RecordId <id>`，批量省略记录号；manifest CLI 是底层建稿/诊断入口。此改动不自动开启队列，不修改宿主计划任务，也不替换已经生成并使用中的生产脚本。
 
 ## 5. 测试
-- `packages/video-v1.7.0/tests/`：包级测试（评估/队列/守卫/索引）
+- `packages/video-v1.7.1/tests/`：包级测试（评估/队列/守卫/索引）
 - `test_task_control.py` 与 `test_visual_qc_delivery_contract.py` 检查任务锁、续验和分发。
 
 ## 6. 运行时服务边界
@@ -51,4 +51,4 @@
 
 ## 纸品和卫品的新单
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](../adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。
+纸品与卫品 Bot 共用 [查表剪辑入口](../../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](../adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

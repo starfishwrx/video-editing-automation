@@ -1,6 +1,6 @@
 # 剪辑项目架构
 
-活包在 `packages/video-v1.7.0/`，版本读 `VERSION`。入口约束见 [ADR 0020](adr/0020-sentence-cut-plan.md) 和 [ADR 0021](adr/0021-retire-automatic-selection.md)。
+活包在 `packages/video-v1.7.1/`，版本读 `VERSION`。入口约束见 [ADR 0020](adr/0020-sentence-cut-plan.md) 和 [ADR 0021](adr/0021-retire-automatic-selection.md)。
 
 ## 从订单到工程
 

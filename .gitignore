@@ -1,6 +1,6 @@
 __pycache__/
 *.pyc
-packages/video-v1.7.0/jianying-editor/data/
+packages/video-v1.7.1/jianying-editor/data/
 
 .env
 .env.*
@@ -23,8 +23,8 @@ backups/
 .jy_run/
 dist/
 build/
-packages/video-v1.7.0/doubao-jianying-orchestrator/bin/
+packages/video-v1.7.1/doubao-jianying-orchestrator/bin/
 
-packages/video-v1.7.0/local/
-packages/video-v1.7.0/headless_drafts/
+packages/video-v1.7.1/local/
+packages/video-v1.7.1/headless_drafts/
 ACTIVE_VIDEO_RUNTIME.json

@@ -1,26 +1,26 @@
 # 文档索引
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
 文档分层对齐 [grapeot/context-infrastructure](https://github.com/grapeot/context-infrastructure) 的项目脚手架：`prd` / `rfc` / `working` / `test`，再加本仓库已有的子系统与发版说明。
 
 ## 初次使用
 
-- [逐句选镜清单与局部返修](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)给出新单字段和例子。
+- [逐句选镜清单与局部返修](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)给出新单字段和例子。
 - [Windows 整体脚本与定时运行](windows-pipeline.md)：完整流水线、配置、状态和恢复。
 - [快速开始](quickstart.md)：安装、离线验证、合成抽帧示例与真实任务预览入口。
 - [模型与视觉流程](model-and-vision.md)：独立子代理成稿复核、单片诊断和服务配置。
-- [环境配置](../packages/video-v1.7.0/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
+- [环境配置](../packages/video-v1.7.1/ENVIRONMENT.md)：本地依赖、模型/API、路径与生产集成变量。
 - [贡献与分支约定](../CONTRIBUTING.md)：功能分支、PR、CI、tag/Release 的职责。
 - [字幕安全区与居中](subtitle-layout.md)：自动换行、位置保护、无头后端依赖和验证边界。
-- [参考成片学习与动作组句](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/reference_editing.md)：从示例拆动作、映射本单素材、试听新旧稿，以及预览到正式交付的边界。
+- [参考成片学习与动作组句](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/reference_editing.md)：从示例拆动作、映射本单素材、试听新旧稿，以及预览到正式交付的边界。
 
-当前维护包是 `video-v1.7.0/`，实际版本读取[包内 VERSION](../packages/video-v1.7.0/VERSION)；1.5.4/1.5.5 隔离索引实验和更早版本保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
+当前维护包是 `video-v1.7.1/`，实际版本读取[包内 VERSION](../packages/video-v1.7.1/VERSION)；1.5.4/1.5.5 隔离索引实验和更早版本保留在 Git 历史，可[恢复到独立目录](release-process.md#恢复历史源码到独立目录)。
 下载包与生产安装分别核对，见根 README 的[版本与下载](../README.md#版本与下载)。
 
 ## 当前边界与接续位置
 
-1.7.0 默认建稿已接无头后端及空 BGM 自动选曲，并贯通当前原生稿 QC、NAS 与版本恢复；正式质量门禁继续生效。实际本机启用状态读取 ACTIVE_VIDEO_RUNTIME.json；独立时间线与完整原生导出验收的边界见程序化生产页面。
+1.7.1 默认建稿已接无头后端及空 BGM 自动选曲，并贯通当前原生稿 QC、NAS 与版本恢复；正式质量门禁继续生效。实际本机启用状态读取 ACTIVE_VIDEO_RUNTIME.json；独立时间线与完整原生导出验收的边界见程序化生产页面。
 
 - 新稿经 Windows 队列处理逐句清单或完整时间线。已有稿可按原证据续做质检与交付。
 - [当前生成入口与已删除的旧实现](adr/0021-retire-automatic-selection.md)
@@ -71,7 +71,7 @@
 
 - [默认生产播放规则](production-playback.md)：完整短窗与过程加速各自许可、旧计划重验、局部重选，以及已接入默认 AI 的单源分相、连续句组和跨文件实验组；实际部署及真实成片验收另核验。
 
-路径一律相对活包 `packages/video-v1.7.0/`（真实版本见该目录 `VERSION`）。
+路径一律相对活包 `packages/video-v1.7.1/`（真实版本见该目录 `VERSION`）。
 
 | 文件 | 主题 |
 |---|---|
@@ -89,12 +89,12 @@
 
 | 路径 | 内容 |
 |---|---|
-| `packages/video-v1.7.0/README.md` | 候选包说明与 uv 命令 |
-| `packages/video-v1.7.0/ENVIRONMENT.md` | 环境变量合同 |
-| `packages/video-v1.7.0/RULES.md` | 视觉业务规则 1.4.1 |
-| [纸品与通用剪辑](../packages/video-v1.7.0/doubao-jianying-orchestrator/SKILL.md) | 纸品与通用商品接单、批量剪辑和返工 |
-| [卫品剪辑](../packages/video-v1.7.0/weipin-video-editing/SKILL.md) | 卫品接单、卖点选镜、吸收与反渗实验复核 |
+| `packages/video-v1.7.1/README.md` | 候选包说明与 uv 命令 |
+| `packages/video-v1.7.1/ENVIRONMENT.md` | 环境变量合同 |
+| `packages/video-v1.7.1/RULES.md` | 视觉业务规则 1.4.1 |
+| [纸品与通用剪辑](../packages/video-v1.7.1/doubao-jianying-orchestrator/SKILL.md) | 纸品与通用商品接单、批量剪辑和返工 |
+| [卫品剪辑](../packages/video-v1.7.1/weipin-video-editing/SKILL.md) | 卫品接单、卖点选镜、吸收与反渗实验复核 |
 | `.../doubao-jianying-orchestrator/references/` | 运行时合同、交付恢复、质量课、合包技能 |
-| `packages/video-v1.7.0/docs/` | 选镜审稿、阶段性更新、卫品历史踩坑 |
+| `packages/video-v1.7.1/docs/` | 选镜审稿、阶段性更新、卫品历史踩坑 |
 
 - [素材学习库操作与验收](material-learning.md)

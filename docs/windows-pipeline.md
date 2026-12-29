@@ -1,8 +1,8 @@
 # Windows 脚本流水线
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
-单条、批量、定时与恢复均从 `scripts/run_grouped.ps1` 读取本机队列。先由剪辑助手按[逐句选镜清单](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)提交原片和时间点，程序按真实口播安排镜头，写入完整原片并独立检查成稿。仅提供脚本与目录的新单报 `EDIT_PLAN_REQUIRED`。参见 [ADR 0020](adr/0020-sentence-cut-plan.md)。
+单条、批量、定时与恢复均从 `scripts/run_grouped.ps1` 读取本机队列。先由剪辑助手按[逐句选镜清单](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)提交原片和时间点，程序按真实口播安排镜头，写入完整原片并独立检查成稿。仅提供脚本与目录的新单报 `EDIT_PLAN_REQUIRED`。参见 [ADR 0020](adr/0020-sentence-cut-plan.md)。
 
 ## 旧稿继续使用绑定的运行包
 
@@ -31,7 +31,7 @@
 
 这条路径跳过商品素材池准备。程序从成稿回读轨道和媒体，绑定当前订单与实际剪辑，然后由独立 Codex 子代理连看实际裁片、口播时间和相邻镜头，核对跨句实验。检查失败时可以只修指定句或同一次实验，提交新版草稿和时间线。检查通过的订单进入已有的 Windows 验收、归档和飞书写回流程。[验收决策](adr/0005-writing-qc.md#2026-12-03-查表初稿进入正式验收)
 
-纸品正式稿的剪映显示名和 NAS 目录名按[纸品交付命名](../packages/video-v1.7.0/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)生成。填写订单商品字段及任务编号 `row` 以生成稿名。
+纸品正式稿的剪映显示名和 NAS 目录名按[纸品交付命名](../packages/video-v1.7.1/docs/PAPER_PRODUCTION_RULES.md#正式交付命名)生成。填写订单商品字段及任务编号 `row` 以生成稿名。
 
 ### 千问决策模型复检
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ## 运行一轮
 
-从 `packages/video-v1.7.0/` 执行，先用 uv 建立环境，再复制已有配置模板。模型密钥通过进程或私有配置提供。
+从 `packages/video-v1.7.1/` 执行，先用 uv 建立环境，再复制已有配置模板。模型密钥通过进程或私有配置提供。
 
 ```powershell
 uv sync --locked
@@ -99,7 +99,7 @@ uv run --locked --no-sync pwsh -NoProfile -File scripts/run_grouped.ps1 -RecordI
 队列调度在每条任务调用配音或视觉服务前，按任务实际设置检查后端、字体、媒体工具和配置；`python -m tools.headless_runtime check` 也可单独检查默认后端。
 配置示例仍需填写本机路径，不携带官方 DLL、业务缓存或凭据。
 
-独立成稿复核默认使用队列账号登录的本机 Codex CLI。启动前检查[运行配置](../packages/video-v1.7.0/ENVIRONMENT.md)。调用失败、材料缺失、响应无效均不授权分发。
+独立成稿复核默认使用队列账号登录的本机 Codex CLI。启动前检查[运行配置](../packages/video-v1.7.1/ENVIRONMENT.md)。调用失败、材料缺失、响应无效均不授权分发。
 
 草稿使用原生加密时间轴及字体资源，QC、包验收、NAS 复制、重试和版本归档均
 读取当前活动镜像。分发只改新副本内的素材／字体路径，源稿不动；原有正式
@@ -147,7 +147,7 @@ pwsh -NoProfile -File scripts/install_pipeline_task.ps1 -TaskName VideoAutomatio
 
 Mac 交接、人工 prepare/collect、Gold 对照放行和旧批准文件已退出运行链。旧合同不能自动转为新合同；缺少构建模式或源绑定的历史报告需要补本次独立 QC，不能手改字段伪造正式来源。离线句级反馈工具仍可用于维护规则，与自动交付无关。
 
-人工审阅只按具体任务要求执行；任务明确要求时MUST完成相应审阅并记录结果，MUST NOT将人审恢复为所有任务的默认分发前提，也MUST NOT用四项自动PASS冒认已完成实际人工审阅。上述关键词按[要求用语与适用范围](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/requirement_levels.md)解释。
+人工审阅只按具体任务要求执行；任务明确要求时MUST完成相应审阅并记录结果，MUST NOT将人审恢复为所有任务的默认分发前提，也MUST NOT用四项自动PASS冒认已完成实际人工审阅。上述关键词按[要求用语与适用范围](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/requirement_levels.md)解释。
 
 运行时身份绑定当前包内文件字节、配置的无头后端及策略元数据，仍不证明成片质量。离线测试和合成草稿验证同样不替代真实画面、声音与剪映可编辑性的观察。
 

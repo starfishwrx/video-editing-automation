@@ -1,16 +1,16 @@
 # 快速开始（Windows / PowerShell）
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
 从当前源码开始验证本地工具链，再准备真实素材和服务做预览。下面的合成视频步骤不调用视觉模型、TTS、剪映 GUI、NAS 或飞书。
 
 ## 1. 获取源码与依赖
 
-需要 Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.11 或 3.12。当前活代码目录名为 `video-v1.7.0`，实际版本从 `VERSION` 读取。
+需要 Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和 Python 3.11 或 3.12。当前活代码目录名为 `video-v1.7.1`，实际版本从 `VERSION` 读取。
 
 ```powershell
 git clone https://github.com/starfishwrx/video-editing-automation.git
-cd video-editing-automation/packages/video-v1.7.0
+cd video-editing-automation/packages/video-v1.7.1
 uv sync --locked
 Get-Content VERSION
 uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py --help
@@ -18,7 +18,7 @@ uv run --locked python -X utf8 doubao-jianying-orchestrator/run.py --help
 
 后续命令都在这个包根执行。不要切到实验包，也不要对系统 Python 安装依赖。
 
-音色表和自动 BGM 曲库随仓库及源码包交付，无需从其他机器复制 `data/`。可离线运行 `run.py list-library --kw TVB` 检查名称；生产 `env` 会检查表是否缺失或损坏。元数据能查询不等于云端合成／下载已获授权或可用，详见[资源说明](../packages/video-v1.7.0/jianying-editor/resources/catalogs/README.md)。
+音色表和自动 BGM 曲库随仓库及源码包交付，无需从其他机器复制 `data/`。可离线运行 `run.py list-library --kw TVB` 检查名称；生产 `env` 会检查表是否缺失或损坏。元数据能查询不等于云端合成／下载已获授权或可用，详见[资源说明](../packages/video-v1.7.1/jianying-editor/resources/catalogs/README.md)。
 
 ## 2. 离线代码验证
 
@@ -43,7 +43,7 @@ if (-not (Test-Path work/config.local.ps1)) {
 Copy-Item examples/manifest.preview.json work/quickstart/manifest.json
 ```
 
-配置模板默认启动独立 Codex 子代理。使用队列账号运行 `codex login status`，确认能调用支持图像和结构化输出的 Codex CLI。详见[环境合同](../packages/video-v1.7.0/ENVIRONMENT.md)。
+配置模板默认启动独立 Codex 子代理。使用队列账号运行 `codex login status`，确认能调用支持图像和结构化输出的 Codex CLI。详见[环境合同](../packages/video-v1.7.1/ENVIRONMENT.md)。
 
 准备 FFmpeg。若已配置 `FFMPEG_BIN` / `FFPROBE_BIN`，会直接复用；否则 Windows 引导器下载便携工具到技能的 `bin/`（需要网络，不运行安装器）。
 
@@ -71,7 +71,7 @@ if ($LASTEXITCODE -ne 0) { throw '抽帧失败；检查输出中的素材或探�
 
 ## 4. 真实素材的单任务预览
 
-从队列示例创建独立副本，由助手按[逐句选镜清单](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)填写同款原片、逐句原文和时间点，核对音色、商品、规格与 `delivery_mode=preview`。
+从队列示例创建独立副本，由助手按[逐句选镜清单](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)填写同款原片、逐句原文和时间点，核对音色、商品、规格与 `delivery_mode=preview`。
 
 ```powershell
 if (-not (Test-Path work/quickstart/queue.json)) {

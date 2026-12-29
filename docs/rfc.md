@@ -11,14 +11,14 @@
 | 决策 | 选择 | 理由 |
 |---|---|---|
 | 包布局 | 工作树只保留当前维护包；旧包和索引实验留在 Git 历史 | 减少重复源码，历史内容可按固定提交恢复到独立目录，见 [ADR 0018](adr/0018-historical-package-archive.md) |
-| 活代码目录名 | `packages/video-v1.7.0/` | 目录对齐当前维护版，包内 `VERSION` 供工具读取，见 [ADR 0001](adr/0001-runtime-identity.md) |
+| 活代码目录名 | `packages/video-v1.7.1/` | 目录对齐当前维护版，包内 `VERSION` 供工具读取，见 [ADR 0001](adr/0001-runtime-identity.md) |
 | 真实版本 | 只读 `VERSION` / `release-manifest.json` | 禁止在提示词或代码里手写版本号做等值闸门 |
 | 生产真相 | 部署机器的 `ACTIVE_VIDEO_RUNTIME.json` + 实际安装文件 | 候选 worktree ≠ 已部署 |
 | 开发入口 | 干净 worktree 跟踪 `origin/main` | 勿把带大量未提交覆盖的 fork 检出当主树 |
 
 ## 2. 端到端流水线
 
-按 [ADR 0020](adr/0020-sentence-cut-plan.md) 执行。剪辑助手用同款历史信息和指定片段核对口播，填写[逐句选镜清单](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)。队列接收 `catalog_draft.plan` 或已定剪的正式时间线。新单缺清单就停在该记录。
+按 [ADR 0020](adr/0020-sentence-cut-plan.md) 执行。剪辑助手用同款历史信息和指定片段核对口播，填写[逐句选镜清单](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)。队列接收 `catalog_draft.plan` 或已定剪的正式时间线。新单缺清单就停在该记录。
 
 ```
 订单与逐句原片窗口 → scheduled / batch_dispatch 校验清单与环境
@@ -71,7 +71,7 @@
 | `docs/subsystems/*` | 模块级实现合同 |
 | 包内 `references/*` | 运行时合同、交付恢复、质量课 |
 
-子系统文档里的代码路径一律指向 `packages/video-v1.7.0/...`；若标题仍写历史版本号，以 `VERSION` 为准。
+子系统文档里的代码路径一律指向 `packages/video-v1.7.1/...`；若标题仍写历史版本号，以 `VERSION` 为准。
 
 ## 8. Windows 脚本运行与迁移
 
@@ -114,4 +114,4 @@
 
 ## 纸品和卫品的新单
 
-纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

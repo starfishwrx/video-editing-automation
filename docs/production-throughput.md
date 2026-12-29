@@ -4,7 +4,7 @@
 
 ## 正常入口
 
-剪辑助手按[逐句选镜清单](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)提交各单的原片和时间窗。相同商品共用已核实的原片信息。程序只读选中的原片，完成配音、剪映写稿和独立复核。
+剪辑助手按[逐句选镜清单](../packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)提交各单的原片和时间窗。相同商品共用已核实的原片信息。程序只读选中的原片，完成配音、剪映写稿和独立复核。
 
 从活包根运行。机器人新单走 `scripts/run_grouped.ps1`，每批最多四组各两路，全机默认最多 9 条并行制作和质检，另有 1 条独立交付。每任务和账户 API 上限均为 20，请求 360 秒、质检阶段 900 秒、单任务 14400 秒。按实际任务数启动，5 条可同时制作，超过上限的任务有空位即补入。
 
@@ -55,7 +55,7 @@ uv run --locked python -m tools.throughput_calibration --run <run20.json> --run 
 
 ## 安装边界
 
-当前维护源码位于 `packages/video-v1.7.0`，实际版本读 `VERSION`。本次属于源码PR，不刷新历史发布清单。部署前先让现有批次排空，备份必要本机修订，再统一更新pipeline、skills及依赖；运行中不替换代码或策略。未启用的历史JyPoll队列继续保持关闭。真实成片、人工审核和生产吞吐需在安装后的正常任务中另行验收。
+当前维护源码位于 `packages/video-v1.7.1`，实际版本读 `VERSION`。本次属于源码PR，不刷新历史发布清单。部署前先让现有批次排空，备份必要本机修订，再统一更新pipeline、skills及依赖；运行中不替换代码或策略。未启用的历史JyPoll队列继续保持关闭。真实成片、人工审核和生产吞吐需在安装后的正常任务中另行验收。
 
 ## 2026-10-28 优化候选
 

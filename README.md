@@ -1,6 +1,6 @@
 # 纸品和卫品自动剪辑
 
-纸品与卫品 Bot 共用 [查表剪辑入口](packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
+纸品与卫品 Bot 共用 [查表剪辑入口](packages/video-v1.7.1/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。
 
 用**同款商品的实拍视频和口播文案**，做一份**能在剪映里接着改的草稿**。AI 按每句话挑镜头，程序配好旁白、字幕和音乐。可以先试剪一条，也可以同款批量剪。有初稿时，可以只改有问题的那几秒。
 
@@ -25,7 +25,7 @@
 ## 一条视频怎么剪出来
 
 1. **按句挑镜头。** 剪辑助手对照同款历史稿、已知的原片时间点和本单备注，先给具体卖点选镜头，再给介绍句找展示画面。找不到就标出缺哪段动作，不扫描整库。
-2. **交选镜清单。** 助手把每句原文、原片名、入点和需要锁定的出点填进[同一份清单](packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)。同款批量共用素材信息，每条单独检查开头和动作是否重复。
+2. **交选镜清单。** 助手把每句原文、原片名、入点和需要锁定的出点填进[同一份清单](packages/video-v1.7.1/doubao-jianying-orchestrator/references/edit_plan.md)。同款批量共用素材信息，每条单独检查开头和动作是否重复。
 3. **按实际配音放镜头。** 程序生成或沿用原配音。比如一句念了三秒，可以把一秒给抽取，两秒给擦水。草稿保留整条原片，剪口还能在剪映里调整。
 4. **做草稿，逐句检查。** 把画面、旁白、原文字幕和音乐放到剪映时间线上。再让 AI 独立检查实际剪进去的画面。原片拍到了擦干的桌面，草稿却在手刚碰到水时就切走了，这句就得改。
 
@@ -46,7 +46,7 @@
 
 **同款连剪多条，把每条的前三个镜头放在一起看。** 换了文件，观众看到的可能还是同一张桌子、同一叠包装。优先换场景或亮相动作，把实验留给讲实验的那句话。
 
-[纸品选镜示例](packages/video-v1.7.0/docs/PAPER_PRODUCTION_RULES.md) · [卫品各部位怎么拍](packages/video-v1.7.0/weipin-video-editing/SKILL.md) · [卫品实验怎么剪](docs/weipin-experiments.md) · [怎么参考已有成片](packages/video-v1.7.0/doubao-jianying-orchestrator/references/reference_editing.md)
+[纸品选镜示例](packages/video-v1.7.1/docs/PAPER_PRODUCTION_RULES.md) · [卫品各部位怎么拍](packages/video-v1.7.1/weipin-video-editing/SKILL.md) · [卫品实验怎么剪](docs/weipin-experiments.md) · [怎么参考已有成片](packages/video-v1.7.1/doubao-jianying-orchestrator/references/reference_editing.md)
 
 ## 已有草稿怎么改
 
@@ -58,7 +58,7 @@
 
 交回新版时，标出改动的秒数、复查结果和还需确认的地方。比如卫品原片都只拍到纸巾按下去，就列明缺少“提起纸巾展示纸面”这一段，方便补素材或调整文案。
 
-[纸品和通用剪辑操作](packages/video-v1.7.0/doubao-jianying-orchestrator/SKILL.md) · [同款批量返工和完整原片交付](packages/video-v1.7.0/doubao-jianying-orchestrator/references/batch_rework.md)
+[纸品和通用剪辑操作](packages/video-v1.7.1/doubao-jianying-orchestrator/SKILL.md) · [同款批量返工和完整原片交付](packages/video-v1.7.1/doubao-jianying-orchestrator/references/batch_rework.md)
 
 ## 预览和正式稿去哪里看
 
@@ -91,7 +91,7 @@
 
 ```powershell
 git clone https://github.com/starfishwrx/video-editing-automation.git
-Set-Location video-editing-automation/packages/video-v1.7.0
+Set-Location video-editing-automation/packages/video-v1.7.1
 uv sync --locked
 pwsh -NoProfile -File scripts/run_grouped.ps1 -WorkRoot ./work `
     -ConfigPath ./examples/config.example.ps1 -QueuePath ./examples/queue.example.json `
@@ -105,9 +105,9 @@ pwsh -NoProfile -File scripts/run_grouped.ps1 -WorkRoot ./work `
 <details>
 <summary><strong>换成自己的文案和原片，先剪一条</strong></summary>
 
-以下操作都在 `packages/video-v1.7.0/` 目录里完成。
+以下操作都在 `packages/video-v1.7.1/` 目录里完成。
 
-**第一步，准备本机清单。** 把[配置模板](packages/video-v1.7.0/examples/config.example.ps1)复制到 `work`，已有配置就保留。
+**第一步，准备本机清单。** 把[配置模板](packages/video-v1.7.1/examples/config.example.ps1)复制到 `work`，已有配置就保留。
 
 ```powershell
 New-Item -ItemType Directory -Force -Path ./work | Out-Null
@@ -154,7 +154,7 @@ if (-not (Test-Path ./work/config.local.ps1)) {
 pwsh -NoProfile -File scripts/run_grouped.ps1 -WorkRoot ./work -RecordId paper-demo-701 -DryRun
 ```
 
-**第三步，配好电脑再试剪。** 用实际运行队列的 Windows 账号登录本机 Codex CLI，供独立审片子代理使用。按[安装步骤](docs/quickstart.md)和[环境说明](packages/video-v1.7.0/ENVIRONMENT.md)设置 `work/config.local.ps1`。准备 FFmpeg、ffprobe、视觉和配音服务，指定独立草稿目录 `JY_DRAFT_ROOT`。默认方式需要单独授权的剪映后台组件、匹配的剪映安装和字幕字体。用运行脚本的账号打开剪映，完成首次设置。
+**第三步，配好电脑再试剪。** 用实际运行队列的 Windows 账号登录本机 Codex CLI，供独立审片子代理使用。按[安装步骤](docs/quickstart.md)和[环境说明](packages/video-v1.7.1/ENVIRONMENT.md)设置 `work/config.local.ps1`。准备 FFmpeg、ffprobe、视觉和配音服务，指定独立草稿目录 `JY_DRAFT_ROOT`。默认方式需要单独授权的剪映后台组件、匹配的剪映安装和字幕字体。用运行脚本的账号打开剪映，完成首次设置。
 
 ```powershell
 . ./work/config.local.ps1
@@ -193,6 +193,6 @@ pwsh -NoProfile -File scripts/run_grouped.ps1 -WorkRoot ./work -RecordId paper-d
 
 ## 版本与下载
 
-[当前源码版本](packages/video-v1.7.0/VERSION) · [下载发布包](https://github.com/starfishwrx/video-editing-automation/releases) · [文档索引](docs/README.md) · [发布和找回历史源码](docs/release-process.md) · [维护指南](AGENTS.md) · [贡献约定](CONTRIBUTING.md)
+[当前源码版本](packages/video-v1.7.1/VERSION) · [下载发布包](https://github.com/starfishwrx/video-editing-automation/releases) · [文档索引](docs/README.md) · [发布和找回历史源码](docs/release-process.md) · [维护指南](AGENTS.md) · [贡献约定](CONTRIBUTING.md)
 
 上面的命令按 `main` 分支写，下载的发布包可能是较早的版本。仓库更新不会自动替换剪辑电脑上的程序。要确认那台电脑正在用哪一版，查看本机的 `ACTIVE_VIDEO_RUNTIME.json` 和实际安装文件。

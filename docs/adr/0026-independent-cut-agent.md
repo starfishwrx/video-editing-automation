@@ -26,4 +26,4 @@
 
 ## 证据
 
-[子代理测试](../../packages/video-v1.7.0/tests/test_agent_cut_qc.py) 和 [续验测试](../../packages/video-v1.7.0/tests/test_catalog_intake.py) 覆盖回看、错帧、重试、回执与交付拦截。隔离实测见[工作记录](../working.md)。
+[子代理测试](../../packages/video-v1.7.1/tests/test_agent_cut_qc.py) 和 [续验测试](../../packages/video-v1.7.1/tests/test_catalog_intake.py) 覆盖回看、错帧、重试、回执与交付拦截。隔离实测见[工作记录](../working.md)。

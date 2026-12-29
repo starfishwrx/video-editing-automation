@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -88,13 +89,33 @@ def _unique(pairs):
     return dict(pairs)
 
 
+_RECONNECT = re.compile(
+    r"Reconnecting\.\.\. ([1-5])/5 \((?:request timed out|stream disconnected before completion: "
+    r"websocket closed by server before response\.completed)\)"
+)
+
+
 def parse(raw: bytes) -> tuple[str, dict]:
     events = [json.loads(line, object_pairs_hook=_unique) for line in raw.splitlines() if line.strip()]
     types = [event["type"] for event in events]
-    if (types[:2] != ["thread.started", "turn.started"] or types[-1] != "turn.completed"
-            or any(t != "item.completed" for t in types[2:-1])):
+    if types[:2] != ["thread.started", "turn.started"] or types[-1] != "turn.completed":
         raise ValueError("QC_AGENT_INCOMPLETE_TURN")
-    items = [event["item"] for event in events[2:-1]]
+    items = []
+    last_retry = 0
+    for event in events[2:-1]:
+        if event["type"] == "item.completed":
+            items.append(event["item"])
+            continue
+        # Only the CLI's known transport notices before the answer can be recovered.
+        # Keep the original evidence stream, including all retry events, for replay.
+        if (event["type"] == "error" and set(event) == {"type", "message"}
+                and isinstance(event["message"], str)
+                and (match := _RECONNECT.fullmatch(event["message"]))
+                and int(match[1]) > last_retry
+                and not any(i["type"] == "agent_message" for i in items)):
+            last_retry = int(match[1])
+            continue
+        raise ValueError("QC_AGENT_INCOMPLETE_TURN")
     if any(item["type"] not in ("agent_message", "reasoning") for item in items):
         raise ValueError("QC_AGENT_UNEXPECTED_TOOL")
     final = [i["text"] for i in items if i["type"] == "agent_message"
