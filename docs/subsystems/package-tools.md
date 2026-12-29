@@ -1,13 +1,12 @@
 # 子系统：队列与闭环工具（package-tools）
 
-- 活跃代码：`packages/video-v1.6.0/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
+- 活跃代码：`packages/video-v1.7.0/{batch_worker.py, closed_loop.py, tools/*.py, tools/workflow/, tools/queueing/, tools/acceptance/, scripts/}`；两份历史 PowerShell 入口仅为退役提示。
 
 ## 1. Windows 整体脚本与队列
 
-- 手动或定时执行整个项目：`scripts/run_pipeline.ps1`；`tools/workflow/scheduled.py` 读取本地队列，限制每条任务的重试并保存每轮记录。安装定时任务使用 `scripts/install_pipeline_task.ps1`，不运行安装脚本就不会注册。完整参数见 [Windows 脚本运行](../windows-pipeline.md)。
-- 内部批次执行入口：`python -m tools.batch_dispatch run --queue <queue.json>`；制作进程须经账户级准入。另一轮正在运行时新入口明确返回可重试的忙碌状态；旧异步提交文件保留待核对，不自动重放。同产品先完成公共准备，等待缓存不占制作池；已有草稿 QC 优先，其次就绪制作，再准备新产品。同级 FIFO。
-- 按阶段恢复：`python -m tools.batch_dispatch resume --queue <queue.json> --record-id <id> --stage qc|build|material`。QC 只补未完成批次，不重做 TTS、选镜或建稿；独立 PASS 后才进入既有交付闸门。
-- 每轮清空 `batch_dispatch_progress.jsonl`；完整观察保留在 `dispatch_runs/`。用 `python -m tools.throughput_calibration --run <run.json>` 比较真实批次，不清生产缓存或额外调用模型。只有已确认账户容量才使用 `--confirmed-account-capacity 40` / `80`。
+- 纸品与卫品新单从 `scripts/run_grouped.ps1` 进入 `tools/workflow/grouped.py`，独立进程按资源槽运行 `group_worker.py`。定时和恢复沿用同一入口。安装定时任务使用 `scripts/install_pipeline_task.ps1`，不运行安装脚本就不会注册。完整参数见 [Windows 脚本运行](../windows-pipeline.md)。
+- 续跑时在原参数上加 `-RecordId`。系统核对冻结凭据，选择继续质检或交付。
+- 每轮追加 `batch_dispatch_progress.jsonl`；完整观察保留在 `dispatch_runs/`。用 `python -m tools.throughput_calibration --run <run.json>` 比较真实批次，不清生产缓存或额外调用模型。只有已确认账户容量才使用 `--confirmed-account-capacity 40` / `80`。
 - 工作根：`work/batch_queue.json`（记录列表）；每条任务落 `work/<record_id>/`
 - `done.json` 为权威终态收据；历史 start 事件/活跃进程都会被它覆盖
 - 环境变量控制：
@@ -37,15 +36,19 @@
 
 ## 4. 已退役的 Windows 入口
 
-`run_task.template.ps1`（JyRun）与 `jy_poll.ps1`（JyPoll）不再执行任务，调用即非零退出并提示迁移。它们不读取凭据、创建任务目录、挂载 NAS、调用 worker 或发送通知。
+单条恢复沿用原队列和工作目录，运行 pwsh -NoProfile -File scripts/run_grouped.ps1 -RecordId <record>。
 
-单条正式任务使用 `scripts/run_pipeline.ps1 -RecordId <id>`，批量和定时任务使用同一入口；manifest CLI 是底层建稿/诊断入口。此改动不自动开启队列，不修改宿主计划任务，也不替换已经生成并使用中的生产脚本。
+机器人单条正式任务使用 `scripts/run_grouped.ps1 -RecordId <id>`，批量省略记录号；manifest CLI 是底层建稿/诊断入口。此改动不自动开启队列，不修改宿主计划任务，也不替换已经生成并使用中的生产脚本。
 
 ## 5. 测试
-- `packages/video-v1.6.0/tests/`：包级测试（评估/队列/守卫/索引）
+- `packages/video-v1.7.0/tests/`：包级测试（评估/队列/守卫/索引）
 - `test_task_control.py` 与 `test_visual_qc_delivery_contract.py` 检查任务锁、续验和分发。
 
 ## 6. 运行时服务边界
 
 - 独立复核使用当前成稿。历史报告不能代替新稿的画面证据。
 - worker 的纯输入、失败分类、任务选择与并行互斥合同位于 `tools/queueing/contracts.py`，调度和执行继续从正式 dispatcher 进入。
+
+## 纸品和卫品的新单
+
+纸品与卫品 Bot 共用 [查表剪辑入口](../../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](../adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

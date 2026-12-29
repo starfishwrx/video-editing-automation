@@ -1,0 +1,32 @@
+{
+  "name": "doubao-jianying-skill-pack",
+  "version": "v1.7.0",
+  "version_policy": {
+    "major": "incompatible release +1",
+    "minor": "daily feature iteration +1",
+    "patch": "bug fix +1"
+  },
+  "components": [
+    "jianying-editor",
+    "doubao-jianying-orchestrator",
+    "weipin-video-editing"
+  ],
+  "runtime": "windows",
+  "entrypoint": "scripts/run_grouped.ps1",
+  "maintenance_entrypoints": {
+    "draft_delivery": "python -m tools.draft_delivery",
+    "release_package": "python -m tools.release_package",
+    "headless_runtime": "python -m tools.headless_runtime check"
+  },
+  "maintenance_skill": "doubao-jianying-orchestrator/references/validated_fix_to_release.md",
+  "production_defaults": {
+    "draft_backend": "headless",
+    "empty_bgm": "auto",
+    "scheduled_entrypoint": "scripts/run_grouped.ps1"
+  },
+  "bot_entrypoint": "uv run --locked python -m tools.catalog_bot",
+  "bot_categories": [
+    "zhipin",
+    "weipin"
+  ]
+}

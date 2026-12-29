@@ -29,7 +29,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 在活包根执行（必须用 uv）：
 
 ```powershell
-cd packages/video-v1.6.0
+cd packages/video-v1.7.0
 uv sync --frozen
 uv run --frozen python -X utf8 -m unittest discover -s tests -q
 uv run --frozen python -X utf8 -m unittest discover -s doubao-jianying-orchestrator/tests -q
@@ -77,7 +77,7 @@ uv run --frozen python -X utf8 -m tools.check_architecture
 ## 3. 发版验收（合包命令）
 
 ```powershell
-cd packages/video-v1.6.0
+cd packages/video-v1.7.0
 uv run --frozen python -X utf8 -m tools.release_package build --output $releaseOutput --checks full
 ```
 
@@ -131,3 +131,7 @@ uv run --frozen python -X utf8 -m tools.release_package build --output $releaseO
 先按用例计时并统计外部调用，再调整夹具。假字节媒体的逻辑测试不得反复尝试真实解码；只隔离无关识别适配器，重复窗修复、最终组装和门禁断言继续真实执行。需要固定宿主的纯逻辑用例显式使用 `offline_host` 装饰器，不全局 mock subprocess，专门的环境探测和资源策略测试保持独立。
 
 架构故障注入用最小合法图，真实整树至少完整扫描一次；真实抽帧覆盖继续包含带音轨 CFR、VFR、非零 PTS、像素对照与单次批量解码。移除源码字符串/文档数字/退役文件布局断言时，核对仍有实际副作用与拒绝行为覆盖。性能对比使用同机、同工具、同计时口径，披露负载波动及未测 CI 等限制。
+
+## 纸品和卫品的新单
+
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

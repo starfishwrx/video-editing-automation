@@ -1,22 +1,24 @@
 # RFC — 架构与关键设计决策
 
+按 [ADR 0028](adr/0028-terra-review.md) 将纸卫新稿的制作、媒体准备与独立审片分开限流。
+
 本文记录已经定案、后续 agent 不应重新争论的边界。实现细节见 `docs/architecture.md` 与 `docs/subsystems/`；决策背景、状态及证据见 [ADR 索引](adr/README.md)。
 
 ## 1. 仓库形态
 
-Windows 调度使用同一监督进程管理制作与交付两个执行池。交付按已经通过的冻结版本继续，见 [ADR 0022](adr/0022-parallel-editing-delivery.md)。
+纸品和卫品新单按 [ADR 0023](adr/0023-grouped-bot-entry.md) 分组。原 Windows 定时调度使用同一监督进程管理制作与交付两个执行池。交付按已经通过的冻结版本继续，见 [ADR 0022](adr/0022-parallel-editing-delivery.md)。
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
 | 包布局 | 工作树只保留当前维护包；旧包和索引实验留在 Git 历史 | 减少重复源码，历史内容可按固定提交恢复到独立目录，见 [ADR 0018](adr/0018-historical-package-archive.md) |
-| 活代码目录名 | `packages/video-v1.6.0/` | 目录对齐当前维护版，包内 `VERSION` 供工具读取，见 [ADR 0001](adr/0001-runtime-identity.md) |
+| 活代码目录名 | `packages/video-v1.7.0/` | 目录对齐当前维护版，包内 `VERSION` 供工具读取，见 [ADR 0001](adr/0001-runtime-identity.md) |
 | 真实版本 | 只读 `VERSION` / `release-manifest.json` | 禁止在提示词或代码里手写版本号做等值闸门 |
 | 生产真相 | 部署机器的 `ACTIVE_VIDEO_RUNTIME.json` + 实际安装文件 | 候选 worktree ≠ 已部署 |
 | 开发入口 | 干净 worktree 跟踪 `origin/main` | 勿把带大量未提交覆盖的 fork 检出当主树 |
 
 ## 2. 端到端流水线
 
-按 [ADR 0020](adr/0020-sentence-cut-plan.md) 执行。剪辑助手用同款历史信息和指定片段核对口播，填写[逐句选镜清单](../packages/video-v1.6.0/doubao-jianying-orchestrator/references/edit_plan.md)。队列接收 `catalog_draft.plan` 或已定剪的正式时间线。新单缺清单就停在该记录。
+按 [ADR 0020](adr/0020-sentence-cut-plan.md) 执行。剪辑助手用同款历史信息和指定片段核对口播，填写[逐句选镜清单](../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)。队列接收 `catalog_draft.plan` 或已定剪的正式时间线。新单缺清单就停在该记录。
 
 ```
 订单与逐句原片窗口 → scheduled / batch_dispatch 校验清单与环境
@@ -27,7 +29,7 @@ Windows 调度使用同一监督进程管理制作与交付两个执行池。交
   → 正式工程通过四项验收后按订单交付，预览保留在本机
 ```
 
-成稿复核使用千问直连 `qwen3.8-flash`。商品目录只作路径边界，不作为素材清单。无论首次运行、纠错还是恢复，都不枚举商品目录。单片诊断只接受一条明确指定的文件。通用客户端配置和历史证据说明见[模型说明](model-and-vision.md)。
+仅未绑定且明确标记纸品或卫品的新单默认由独立 Codex 子代理主审，其他品类保留原质检，同一资源目录内按稿串行审片，按 [ADR 0026](adr/0026-independent-cut-agent.md) 重放证据。历史合同由分组入口按 [ADR 0027](adr/0027-frozen-runtime-routing.md) 固定原包。商品目录只作路径边界，不作为素材清单。无论首次运行、纠错还是恢复，都不枚举商品目录。单片诊断只接受一条明确指定的文件。通用客户端配置和历史证据说明见[模型说明](model-and-vision.md)。
 
 ## 3. Formal vs Preview
 
@@ -46,7 +48,7 @@ Windows 调度使用同一监督进程管理制作与交付两个执行池。交
 
 ## 5. 写稿与交付边界
 
-- 新单从 `scripts/run_pipeline.ps1` 进入。`tools/workflow/catalog_intake.py` 获取输入，`tools/acceptance/catalog_draft.py` 核对媒体和剪口，按完整原片写工程。
+- 机器人新单从 `scripts/run_grouped.ps1` 进入。`tools/workflow/catalog_intake.py` 获取输入，`tools/acceptance/catalog_draft.py` 核对媒体和剪口，按完整原片写工程。
 - 缺配音、输入无效或成稿验收失败时保留失败阶段及原因。已有稿件可继续质检和分发。需要换镜时修订原计划，原版工程和原判留存。
 - 当前输入、运行环境、工程与独立复核均须通过。授权交付后核对远端引用和表格状态。
 
@@ -69,7 +71,7 @@ Windows 调度使用同一监督进程管理制作与交付两个执行池。交
 | `docs/subsystems/*` | 模块级实现合同 |
 | 包内 `references/*` | 运行时合同、交付恢复、质量课 |
 
-子系统文档里的代码路径一律指向 `packages/video-v1.6.0/...`；若标题仍写历史版本号，以 `VERSION` 为准。
+子系统文档里的代码路径一律指向 `packages/video-v1.7.0/...`；若标题仍写历史版本号，以 `VERSION` 为准。
 
 ## 8. Windows 脚本运行与迁移
 
@@ -94,10 +96,22 @@ Windows 调度使用同一监督进程管理制作与交付两个执行池。交
 
 卫品查表质检按口播要求核对相应部位、动作和结果。普通动作按相邻句连看，吸收与反渗实验按阶段复看，并核对结果出现在哪一句。[卫品验收决策](adr/0005-writing-qc.md)
 
-千问决策模型在显式复检时读取 Flash 已核验的实际剪辑片段，按句和实验阶段返回独立判断，作为本地对照记录。正式验收使用 Flash 的成稿证据。[复检入口](windows-pipeline.md#千问决策模型复检)
+千问决策模型在显式复检时读取 Flash 已核验的实际剪辑片段，按句和实验阶段返回独立判断，作为本地对照记录。该对照仅适用于旧版 Flash 报告，不授权正式交付。[复检入口](windows-pipeline.md#千问决策模型复检)
 
 开发按模块定向检查，独立审阅收敛后对最终代码全量一次；发版在干净解压候选完成该轮，安装仅验证必要执行面。CI 两套完整 discover 并行并以稳定检查名失败关闭聚合，PR/main/手动均保留全量。详见 [ADR 0011](adr/0011-layered-offline-validation.md)。
 
 ## 纸品与卫品共用的生产入口（2026-12-14）
 
 [按商品选择剪辑规则](adr/0019-editing-skills-by-category.md)，两类任务共用 Windows 队列、配音、建稿、独立质检和交付。纸品句间验收按 [0010](adr/0010-final-narration-gate.md) 的最新决定执行。仅后台建稿由[同一个后端选择函数](adr/0005-writing-qc.md)负责预检和写稿。恢复沿用[原任务及其预算](adr/0009-frozen-input-recovery.md)。
+
+## 剪辑反馈学习
+
+[ADR 0024](adr/0024-material-learning.md) 在清单前增加独立候选检索与配对验证，保留正式入口和逐句质检。
+
+## 统一装机与启动
+
+按 [ADR 0025](adr/0025-one-runtime.md) 统一分组启动。仅使用已核对的整包版本，禁止为回退保留另一套可执行旧入口。
+
+## 纸品和卫品的新单
+
+纸品与卫品 Bot 共用 [查表剪辑入口](../packages/video-v1.7.0/tools/catalog_bot/README.md)。在安装包根执行 `uv run --locked python -m tools.catalog_bot --help`。先核单、锁定批次、查同款素材表，助手逐句选镜，程序分组建稿，独立 Codex 子代理逐句审片。先执行本地核验，再按授权逐单交付。分组脚本继续服务已有队列和历史工单。 见 [ADR 0029](adr/0029-catalog-bot.md)。验收覆盖跨商品拒绝、指定句返修、独立审片失败、旧单防重、历史包完整性与回填读回。

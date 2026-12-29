@@ -1,5 +1,7 @@
 # 0005 原生写稿、兼容回退与独立 QC
 
+2026-12-28 部分替代。新单内容主审改用 [0026 独立子代理](0026-independent-cut-agent.md)。下方 Flash 主审及固定组描述保留给已冻结的旧运行。原有实播取证、技术校验与交付要求继续有效。
+
 - 状态：2026-12-21 更新，见 [0021](0021-retire-automatic-selection.md)。新稿使用逐句清单或已定时间线建稿。原有正式验收条件继续生效。
 - 原决定日期：默认无头与自动选曲的确切日期未确认；兼容回退记录于 2026-11-06。
 - 补记日期：2026-11-09
@@ -33,13 +35,13 @@
 
 ### 2026-12-04 卫品按口播部位和相邻动作验收
 
-已采纳。单独复看一句容易把抚摸外袋当作触摸内面，也容易漏掉相邻两句重播同一动作。卫品选镜和质检共用部位与动作要求。普通动作可跨两三句衔接，质检按主轨的实际速度连看，并核对每句对应的画面。实验末句可用前文辨认被提起的同一张纸，干爽结果须在目标句中看清。增加的组内复核会读取对应的实际剪辑片段，修剪后重新核对受影响的证据。[卫品查表验收与回归](../../packages/video-v1.6.0/tests/test_catalog_cut_qc.py)
+已采纳。单独复看一句容易把抚摸外袋当作触摸内面，也容易漏掉相邻两句重播同一动作。卫品选镜和质检共用部位与动作要求。普通动作可跨两三句衔接，质检按主轨的实际速度连看，并核对每句对应的画面。实验末句可用前文辨认被提起的同一张纸，干爽结果须在目标句中看清。增加的组内复核会读取对应的实际剪辑片段，修剪后重新核对受影响的证据。[卫品查表验收与回归](../../packages/video-v1.7.0/tests/test_catalog_cut_qc.py)
 
 兼顾自动化和明确的媒体兼容问题，拒绝继承与输入绑定限制重复误选和旧证据误用；交付读回与编辑恢复保护避免复制成功却打不开或覆盖后续编辑。代价是维护外置后端及有限旧后端兼容、持久拒绝状态和额外交付副本，并始终完成同样的最终验收。回退、复制和恢复本身不证明视觉质量。
 
 ## 证据
 
-[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.6.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.6.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
+[RFC](../rfc.md)、[正式复盘](../plans/20261106-weipin-formal-retro.md)、[写稿引擎](https://github.com/starfishwrx/video-editing-automation/blob/f6cf2cef219867c819351f9184274507f082b28b/packages/video-v1.7.0/doubao-jianying-orchestrator/orchestrator/application/engine.py)、[QC 合同](../../packages/video-v1.7.0/doubao-jianying-orchestrator/orchestrator/visual_qc_contract.py)、[拒镜及交付合同](../subsystems/package-tools.md)、[实验组修复](../production-playback.md)、[交付与生成版恢复](../../packages/video-v1.7.0/doubao-jianying-orchestrator/references/draft_delivery_and_recovery.md)。新增边界是对现有合同的补记，未确认的历史日期不补造。
 
 ## 2026-12-14 补充 · 仅后台建稿（已采纳）
 

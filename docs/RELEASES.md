@@ -1,6 +1,10 @@
 # Release archive notes
 
-The current worktree retains only the maintained `packages/video-v1.6.0/` source. Historical `video-v1.4.0`, `video-v1.5.0`, `video-v1.5.1`, `video-v1.5.2`, `video-v1.5.4` and `video-v1.5.5` package trees remain in commit `6e62033d65798fd1db1e704c141c7bfab7c90df3`; [restore them to a separate directory](release-process.md#恢复历史源码到独立目录). Existing files in `releases/` are unchanged. The records below describe their respective historical states, not currently present worktree paths or deployed versions.
+The current worktree retains only the maintained `packages/video-v1.7.0/` source. Historical `video-v1.4.0`, `video-v1.5.0`, `video-v1.5.1`, `video-v1.5.2`, `video-v1.5.4` and `video-v1.5.5` package trees remain in commit `6e62033d65798fd1db1e704c141c7bfab7c90df3`; [restore them to a separate directory](release-process.md#恢复历史源码到独立目录). Existing files in `releases/` are unchanged. The records below describe their respective historical states, not currently present worktree paths or deployed versions.
+
+## 1.7.0
+
+纸品与卫品统一查表、逐句选镜、按批锁包、独立子代理审片和定向修改。新 Bot 走 uv run --locked python -m tools.catalog_bot。旧单按原登记恢复，保留原质检结论。历史版本 1.6.0 的 GitHub 基线可在 e08e1a1 查阅。
 
 ## 1.6.0 feature-branch candidate
 
