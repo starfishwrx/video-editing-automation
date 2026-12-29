@@ -1,12 +1,14 @@
 # 查表剪辑 Bot 入口
 
-纸品使用 `category: zhipin`，卫品使用 `category: weipin`。每单由剪辑助手查同款素材表、看候选画面、逐句指定镜头与时间窗，再交给程序配音、建稿和独立子代理质检。两种品类共用一套命令，同批可以混合。缺少匹配素材时停下该单，不进行原片库自动选镜。
+纸品和卫品共用独立轻量审片。只查卖点对应、大量相似动作、动作截断、同场吸水实验的三阶段连续性、画面与口播时长。按口播意思判断，几倍吸收力配吸水实验即可。没有精确包数镜头时，同款多包、整箱或堆放均可表达量感。无法数清不退稿，明确矛盾才指出。
+
+纸品用 zhipin，卫品用 weipin。由剪辑助手查同款素材表、复看候选窗口和逐句选镜。
 
 在安装包根目录使用 PowerShell 7。默认读取 `work/config.local.ps1`。临时需要其他配置时使用 `--config` 指定绝对路径。凭据由本机配置或环境变量提供，不写入订单、素材表或仓库。各批状态、运行包快照及锁默认保存在安装包的 `local/catalog-bot/`。同一主机的批次共用生产订单登记和资源槽位。
 
 ## 订单
 
-准备一个 JSON 数组，每单一项。保留订单原始脚本和配音要求，指定唯一 `record_id` 与真实 `lark_table_id`。`product`、`sku` 和 `material_dir` 用来限制素材归属，`material_dir` 为商品素材的绝对路径。仅本地预览使用 `preview`，经授权正式交付使用 `formal`。本例需替换为实际数据。
+订单为 JSON 数组，按真实任务和同一商品规格填写。预览单使用 preview，只有已明确授权正式交付的新单才使用 formal。历史订单不改模式，不重投。
 
 ```json
 [
@@ -48,7 +50,7 @@ uv run --locked python -m tools.catalog_bot status $batch
 ]
 ```
 
-## 预演、建稿和交付
+## 预演和本地建稿
 
 ```powershell
 $rid = '<record_id>'
@@ -57,19 +59,16 @@ uv run --locked python -m tools.catalog_bot local $batch --record $rid
 uv run --locked python -m tools.catalog_bot status $batch --record $rid
 ```
 
-`check` 执行真实分组入口的预演，只返回计划阶段，不建稿、不证明画面合格。`local` 先预演，再建本地稿并使用独立子代理复核实际裁片。各步骤可重复 `--record` 来选择多个已备好的订单。省略时处理该批所有订单，缺少选镜清单的订单不能直接开跑。
+先用 check 预演。local 生成本地草稿并自动审片，status 给出当前稿结果。FAIL 时只修问题句和关联的完整实验，保留原文、配音和其他镜头，用 local --repair 加句序号复核。UNCERTIFIED 表示未完成审片，保留现稿，排查后用原单续验。仅用户授权的 formal 单在本稿 PASS 并进入 delivery 后可显式执行 ship。preview 单不发货，历史判定与暂停状态不变。
 
-返修先看 `status` 指向的实际质检回执和问题句。只修改需要返修及必要联动句的 `picks`，保留其他镜头和音轨。句号为从 1 开始的整数。
+常规审片只开启一个只读 Codex 会话，请求 gpt-6.1-terra。先按当前草稿渲染带声预览，提交顺序帧图和口播时间，不交选镜理由。按时间轴核实配音与画面覆盖，允许 0.25 秒内的自然偏差。只有关键动作在抽帧中看不清，才补看相应片段一次。服务不可用、超时、返回异常或预览无法还原效果时均不签发通过。
+
+查看 status 返回的 issues、report、seconds 和 review_calls。审片计时包括代理预览、取帧和模型调用。等待队列、建稿及工程完整性检查另计。收到 FAIL 时，按问题中的 lines、observed、repair 定向处理。技术故障时看 qc_reason，不要重投或清空原判。
+
+定点修改 picks 时保留其余句和音轨。
 
 ```powershell
 uv run --locked python -m tools.catalog_bot local $batch --record $rid --repair 4 5
 ```
 
-正式订单、本地独立质检通过且进入交付阶段后，继续同一原单交付。预览单不能使用 `ship`。分发后回读实际草稿及素材引用、飞书草稿链接、任务状态和成片状态。
-
-```powershell
-uv run --locked python -m tools.catalog_bot ship $batch --record $rid
-uv run --locked python -m tools.catalog_bot status $batch --record $rid
-```
-
-预演或隔离验证可通过 `--host`、`--state-dir` 和 `--config` 显式指定独立位置。正式接续必须使用初始化时同一批次目录、宿主、状态目录和配置路径，原包及原登记缺失时保留现场排查。
+正式交付前核对授权、当前订单及本次草稿。发货命令为 `uv run --locked python -m tools.catalog_bot ship $batch --record $rid`，完成后读回实际分发和表格回执。历史交付记录只用于查询和防重。

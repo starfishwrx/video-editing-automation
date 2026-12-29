@@ -58,20 +58,13 @@ class RouteTests(unittest.TestCase):
         self.cfg["packages"][self.key] = dict(archive=str(path), engine="grouped",
                                               archive_sha256=routes.evaluation.file_hash(path))
         route = self.route()
-        mounted = []
-        def local(entry, task, work):
-            mounted.append(entry["root"])
-            self.assertTrue((mounted[-1] / "release-manifest.json").is_file())
-            return "ok"
-        with patch.object(routes, "_invoke", side_effect=local):
-            self.assertEqual(routes.run(route, self.task, self.work), "ok")
-            self.assertFalse(mounted[-1].exists())
-            path.write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "BOUND_ARCHIVE_DRIFT"):
-                routes.run(route, self.task, self.work)
-            self.order["state"] = "hold"
-            self.assertEqual(self.route(), {"skip": "BOUND_ORDER_ON_HOLD"})
-            self.assertEqual(len(mounted), 1)
+        with self.assertRaisesRegex(ValueError, "QC_MODULE_REMOVED"):
+            routes.run(route, self.task, self.work)
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "BOUND_ARCHIVE_DRIFT"):
+            self.route()
+        self.order["state"] = "hold"
+        self.assertEqual(self.route(), {"skip": "BOUND_ORDER_ON_HOLD"})
 
     def test_cold_package_does_not_extract_outside_temporary_directory(self):
         import zipfile

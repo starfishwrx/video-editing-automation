@@ -23,7 +23,6 @@ if str(SKILL) not in sys.path:
 from orchestrator.file_safety import atomic_write_text, file_lock
 from orchestrator.runtime_policy import RuntimePolicy, load_policy
 from orchestrator.proc_slots import slot
-from orchestrator.visual_qc_contract import report_status, report_matches_draft
 from tools import edit_plan
 from tools.queueing.contracts import meeting_bgm_spec, task_runtime_overrides
 
@@ -45,28 +44,16 @@ def _read(path: Path) -> dict:
 
 
 def formal_delivery_count(receipt: dict, task: dict | None = None) -> int:
-    if receipt.get("distribution_status") != "SHIPPED_VERIFIED":
+    # Historical verified deliveries remain recognizable for duplicate prevention.
+    # This count is never authorization for another shipment.
+    if (receipt.get("distribution_status") != "SHIPPED_VERIFIED"
+            or receipt.get("status") != "OK" or receipt.get("terminal_state") != "DELIVERED"):
         return 0
-    passed = set()
-    for row in receipt.get("qc_reports", []):
-        if not isinstance(row, dict) or row.get("status") != "PASS" or not row.get("report"):
-            continue
-        report = _read(Path(row["report"]))
-        if task and "catalog_draft" in task:
-            from tools.workflow import catalog_intake
-            draft = Path(str(report.get("draft") or ""))
-            passed_report = bool(report.get("draft")) and catalog_intake.qc_status(
-                report, draft=draft, task=task, report_dir=Path(row["report"]).parent) == "PASS"
-        else:
-            passed_report = (report_status(report) == "PASS" and report.get("draft")
-                             and report_matches_draft(report, Path(report["draft"])))
-        if passed_report:
-            passed.add(str(row.get("draft")))
     delivered = {str(row.get("draft_name")) for row in receipt.get("distribution_receipts", [])
                  if isinstance(row, dict) and row.get("draft_name")
                  and row.get("status") == "VERIFIED" and row.get("nas_target")
                  and row.get("shared_media_references_verified") is True}
-    return len(passed & delivered & {str(name) for name in receipt.get("drafts", [])})
+    return len(delivered & {str(name) for name in receipt.get("drafts", [])})
 
 
 def _qc_pending(task: dict, work: Path) -> bool:
@@ -74,28 +61,8 @@ def _qc_pending(task: dict, work: Path) -> bool:
     if "catalog_draft" in task and not (directory / "eval" / "active_contract.json").is_file():
         return False
     done = _read(directory / "done.json")
-    if done.get("resume_stage") == "qc":
-        return True
-    if done.get("drafts"):
-        reports = {row.get("draft"): row for row in done.get("qc_reports", []) if isinstance(row, dict)}
-        for name in done["drafts"]:
-            row = reports.get(name) or {}
-            report = _read(Path(row["report"])) if row.get("report") else {}
-            if "catalog_draft" in task:
-                from tools.workflow import catalog_intake
-                current = (catalog_intake.qc_status(report, draft=Path(report["draft"]), task=task,
-                            report_dir=Path(row["report"]).parent)
-                           if report.get("draft") and row.get("report") else "UNCERTIFIED")
-            else:
-                current = (report_status(report) if report.get("draft") and
-                           report_matches_draft(report, Path(report["draft"])) else "UNCERTIFIED")
-            if row.get("status") != "PASS" or current != "PASS":
-                return True
-    if any(row.get("status") not in {"PASS", "PASS_WITH_GAPS", "PASS_WITH_DEGRADED"}
-           for row in done.get("qc_reports", []) if isinstance(row, dict)):
-        return bool(done.get("drafts"))
-    return any(_read(path).get("resume_stage") == "qc"
-               for path in (work / task["record_id"] / "report").glob("**/qc_stage.json"))
+    # Preserve existing drafts rather than rebuilding them or interpreting old QC.
+    return done.get("resume_stage") == "qc" or bool(done.get("drafts"))
 
 
 def _child_env(policy_file: Path, policy: RuntimePolicy, task: dict | None = None) -> dict:
@@ -167,28 +134,22 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
     manifest["delivery_mode"] = requested_mode(task)
     manifest["bgm"] = task.get("bgm")
     facts = runtime_facts(manifest)
-    error = facts.get("vision_configuration_error")
-    from tools.acceptance import catalog_cut_qc
-    agent_qc = "catalog_draft" in task and catalog_cut_qc.reviewer(task) == "agent"
-    if error and not agent_qc:
-        return {"ready": False, "reason": error, "runtime": facts}
     if "catalog_draft" in task:
-        facts["content_qc"] = catalog_cut_qc.selected_schema(task)
+        from tools.acceptance.delivery_gate import supported_task
+        facts["content_qc"] = "lean_review" if supported_task(task) else "QC_MODULE_REMOVED"
     if environment_cache is None:
         base = environment_report(refresh=True)
     else:
         if "base" not in environment_cache:
             environment_cache["base"] = environment_report(refresh=True)
         base = environment_cache["base"]
-    report = _production_environment_report(base, manifest, require_vision=not agent_qc)
+    report = _production_environment_report(base, manifest, require_vision=False)
     selected_media = (report.get("draft_backend_check") or {}).get("media_tools") or base
     for name in ("ffmpeg", "ffprobe"):
         facts[name] = selected_media.get(name)
     if report.get("ready") and check_narration:
         try:
             if edit_plan.planned(task):
-                if not agent_qc:
-                    catalog_cut_qc._settings()
                 edit_plan.sources(task)
             elif "catalog_draft" in task:
                 from tools.workflow import catalog_intake
@@ -209,6 +170,13 @@ def _production_preflight(task: dict, *, environment_cache: dict | None = None,
 
 
 def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
+    from tools.acceptance import delivery_gate
+    if (stage not in {"build", "qc", "delivery"} or not isinstance(task.get("catalog_draft"), dict)
+            or (stage != "build" and not delivery_gate.supported_task(task))
+            or (stage == "delivery" and (env.get("CATALOG_BOT_STAGE") != "ship"
+                                         or delivery_gate.requested_mode(task) != "formal"))):
+        return {"record_id": task["record_id"], "stage": stage, "status": "BLOCKED",
+                "error": "REVIEW_OR_SHIP_NOT_AVAILABLE", "formal_deliveries": 0}
     env = dict(env, JY_FIRST_PASS_COHORT=str(task.get("_dispatch_first_pass_cohort") or ""),
                JY_FIRST_PASS_RECORD=task["record_id"])
     if task.get("_dispatch_history_root"):
@@ -228,14 +196,13 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     else:
         atomic_write_text(path, json.dumps(task, ensure_ascii=False, indent=2))
     env = dict(env, JY_WORK_ROOT=str(work))
-    defer = (stage != "delivery" and "catalog_draft" in task
-             and str(task.get("delivery_mode", "")).strip().lower() == "formal"
-             and env.get("JY_SKIP_SHIP", "").strip() != "1")
-    if defer:
-        # The worker persists the frozen draft and the verified QC report before exiting.
-        env["JY_SKIP_SHIP"] = "1"
     if stage != "delivery":
         env["JY_SKIP_SHIP"] = "1"
+    else:
+        done = _read(task_dir / "done.json")
+        if not done.get("run_id") or done.get("resume_stage") != "delivery":
+            raise ValueError("DELIVERY_HANDOFF_CHANGED")
+        env["JY_DISPATCH_DELIVERY_RUN"] = done["run_id"]
     proc = subprocess.run([sys.executable, "-m", "tools.workflow.group_worker",
         str(path), stage], cwd=str(ROOT), env=env,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -243,17 +210,10 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
     log = "dispatch_delivery.log" if stage == "delivery" else "dispatch_worker.log"
     atomic_write_text(task_dir / log, (proc.stdout or "") + "\n" + (proc.stderr or ""))
     receipt = _read(task_dir / "done.json")
-    handoff = (defer and proc.returncode == 0 and receipt.get("record_id") == task["record_id"]
-               and receipt.get("status") == "PREVIEW_READY"
-               and receipt.get("terminal_state") == "QC_READY_FOR_DELIVERY"
-               and receipt.get("resume_stage") == "delivery" and receipt.get("run_id")
-               and receipt.get("qc_reports") and all(isinstance(r, dict) and r.get("status") == "PASS"
-                                                      for r in receipt["qc_reports"]))
     deliveries = max(0, formal_delivery_count(receipt, task) - prior_deliveries) if proc.returncode == 0 else 0
     preflight_only = (receipt.get("status") == "ERROR" and any(
         isinstance(row, dict) and row.get("preflight_only") is True for row in receipt.get("failures") or []))
     return {"record_id": task["record_id"], "stage": stage, "rc": proc.returncode,
-            **({"delivery_run_id": receipt["run_id"]} if handoff else {}),
             "formal_deliveries": deliveries, "verified_draft_deliveries": deliveries,
             "delivery_metric": "verified_draft_deliveries", "final_mp4_deliveries": None,
             "preflight_only": preflight_only, "retryable": receipt.get("retryable"),
@@ -263,23 +223,9 @@ def run_task(task: dict, stage: str, env: dict, work: Path) -> dict:
 
 
 def _deliver(runner, task, env, work, production, queued_at):
-    """Continue a passed formal job in its original budget and emit one final result."""
-    started = time.monotonic()
-    try:
-        if time.time() >= float(env["JY_TASK_DEADLINE_EPOCH"]):
-            raise TimeoutError("DELIVERY_QUEUE_DEADLINE_EXCEEDED")
-        outcome = runner(task, "delivery", env, work)
-    except Exception as exc:
-        outcome = {"record_id": task["record_id"], "stage": "delivery", "status": "ERROR",
-                   "error": str(exc), "retryable": True, "resume_stage": "delivery",
-                   "formal_deliveries": 0, "verified_draft_deliveries": 0, "rc": 1}
-    ended = time.monotonic()
-    result = {**production, **outcome, "stage": production["stage"], "final_stage": "delivery",
-              "production_elapsed_s": production["elapsed_s"],
-              "delivery_queue_wait_s": started - queued_at, "delivery_elapsed_s": ended - started,
-              "elapsed_s": production["elapsed_s"] + ended - queued_at}
-    result.pop("delivery_run_id", None)
-    return result
+    """Block delivery until a new quality module is explicitly integrated."""
+    return {**production, "status": "BLOCKED", "error": "QC_MODULE_REMOVED",
+            "formal_deliveries": 0, "verified_draft_deliveries": 0}
 
 
 def submit(tasks: list[dict], *, work: Path, policy: RuntimePolicy,
@@ -375,9 +321,15 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
     pending = [(task, initial_stage(task)) for task in unique]
     pending.sort(key=lambda job: 0 if job[1] == "qc" else 1)
     if dry_run:
+        from tools.acceptance import delivery_gate
         return invalid + [{"record_id": task["record_id"], "stage": stage, **(
                     {"status": "BLOCKED", "error": "EDIT_PLAN_REQUIRED"}
-                    if stage == "build" and "catalog_draft" not in task else {})} for task, stage in pending]
+                    if not isinstance(task.get("catalog_draft"), dict) else
+                    {"status": "BLOCKED", "error": "REVIEW_SCOPE_UNSUPPORTED"}
+                    if stage != "build" and not delivery_gate.supported_task(task) else
+                    {"status": "BLOCKED", "error": "EXPLICIT_SHIP_REQUIRED"}
+                    if stage == "delivery" and os.environ.get("CATALOG_BOT_STAGE") != "ship" else {})}
+                    for task, stage in pending]
     work.mkdir(parents=True, exist_ok=True)
     policy_file = work / "batch_dispatch_policy.json"
     with _supervisor(policy) as owner:
@@ -491,6 +443,15 @@ def dispatch(tasks: list[dict], *, work: Path, policy: RuntimePolicy | None = No
                             record({"record_id": task["record_id"], "status": "ALREADY_DELIVERED",
                                     "stage": "complete", "formal_deliveries": 0})
                             continue
+                    from tools.acceptance import delivery_gate
+                    if (not isinstance(task.get("catalog_draft"), dict) or
+                            (stage != "build" and not delivery_gate.supported_task(task)) or
+                            (stage == "delivery" and (os.environ.get("CATALOG_BOT_STAGE") != "ship"
+                             or delivery_gate.requested_mode(task) != "formal"))):
+                        pending.remove((task, stage))
+                        record({"record_id": task["record_id"], "stage": stage, "status": "BLOCKED",
+                                "error": "REVIEW_OR_SHIP_NOT_AVAILABLE", "retryable": False, "formal_deliveries": 0})
+                        continue
                     if stage == "build" and "catalog_draft" not in task:
                         pending.remove((task, stage))
                         record({"record_id": task["record_id"], "stage": "build", "status": "BLOCKED",

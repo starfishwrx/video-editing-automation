@@ -193,42 +193,5 @@ def resolve(package, task, work, root, identity):
 
 
 def run(route, task, work):
-    """Invoke exactly one pinned record, synchronously under the outer owner's locks."""
-    if "cold" in route:
-        with _mount(route["cold"]) as root:
-            target, _, entry = _inspect(root, route["cold"]["engine"], route["runtime"])
-            return _invoke(dict(route, root=target, entry=entry), task, work)
-    return _invoke(route, task, work)
-
-
-def _invoke(route, task, work):
-    root = route["root"]
-    env = os.environ.copy()
-    for name in ("JY_CATALOG_QC_REVIEWER", "JY_DISPATCH_DELIVERY_RUN", "JY_GROUP_DEFER",
-                 "JY_CONCURRENCY_POLICY_FILE", "JY_EVIDENCE_BATCH_ID", "JY_FIRST_PASS_RECORD",
-                 "JY_FIRST_PASS_COHORT", "JY_SHARED_ANALYSIS_FILE"):
-        env.pop(name, None)
-    env.update(PYTHONPATH=str(root), JY_SKILL_ROOT=str(root / "jianying-editor"),
-               JY_PIPE_ROOT=str(root), JY_EVAL_RUNTIME_ROOT=str(root),
-               JY_ORCHESTRATOR_ROOT=str(root / "doubao-jianying-orchestrator"),
-               PYTHONDONTWRITEBYTECODE="1", UV_PROJECT_ENVIRONMENT=sys.prefix)
-    with tempfile.TemporaryDirectory(prefix="bound-queue-") as tmp:
-        queue = Path(tmp) / "queue.json"
-        ledger._write(queue, {"tasks": [task]})
-        config = Path(tmp) / "inherited.ps1"
-        config.write_text("# Already loaded by the outer launcher.\n", encoding="utf-8")
-        cmd = ["uv", "run", "--locked", "--no-sync", "--", "pwsh", "-NoProfile",
-               "-NonInteractive", "-File", str(root / route["entry"]), "-ConfigPath", str(config),
-               "-PythonPath", sys.executable, "-WorkRoot", str(work), "-DraftRoot", env["JY_DRAFT_ROOT"],
-               "-QueuePath", str(queue), "-RecordId", task["record_id"]]
-        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True)
-    try:
-        summary = json.loads(proc.stdout.decode("utf-8-sig"))
-        row, = summary["tasks"]
-        if (row["record_id"] != task["record_id"] or summary.get("dry_run") is not False
-                or Path(summary["work_root"]).resolve() != work or proc.returncode != 0
-                or summary["status"] != "OK"):
-            raise ValueError
-    except (KeyError, TypeError, ValueError):
-        raise ValueError("BOUND_RUN_INCOMPLETE_CHECK_ORIGINAL_RECEIPT") from None
-    return row
+    """Historical packages may be inspected, but their retired QC must not execute."""
+    raise ValueError("QC_MODULE_REMOVED")

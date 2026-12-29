@@ -4,7 +4,7 @@ from pathlib import Path
 from ..domain.timeline import TimelineError, VideoLayout, SubtitleStyle
 from ..media.timeline_render import timeline_identity
 from ..media.caption_layout import layout_subtitle
-from ..quality.production_qc import check_production
+from ..quality.render_validation import validate_render
 
 
 def headless_plan(timeline, name, font_path, *, review_only=False):
@@ -68,8 +68,7 @@ def prepare_headless_export(timeline, *, render_dir, name, font_path, report_dir
     root = Path(report_dir).resolve()
     if root.exists():
         raise TimelineError("EXPORT_DESTINATION_EXISTS")
-    check = check_production(timeline, render_dir, ffmpeg=ffmpeg, ffprobe=ffprobe)
-    if check["structure_media"]["status"] != "PASS":
+    if validate_render(timeline, render_dir, ffmpeg=ffmpeg, ffprobe=ffprobe):
         raise TimelineError("EXPORT_RENDER_EVIDENCE_INVALID")
     root.mkdir(parents=True, exist_ok=False)
     (root / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -16,6 +16,12 @@ from tools.delivery_identity import tree_identity
 from acceptance_fixtures import make_acceptance, make_distribution, make_policy
 
 
+def current_eval_stub(*_args, **_kwargs):
+    return {"status": "PASS", "receipt_sha256": "fixture-current-review",
+            "criteria": [{"id": name, "status": "PASS"} for name in
+                         ("INPUT-IDENTITY", "RUNTIME-IDENTITY", "DRAFT-PACKAGE", "VISUAL-QC")]}
+
+
 class DeliveryTests(unittest.TestCase):
     def test_ship_can_use_an_attached_windows_share(self):
         ship = delivery.ship_module()
@@ -177,9 +183,10 @@ class DeliveryTests(unittest.TestCase):
             shutil.copytree(src, dst)
             return 1
         with patch.dict(ship.os.environ, {'JY_NAS_SHARE': str(share)}), \
+                patch('tools.acceptance.delivery_gate.authorize_source'), \
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=copy_to_nas), \
-                patch.object(sys, 'argv', ['ship', '--draft', str(staging)]), \
+                patch.object(sys, 'argv', ['ship', '--draft', str(staging), '--task-dir', str(self.base)]), \
                 patch('builtins.print') as output:
             self.assertEqual(ship.main(), 0)
         receipt = json.loads(output.call_args.args[0])
@@ -194,9 +201,10 @@ class DeliveryTests(unittest.TestCase):
         staging = self.base / 'staging' / self.source.name
         shutil.copytree(self.source, staging)
         with patch.dict(ship.os.environ, {'JY_NAS_SHARE': str(self.base / 'nas')}), \
+                patch('tools.acceptance.delivery_gate.authorize_source'), \
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=lambda a, b: (shutil.copytree(a, b), 1)[1]), \
-                patch.object(sys, 'argv', ['ship', '--draft', str(staging)]), \
+                patch.object(sys, 'argv', ['ship', '--draft', str(staging), '--task-dir', str(self.base)]), \
                 patch.object(delivery, 'verify_shared', side_effect=RuntimeError('literal failure')), \
                 patch('builtins.print'):
             self.assertEqual(ship.main(), 10)
@@ -218,12 +226,17 @@ class DeliveryTests(unittest.TestCase):
                    'source_output_sha256': worker.production_eval.output_identity([self.source])['sha256'],
                    'nas_target': str(target),
                    'transformed_tree_sha256': tree_identity(target)['sha256']}
-        n.write_json(task_dir / 'done.json', {**acceptance['done'], 'distribution_receipts': [receipt]})
+        n.write_json(task_dir / 'done.json', {**acceptance['done'], 'distribution_receipts': [receipt],
+            'record_id': 'resumed-fixture', 'run_id': 'fixture-run', 'resume_stage': 'delivery'})
         with patch.object(worker, 'DRAFTS', self.source.parent), \
                 patch.object(worker, 'CLOSED_LOOP_TOOL', delivery.PACKAGE_ROOT / 'tools' / 'closed_loop.py'), \
                 patch.object(worker, 'CLOSED_LOOP_POLICY', policy), \
                 patch.dict(worker.os.environ, {'JY_EVAL_MODE': 'observe',
-                    'JY_EVAL_RUNTIME_ROOT': str(acceptance['runtime_root'])}), \
+                    'JY_EVAL_RUNTIME_ROOT': str(acceptance['runtime_root']),
+                    'CATALOG_BOT_STAGE': 'ship', 'JY_DISPATCH_DELIVERY_RUN': 'fixture-run'}), \
+                patch('tools.acceptance.delivery_gate.supported_task', return_value=True), \
+                patch('tools.acceptance.delivery_gate.issues', return_value=[]), \
+                patch.object(worker, 'evaluate_task', side_effect=current_eval_stub), \
                 patch.object(worker, 'ship_one') as ship:
             result = worker.finalize_closed_loop(task_dir, acceptance['task'], [self.source.name], reports)
         self.assertEqual(result['reason'], 'DISTRIBUTION_MEDIA_REFERENCE_INVALID')
@@ -239,6 +252,8 @@ class DeliveryTests(unittest.TestCase):
                 task_dir.mkdir()
                 acceptance = make_acceptance(task_dir, self.source.parent, [self.source.name],
                     {"record_id": "delivery-fixture", "script": "Synthetic script"})
+                n.write_json(task_dir / 'done.json', {**acceptance['done'], 'record_id': 'delivery-fixture',
+                    'run_id': 'fixture-run', 'resume_stage': 'delivery'})
                 reports = acceptance['qc_reports']
                 receipt = {'draft_name': self.source.name, 'nas_target': 'verified-target'}
 
@@ -263,7 +278,11 @@ class DeliveryTests(unittest.TestCase):
                         patch.object(worker, 'CLOSED_LOOP_TOOL', tool), \
                         patch.object(worker, 'CLOSED_LOOP_POLICY', policy), \
                         patch.dict(worker.os.environ, {'JY_EVAL_MODE': 'observe',
-                            'JY_EVAL_RUNTIME_ROOT': str(acceptance['runtime_root'])}), \
+                            'JY_EVAL_RUNTIME_ROOT': str(acceptance['runtime_root']),
+                            'CATALOG_BOT_STAGE': 'ship', 'JY_DISPATCH_DELIVERY_RUN': 'fixture-run'}), \
+                        patch('tools.acceptance.delivery_gate.supported_task', return_value=True), \
+                        patch('tools.acceptance.delivery_gate.issues', return_value=[]), \
+                        patch.object(worker, 'evaluate_task', side_effect=current_eval_stub), \
                         patch.object(worker, 'ship_one', return_value={'rc': 0, 'receipt': receipt}) as ship, \
                         patch.object(worker.subprocess, 'run', side_effect=run):
                     result = worker.finalize_closed_loop(task_dir, acceptance['task'], [self.source.name], reports)
@@ -335,6 +354,7 @@ class DeliveryTests(unittest.TestCase):
                 code = ship.main()
             return subprocess.CompletedProcess(command, code, output.getvalue(), '')
         with patch.object(worker, 'SKILL', delivery.PACKAGE_ROOT / 'doubao-jianying-orchestrator'), \
+                patch('tools.acceptance.delivery_gate.authorize_source'), \
                 patch.dict(ship.os.environ, {'JY_NAS_SHARE': str(share)}), \
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=lambda a,b: (shutil.copytree(a,b),1)[1]), \
@@ -410,7 +430,8 @@ class DeliveryTests(unittest.TestCase):
         ship = delivery.ship_module()
         before = tree_identity(self.source)
         with patch.object(ship, 'PIPE_ROOT', self.base / 'partial-install'), \
-                patch.object(sys, 'argv', ['ship', '--draft', str(self.source)]), \
+                patch('tools.acceptance.delivery_gate.authorize_source'), \
+                patch.object(sys, 'argv', ['ship', '--draft', str(self.source), '--task-dir', str(self.base)]), \
                 patch.object(ship, 'rewrite') as rewrite, patch.object(ship, 'mount_nas') as mount, \
                 patch('builtins.print'):
             self.assertEqual(ship.main(), 11)
@@ -427,9 +448,11 @@ class DeliveryTests(unittest.TestCase):
             n.write_json(self.source / 'draft_info.json', changed)
             return 1
         with patch.dict(ship.os.environ, {'JY_NAS_SHARE': str(self.base / 'nas')}), \
+                patch('tools.acceptance.delivery_gate.authorize_source'), \
                 patch.object(ship, 'mount_nas', return_value=0), \
                 patch.object(ship, 'robocopy', side_effect=copy_and_edit), \
-                patch.object(sys, 'argv', ['ship', '--draft', str(self.source), '--work', str(self.base / 'private-work')]), \
+                patch.object(sys, 'argv', ['ship', '--draft', str(self.source), '--work', str(self.base / 'private-work'),
+                                           '--task-dir', str(self.base)]), \
                 patch('builtins.print') as output:
             self.assertEqual(ship.main(), 12)
         self.assertEqual(json.loads(output.call_args.args[0])['status'], 'FAIL')
@@ -474,6 +497,7 @@ class DeliveryTests(unittest.TestCase):
                     'distribution_receipts': distributions,
                     'nas_links': [row['nas_target'] for row in distributions]})
                 with patch.object(module, 'DRAFTS', self.source.parent), \
+                     patch.object(module, 'audit', return_value={'eligible': True}), \
                      patch.dict(module.os.environ, {'JY_NAS_DISTRIBUTION_ROOT': str(work / 'nas'),
                                                    'JY_EVAL_RUNTIME_ROOT': str(acceptance['runtime_root'])}):
                     receipt = module.archive_parent(work / 'task.json', work / 'done.json', policy)

@@ -17,11 +17,8 @@ import wave
 from pathlib import Path
 from typing import Any
 
-_qc_contract_path = Path(__file__).resolve().parents[2] / "doubao-jianying-orchestrator" / "orchestrator" / "visual_qc_contract.py"
-_qc_contract_spec = importlib.util.spec_from_file_location("_production_visual_qc_contract", _qc_contract_path)
-visual_qc_contract = importlib.util.module_from_spec(_qc_contract_spec)
-_qc_contract_spec.loader.exec_module(visual_qc_contract)
-_ai_contract_path = _qc_contract_path.with_name("ai_editor_contract.py")
+_ai_contract_path = (Path(__file__).resolve().parents[2] / "doubao-jianying-orchestrator"
+                     / "orchestrator" / "ai_editor_contract.py")
 _ai_contract_spec = importlib.util.spec_from_file_location("_production_ai_editor_contract", _ai_contract_path)
 ai_editor_contract = importlib.util.module_from_spec(_ai_contract_spec)
 _ai_contract_spec.loader.exec_module(ai_editor_contract)
@@ -160,20 +157,20 @@ def freeze(task: dict, run_id: str, inputs: list[Path], runtime: dict,
                 'runtime': runtime, 'category': task.get('category', ''), 'sku': task.get('sku', ''),
                 'eval_contract': {
                     'schema_version': 2, 'case_id': 'production:' + task_id,
-                    'objective': 'Validate current editable Windows drafts and independent visual QC.',
+                    'objective': 'Validate current editable Windows drafts; require an independent review of the current cut.',
                     'input_contract': ['task identity', 'media SHA-256', 'runtime and policy identity'],
-                    'expected_route': 'Windows scheduled task -> current-output validation -> delivery',
-                    'expected_artifacts': ['draft', 'independent QC', 'acceptance receipt'],
+                    'expected_route': 'Windows scheduled task -> current-output validation -> independent review',
+                    'expected_artifacts': ['draft', 'acceptance receipt'],
                     'acceptance_criteria': [{'id': name, 'description': name,
                         'observable_evidence': 'Current-run evidence for ' + name,
                         'unacceptable_substitutes': ['filename match', 'status-only approval']}
                         for name in CRITERIA],
                     'evidence_requirements': ['run_id', 'contract_hash', 'file SHA-256', 'output SHA-256'],
                     'failure_taxonomy': ['wrong_input', 'evidence_missing', 'version_drift', 'timeout'],
-                    'replay_method': 'Recheck frozen inputs, current output and independent QC.'}}
+                    'replay_method': 'Recheck frozen inputs and current output; check the actual review evidence.'}}
     if 'catalog_draft' in task:
-        from tools.acceptance.catalog_cut_qc import selected_schema
-        contract['content_qc'] = selected_schema(task)
+        from tools.acceptance.lean_review import NAME
+        contract['content_qc'] = NAME
     contract = json.loads(json.dumps(contract, ensure_ascii=False, allow_nan=False))
     contract['contract_hash'] = 'sha256:' + digest(contract)
     return contract
@@ -248,52 +245,20 @@ def evaluate(contract: dict, task: dict, runtime: dict, outputs: list[Path],
             if verdict not in STATUSES:
                 verdict = 'UNCERTIFIED'
             if name == 'VISUAL-QC':
-                qc_status = row.get('qc_status')
-                if 'catalog_draft' in task:
-                    from tools.acceptance import catalog_draft as catalog_intake
-                    from tools.acceptance.catalog_cut_qc import selected_schema
-                    reports = row.get('reports') or []
-                    if (qc_status not in {'PASS', 'FAIL'} or verdict != qc_status
-                            or row.get('contract_status') != 'VALIDATED'
-                            or contract.get('content_qc') != selected_schema(task)
-                            or row.get('response_version') != contract.get('content_qc')
-                            or len(reports) != len(outputs) or not outputs):
-                        verdict = 'UNCERTIFIED'
-                    else:
-                        catalog_statuses = []
-                        for proof, output_path in zip(reports, outputs):
-                            report_path = Path(proof['path'])
-                            catalog_statuses.append(catalog_intake.qc_status(read(report_path), draft=output_path,
-                                                    task=task, report_dir=report_path.parent))
-                            catalog_intake.windows_check(task, output_path)
-                        if any(item != qc_status for item in catalog_statuses):
-                            verdict = 'UNCERTIFIED'
-                elif qc_status == 'FAIL':
-                    verdict = 'FAIL'
-                elif verdict != 'FAIL':
-                    reports = row.get('reports') or []
-                    report_statuses = [visual_qc_contract.report_status(read(Path(proof['path'])))
-                                       for proof in reports]
-                    report_payloads = [read(Path(proof['path'])) for proof in reports]
-                    matched_outputs = []
-                    for report in report_payloads:
-                        matches = [index for index, output_path in enumerate(outputs)
-                                   if visual_qc_contract.report_matches_draft(report, output_path)]
-                        if len(matches) == 1:
-                            matched_outputs.append(matches[0])
-                    report_identity_valid = (len(report_payloads) == len(outputs)
-                                             and len(matched_outputs) == len(outputs)
-                                             and sorted(matched_outputs) == list(range(len(outputs))))
-                    if 'FAIL' in report_statuses:
-                        verdict = 'FAIL'
-                    elif (qc_status != 'PASS'
-                            or row.get('contract_status') != 'VALIDATED'
-                            or row.get('response_version') not in {visual_qc_contract.RESPONSE_VERSION, visual_qc_contract.AI_RESPONSE_VERSION}
-                            or any(r.get('response_contract', {}).get('version') != row.get('response_version') for r in report_payloads)
-                            or not report_statuses
-                            or not report_identity_valid
-                            or any(status != 'PASS' for status in report_statuses)):
-                        verdict = 'UNCERTIFIED'
+                from tools.acceptance import catalog_draft, lean_review
+                reports = row.get('reports', [])
+                if (not catalog_draft.is_catalog(task) or len(outputs) != 1 or len(reports) != 1
+                        or verdict not in {'PASS', 'FAIL'} or row.get('qc_status') != verdict
+                        or row.get('contract_status') != 'VALIDATED'
+                        or row.get('response_version') != lean_review.NAME
+                        or contract.get('content_qc') != lean_review.NAME):
+                    verdict = 'UNCERTIFIED'
+                else:
+                    proof = Path(reports[0]['path'])
+                    if (proof.name != 'lean_review.json' or catalog_draft.qc_status(
+                            read(proof), draft=outputs[0], task=task, report_dir=proof.parent) != verdict):
+                        raise ValueError('REVIEW_CHANGED')
+                    catalog_draft.windows_check(task, outputs[0])
             if verdict != 'FAIL' and name == 'DRAFT-PACKAGE' and row.get('files_verified') is not True:
                 verdict = 'UNCERTIFIED'
             statuses[name] = verdict

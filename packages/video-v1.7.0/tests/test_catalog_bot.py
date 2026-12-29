@@ -249,42 +249,48 @@ class CatalogBotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "REGISTERED_ORDER_USE_ORIGINAL_RUN"):
                 rt.admit(self.base, self.base, [self.task])
 
-    def test_preview_cannot_ship_and_ship_requires_delivery_stage(self):
+    def test_fresh_local_prepares_drafts_only_after_preflight(self):
+        drafts = self.base / "drafts"
+        observations = []
+
+        def dispatch(root, batch, path, queue, stage, dry):
+            observations.append((dry, drafts.is_dir()))
+            return {}
+
+        with (patch.object(catalog, "prepare", return_value=[self.task]),
+              patch.object(rt, "dispatch", side_effect=dispatch),
+              patch.object(rt, "load"), patch("tools.catalog_bot.__main__.describe", return_value={}),
+              patch("tools.catalog_bot.__main__._output")):
+            for action in ("check", "local"):
+                _operate(SimpleNamespace(action=action, repair=[]), self.base, self.base, [self.task], "local")
+        self.assertEqual(observations, [(True, False), (True, False), (False, True)])
+
+    def test_ship_requires_formal_mode_and_current_local_pass(self):
+        task = {**self.task, "delivery_mode": "formal"}
         with self.assertRaisesRegex(ValueError, "PREVIEW_CANNOT_SHIP"):
-            rt.delivery_guard([{**self.task, "delivery_mode": "preview"}], "ship")
+            rt.delivery_guard([{**task, "delivery_mode": "preview"}], "ship")
         with self.assertRaisesRegex(ValueError, "LOCAL_PASS_REQUIRED"):
-            rt.delivery_guard([self.task], "ship", {"tasks": [{"stage": "build"}]})
-        rt.delivery_guard([self.task], "ship", {"tasks": [{"stage": "delivery"}]})
+            rt.delivery_guard([task], "ship", {"tasks": [{"stage": "build"}]})
+        with (patch("tools.catalog_bot.catalog.prepare", return_value=[task]),
+              patch("tools.catalog_bot.runtime.dispatch", return_value={"tasks": [{"stage":"delivery"}]}) as dispatch,
+              patch("tools.catalog_bot.__main__.describe", return_value={"historical_qc":"PASS"}) as describe):
+            with self.assertRaisesRegex(ValueError, "LOCAL_PASS_REQUIRED"):
+                _operate(SimpleNamespace(action="ship", repair=[]), self.base, self.base, [task], "ship")
+            describe.assert_called_once()
+            self.assertTrue(dispatch.call_args.args[-1])
 
-    def test_ship_cannot_dispatch_failed_or_missing_independent_review(self):
-        args = SimpleNamespace(action="ship", repair=[])
-        root = self.base / ("a" * 64)
-        queue = [self.plan]
-        dry = {"tasks": [{"stage": "delivery"}]}
-        for review in ({}, {"qc": "FAIL", "resume_stage": "delivery", "issues": []},
-                       {"qc": "PASS", "resume_stage": "delivery", "issues": [{"index": 1}]}):
-            with self.subTest(review=review), patch("tools.catalog_bot.catalog.prepare", return_value=queue), \
-                    patch("tools.catalog_bot.runtime.dispatch", return_value=dry) as dispatch, \
-                    patch("tools.catalog_bot.__main__.describe", return_value=review):
-                with self.assertRaisesRegex(ValueError, "LOCAL_PASS_REQUIRED"):
-                    _operate(args, root, self.base, [self.task], "ship")
-                self.assertEqual(dispatch.call_count, 1)
-                self.assertTrue(dispatch.call_args.args[-1])
+    def test_old_frozen_snapshot_cannot_be_executed(self):
+        root = self.base / "old"
+        rt.save(root / "release-manifest.json", {"files": [{"path": "tools/acceptance/agent_cut_qc.py"}]})
+        self.assertFalse(rt.safe_runtime(root))
+        with patch("tools.catalog_bot.runtime.load", return_value=(root, [self.task])), \
+             patch("tools.catalog_bot.__main__._frozen_call") as execute:
+            with self.assertRaisesRegex(ValueError, "OLD_RUNTIME_DISABLED"):
+                main(["local", str(self.base / "batch")])
+            execute.assert_not_called()
 
-    def test_ship_dispatches_only_after_pass(self):
-        args = SimpleNamespace(action="ship", repair=[])
-        root = self.base / ("a" * 64)
-        queue = [self.plan]
-        dry = {"tasks": [{"stage": "delivery"}]}
-        good = {"qc": "PASS", "resume_stage": "delivery", "issues": []}
-        with patch("tools.catalog_bot.catalog.prepare", return_value=queue), \
-                patch("tools.catalog_bot.runtime.dispatch", return_value=dry) as dispatch, \
-                patch("tools.catalog_bot.runtime.load"), \
-                patch("tools.catalog_bot.__main__.describe", return_value=good):
-            _operate(args, root, self.base, [self.task], "ship")
-        self.assertEqual(dispatch.call_count, 2)
-        self.assertTrue(dispatch.call_args_list[0].args[-1])
-        self.assertFalse(dispatch.call_args_list[1].args[-1])
+
+
 
     def test_status_uses_the_frozen_independent_review(self):
         folder = self.base / "work/r1"
@@ -292,7 +298,10 @@ class CatalogBotTests(unittest.TestCase):
         rt.save(report, {"status": "FAIL", "sentences": [{"status": "FAIL", "review": {"index": 2}}]})
         rt.save(folder / "done.json", {"record_id": "r1", "run_id": "run", "qc_reports": [{"report": str(report)}]})
         rt.save(folder / "eval/active_contract.json", {"runtime": {"package_sha256": "abc"}, "run_id": "run"})
-        self.assertEqual(describe(self.base, "r1", "abc")["issues"][0]["index"], 2)
+        result = describe(self.base, "r1", "abc")
+        self.assertEqual((result["qc"], result["qc_reason"], result["historical_qc"]),
+                         ("UNCERTIFIED", "NO_CURRENT_REVIEW", "FAIL"))
+        self.assertEqual(result["issues"][0]["index"], 2)
         with self.assertRaisesRegex(ValueError, "FROZEN_RUNTIME_DRIFT"):
             describe(self.base, "r1", "other")
 

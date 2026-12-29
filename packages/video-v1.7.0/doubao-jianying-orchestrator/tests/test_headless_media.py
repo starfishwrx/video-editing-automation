@@ -15,7 +15,7 @@ from orchestrator.audio import audio_loudness
 
 from orchestrator.media import source_normalization as normalization
 from orchestrator.media.probe import probe_media
-from orchestrator.quality.ai_editor_qc import source_matches_receipt
+from orchestrator.media.source_normalization import source_matches_receipt
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 

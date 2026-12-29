@@ -201,6 +201,26 @@ def matches_prepared_source(actual_path, expected: dict, records: list[dict]) ->
     return False
 
 
+def source_matches_receipt(actual_path: str, expected: dict, prepared_sources=None) -> bool:
+    """Read back a source binding, including copied and prepared media."""
+    try:
+        actual_before = identity(actual_path)
+        if actual_before == expected:
+            return True
+        if prepared_sources and matches_prepared_source(actual_path, expected, prepared_sources):
+            return True
+        if not isinstance(expected, dict) or actual_before["size"] != expected.get("size"):
+            return False
+        original_path = expected.get("path")
+        if not original_path or identity(original_path) != expected:
+            return False
+        same = file_digest(actual_path) == file_digest(original_path)
+        return (same and identity(actual_path) == actual_before
+                and identity(original_path) == expected)
+    except (OSError, TypeError, ValueError, KeyError):
+        return False
+
+
 def read_prepared_sources(draft) -> list[dict]:
     path = Path(draft) / RECEIPT_FILE
     if not path.is_file():

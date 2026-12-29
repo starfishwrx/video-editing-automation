@@ -207,7 +207,7 @@ class BusinessAudioGateTests(unittest.TestCase):
                 prepare.assert_not_called()
 
     def test_batch_aliases_and_existing_edit_decisions_are_preserved(self):
-        from orchestrator.quality import production_qc
+        from orchestrator.quality import render_validation
         from orchestrator.media import timeline_render
         for alias in ("batch_identity", "worker_batch_identity"):
             with self.subTest(alias=alias), tempfile.TemporaryDirectory() as raw:
@@ -216,7 +216,7 @@ class BusinessAudioGateTests(unittest.TestCase):
                         "bgm": {"auto": True}, alias: "same-batch"}
                 receipt = {"path": str(root / "music.wav"), "asset_duration_us": timeline.duration_us}
                 with patch.object(final_bgm, "prepare_task_bgm", return_value=receipt) as prepare, \
-                     patch.object(production_qc, "check_production", return_value={"structure_media": {"status": "PASS"}}), \
+                     patch.object(render_validation, "validate_render", return_value=[]), \
                      patch.object(timeline_render, "render_timeline"):
                     revised, _ = prepare_headless_task(timeline, task, render_dir=root / "source-render",
                         report_dir=root / "new", state_dir=root / "state")

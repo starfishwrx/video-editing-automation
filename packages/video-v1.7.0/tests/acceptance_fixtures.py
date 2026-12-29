@@ -43,31 +43,10 @@ def ensure_video_draft(draft: Path) -> None:
 
 
 def qc_report(draft: Path, status: str = "PASS") -> dict:
+    """An inert historical report, never a new approval."""
     ensure_video_draft(draft)
-    payload = pe.read(draft / "draft_info.json")
-    used = {str(segment.get("material_id") or "") for track in payload.get("tracks", [])
-            for segment in track.get("segments", [])}
-    bindings = []
-    for row in payload["materials"]["videos"]:
-        if str(row.get("id") or row.get("material_id") or "") not in used:
-            continue
-        source = Path(str(row.get("path") or row.get("media_path") or ""))
-        source = source if source.is_file() else draft / "media" / source.name
-        stat = source.stat()
-        bindings.append({"path": str(source), "identity": {
-            "path": str(source.resolve()), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}})
-    fingerprint = pe.visual_qc_contract.draft_metadata_fingerprint(draft)
-    return {"version": pe.visual_qc_contract.REPORT_VERSION, "status": status, "delivery_mode": "formal", "issues": [],
-            "draft": str(draft), "source_bindings": bindings,
-            "draft_metadata_sha256": fingerprint, "draft_metadata_sha256_final": fingerprint,
-            "response_contract": {"version": pe.visual_qc_contract.RESPONSE_VERSION,
-                "status": "VALIDATED", "validated_batches": [1], "errors": []},
-            "segment_map": [{"claim_index": 1, "draft_segments": [1]}],
-            "batch_results": [{"batch_no": 1, "claim_indices": [1], "status": "PARSED",
-                               "contract_status": "VALIDATED"}],
-            "model_review": [{"index": 1, "match_level": "DIRECT", "visual_ok": True,
-                "confidence": 0.8, "observed": "Synthetic observed fixture frame",
-                "reason": "Offline fixture only; not real visual acceptance"}]}
+    return {"status": status, "draft": str(draft), "delivery_mode": "formal",
+            "historical_fixture": True, "issues": []}
 
 
 def make_qc_reports(task_dir: Path, draft_root: Path, names: list[str]) -> list[dict]:
@@ -112,8 +91,8 @@ def make_acceptance(task_dir: Path, draft_root: Path, names: list[str], task: di
         runtime_root=runtime_root, read_json=pe.read,
         package_validator=lambda draft: task_review.validate_draft_package(
             draft, video_extensions=(".mp4", ".mov", ".m4v")))
-    if receipt["status"] != "PASS":
-        raise AssertionError("Current-output acceptance fixture failed: " + str(receipt))
+    if receipt["status"] != "UNCERTIFIED":
+        raise AssertionError("Removed QC must remain uncertified: " + str(receipt))
     done = {"status": "PREVIEW_READY", "delivery_mode": "formal", "drafts": names,
             "local_only_drafts": names, "qc_reports": reports, "eval_receipt": receipt}
     write(task_dir / "done.json", done)

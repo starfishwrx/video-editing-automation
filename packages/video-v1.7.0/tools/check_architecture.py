@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "doubao-jianying-orchestrator" / "orchestrator"
-RUNNABLE = {"cli", "draft_visual_qc", "platform_env"}
+RUNNABLE = {"cli", "platform_env"}
 ROOT_MODULES = {"__init__", "_compat", "paths"}
 
 

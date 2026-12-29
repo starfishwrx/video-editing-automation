@@ -15,8 +15,14 @@ from tools import production_eval as pe
 from tools.acceptance import delivery_gate
 from tools.workflow import closed_loop
 import batch_worker as worker
-from test_visual_qc_delivery_contract import qc_report
-from acceptance_fixtures import make_acceptance, make_distribution
+from acceptance_fixtures import qc_report, make_acceptance, make_distribution
+
+
+def current_eval_stub(*_args, **_kwargs):
+    """Isolate transport tests from model review while exercising downstream delivery."""
+    return {"status": "PASS", "receipt_sha256": "fixture-current-review",
+            "criteria": [{"id": name, "status": "PASS"} for name in
+                         ("INPUT-IDENTITY", "RUNTIME-IDENTITY", "DRAFT-PACKAGE", "VISUAL-QC")]}
 
 
 class AcceptanceDeliveryGateTests(unittest.TestCase):
@@ -62,7 +68,7 @@ class AcceptanceDeliveryGateTests(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
 
     def test_real_current_qc_passes_and_top_level_or_wrong_draft_pass_does_not(self):
-        self.assertEqual(delivery_gate.qc_statuses(self.task_dir, self.done, self.drafts), ["PASS"])
+        self.assertEqual(delivery_gate.qc_statuses(self.task_dir, self.done, self.drafts), ["UNCERTIFIED"])
         for payload in ({"status": "PASS"}, dict(self.valid_report, draft=str(self.root / "other-draft"))):
             with self.subTest(payload=payload.get("draft")):
                 self.write(self.report, payload)
@@ -113,7 +119,7 @@ class AcceptanceDeliveryGateTests(unittest.TestCase):
              patch.object(worker, "CLOSED_LOOP_POLICY", self.policy), \
              patch.object(worker, "evaluate_task", return_value=rejected), patch.object(worker, "ship_one") as ship:
             result = worker.finalize_closed_loop(self.task_dir, self.task, [self.draft.name], self.done["qc_reports"])
-        self.assertEqual(result["reason"], "DELIVERY_EVIDENCE_NOT_PASS")
+        self.assertEqual(result["reason"], "DELIVERY_HANDOFF_CHANGED")
         self.assertFalse(result["delivery_started"])
         ship.assert_not_called()
 
@@ -135,7 +141,7 @@ class AcceptanceDeliveryGateTests(unittest.TestCase):
              patch.object(worker, "CLOSED_LOOP_POLICY", self.policy), \
              patch.object(worker, "ship_one") as ship:
             result = worker.finalize_closed_loop(self.task_dir, self.task, [self.draft.name], self.done["qc_reports"])
-        self.assertEqual(result["reason"], "EVAL_CONTRACT_MISSING")
+        self.assertEqual(result["reason"], "DELIVERY_HANDOFF_CHANGED")
         ship.assert_not_called()
 
 
@@ -164,7 +170,8 @@ class FinalizationContextTests(unittest.TestCase):
             pe.write_once(original_path, receipts[0])
             bound = dict(receipts[0], receipt_path=str(original_path))
             AcceptanceDeliveryGateTests.write(task_dir / "done.json", dict(
-                fixture["done"], distribution_receipts=[bound]))
+                fixture["done"], distribution_receipts=[bound], record_id="record",
+                run_id="fixture-run", resume_stage="delivery"))
             context = worker.DeliveryContext(
                 draft_root=drafts, workflow_root=ROOT, skill_root=ROOT / "doubao-jianying-orchestrator",
                 work_root=root / "work", runtime_root=fixture["runtime_root"],
@@ -172,7 +179,11 @@ class FinalizationContextTests(unittest.TestCase):
                 closed_loop_policy=ROOT / "WINDOWS_VIDEO_CLOSED_LOOP_RULES_20260930.json", python=sys.executable)
             before_environment = dict(worker.os.environ)
             with patch.object(worker, "DRAFTS", root / "incorrect-global"), \
-                 patch.dict(worker.os.environ, {"JY_TABLE_UPDATE_TIMEOUT_S": "900"}), \
+                 patch.dict(worker.os.environ, {"JY_TABLE_UPDATE_TIMEOUT_S": "900",
+                    "CATALOG_BOT_STAGE": "ship", "JY_DISPATCH_DELIVERY_RUN": "fixture-run"}), \
+                 patch.object(delivery_gate, "supported_task", return_value=True), \
+                 patch.object(delivery_gate, "issues", return_value=[]), \
+                 patch.object(worker, "evaluate_task", side_effect=current_eval_stub), \
                  patch.object(worker, "ship_one") as ship, \
                  patch.object(worker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '{"ok":true}', '')) as external:
                 result = worker.finalize_closed_loop(task_dir, fixture["task"], ["draft"], fixture["qc_reports"],
@@ -193,7 +204,8 @@ class FinalizationContextTests(unittest.TestCase):
             with patch.object(closed_loop, "DRAFTS", drafts), \
                  patch.dict(worker.os.environ, {"JY_EVAL_RUNTIME_ROOT": str(fixture["runtime_root"])}):
                 audit = closed_loop.audit(task_dir / "task.json", task_dir / "done.json", context.closed_loop_policy)
-            self.assertTrue(audit["eligible"], audit)
+            # The fixture uses historical evidence. It cannot authorize a real delivery.
+            self.assertFalse(audit["eligible"], audit)
 
     def test_table_ack_survives_finalization_and_failure_notification(self):
         for long_receipt in (False, True):
@@ -202,6 +214,8 @@ class FinalizationContextTests(unittest.TestCase):
                 task_dir, drafts = root / "work/record", root / "drafts"
                 fixture = make_acceptance(task_dir, drafts, ["draft"], {
                     "record_id": "record", "script": "Synthetic script", "delivery_mode": "formal"})
+                AcceptanceDeliveryGateTests.write(task_dir / "done.json", dict(
+                    fixture["done"], record_id="record", run_id="fixture-run", resume_stage="delivery"))
                 share, title = root / "share", "Track"
                 if long_receipt:
                     title = "Licensed instrumental / " + "long credit and attribution; " * 80
@@ -227,7 +241,12 @@ class FinalizationContextTests(unittest.TestCase):
                     raise subprocess.TimeoutExpired(["redacted"], 20)
                 with patch.object(closed_loop, "DRAFTS", drafts), \
                      patch.dict(worker.os.environ, {"JY_EVAL_RUNTIME_ROOT": str(fixture["runtime_root"]),
-                         "LARK_BASE_TOKEN": "fixture-token", "LARK_TABLE_ID": "fixture-table", "LARK_ACTOR": "user"}), \
+                         "LARK_BASE_TOKEN": "fixture-token", "LARK_TABLE_ID": "fixture-table", "LARK_ACTOR": "user",
+                         "CATALOG_BOT_STAGE": "ship", "JY_DISPATCH_DELIVERY_RUN": "fixture-run"}), \
+                     patch.object(delivery_gate, "supported_task", return_value=True), \
+                     patch.object(delivery_gate, "issues", return_value=[]), \
+                     patch.object(worker, "evaluate_task", side_effect=current_eval_stub), \
+                     patch.object(closed_loop, "audit", return_value={"eligible": True}), \
                      patch.object(closed_loop, "lark_cli_executable", return_value="fake-lark"), \
                      patch("tools.native_drafts.bgm_title", return_value=title), \
                      patch.object(closed_loop.time, "sleep"), patch.object(worker.subprocess, "run", side_effect=external):

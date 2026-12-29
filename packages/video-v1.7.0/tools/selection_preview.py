@@ -274,7 +274,7 @@ def contact_sheets(video: Path, output: Path, *, ffmpeg="ffmpeg", fps=4) -> list
 def render(draft_path: Path, output: Path, *, overrides: dict | None = None,
            draft_root: Path | None = None, name="review", width=540, height=960,
            fps=30, ffmpeg="ffmpeg", ffprobe="ffprobe", sheets=True,
-           source_frame_map: dict | None = None) -> dict:
+           source_frame_map: dict | None = None, render_workers: int = 1) -> dict:
     draft_path = Path(draft_path).resolve()
     draft_root = Path(draft_root).resolve() if draft_root else draft_path.parent
     output = Path(output).resolve()
@@ -301,8 +301,8 @@ def render(draft_path: Path, output: Path, *, overrides: dict | None = None,
                for s in mapped["samples"]):
             raise ValueError("ACTION_FRAME_MAP_DECODED_PTS_MISMATCH")
     (output / "subtitles.ass").write_text(subtitle_text(draft, width, height), encoding="utf-8-sig")
-    concat, row_receipts = [], []
-    for n, row in enumerate(rows, 1):
+    def render_part(numbered):
+        n, row = numbered
         frames = round(row["target_end_us"] * fps / US) - round(row["target_start_us"] * fps / US)
         if frames <= 0:
             raise ValueError("PART_SHORTER_THAN_OUTPUT_FRAME")
@@ -332,18 +332,25 @@ def render(draft_path: Path, output: Path, *, overrides: dict | None = None,
             inputs = ["-framerate", str(fps), "-start_number", "1", "-i", str(sequence / "%06d.jpg")]
         else:
             filters.append(f"tpad=stop_mode=clone:stop_duration={2/fps:.9f}")
-            inputs = ["-ss", f"{row['source_start_us']/US:.6f}",
+            inputs = (["-threads", "2"] if render_workers > 1 else []) + ["-ss", f"{row['source_start_us']/US:.6f}",
                 "-t", f"{(row['source_end_us']-row['source_start_us'])/US:.6f}", "-i", row["source"]]
         _run([ffmpeg, "-hide_banner", "-v", "error", *inputs,
             "-an", "-vf", ",".join(filters), "-frames:v", str(frames), "-c:v", "libx264",
             "-preset", "veryfast", "-crf", "23", "-threads", "2", "-y", str(target)], output)
-        concat.append(f"file '{target.name}'")
         record = {k: v for k, v in row.items() if k not in {"segment", "material"}} | {"frames": frames}
         if exact:
             record.update(render_mode="validated-source-frame-map", mapped_source_frames=[
                 {"output_frame": s["output_frame"], "source_frame_index": s["source_frame_index"],
                  "source_pts_us": extracted[s["source_frame_index"]]["pts_us"]} for s in samples])
-        row_receipts.append(record)
+        return f"file '{target.name}'", record
+
+    if render_workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(render_workers, 3)) as pool:
+            parts = list(pool.map(render_part, enumerate(rows, 1)))
+    else:
+        parts = list(map(render_part, enumerate(rows, 1)))
+    concat, row_receipts = map(list, zip(*parts))
     (output / "concat.txt").write_text("\n".join(concat) + "\n", encoding="utf-8")
     _run([ffmpeg, "-hide_banner", "-v", "error", "-f", "concat", "-safe", "0", "-i", "concat.txt",
           "-c", "copy", "-y", "picture.mp4"], output)

@@ -238,13 +238,19 @@ class Groups:
                 if not stage:
                     row.update(status="SKIPPED")
                     return
+                explicit_ship = os.environ.get("CATALOG_BOT_STAGE") == "ship"
+                if stage not in {"build", "qc", "delivery"}:
+                    raise ValueError("INVALID_STAGE")
+                if explicit_ship and stage != "delivery":
+                    raise ValueError("SHIP_REQUIRES_REVIEWED_DRAFT")
                 path = root / rid / "task.json"
                 done_path = path.with_name("done.json")
                 previous = ledger._read(done_path) if done_path.exists() else {}
                 frozen = ledger._read(path) if stage != "build" else task
                 if frozen.get("record_id") != rid or table(frozen) != table(task):
                     raise ValueError("TASK_SNAPSHOT_IDENTITY_CHANGED")
-                skip = os.environ.get("JY_SKIP_SHIP", "").strip() == "1" or requested_mode(task) != "formal"
+                skip = (not explicit_ship or os.environ.get("JY_SKIP_SHIP", "").strip() == "1"
+                        or requested_mode(task) != "formal")
                 if stage == "delivery" and skip:
                     row.update(status="SKIPPED", reason="LOCAL_ONLY")
                     return
@@ -277,6 +283,11 @@ class Groups:
                     else:
                         note_attempt(task, root, None, None, retryable=done.get("retryable") is True)
                     self.event(row, stage, status, formal_deliveries=0)
+                    if (done.get("failure_code") == "QC_MODULE_REMOVED" and done.get("drafts")
+                            and done.get("terminal_state") == "UNCERTIFIED"):
+                        row.update(status="DISPATCHED", distribution_status="LOCAL_UNCERTIFIED",
+                                   reason="QC_MODULE_REMOVED", formal_deliveries=0)
+                        return
                     if status != "PREVIEW_READY":
                         row.update(status="ERROR", error=done.get("failure_code") or status)
                         return

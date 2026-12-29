@@ -130,8 +130,8 @@ def qc(db, path, origin, stats, task, key):
         stats["legacy_reports"] += 1
         return
     if path.name == "catalog_agent_qc.json":
-        from tools.acceptance import agent_cut_qc
-        status = agent_cut_qc.report_status(q, draft=q.get("draft"), task=task, report_dir=path.parent)
+        from tools.acceptance.catalog_draft import qc_status
+        status = qc_status(q, draft=q.get("draft"), task=task, report_dir=path.parent)
         if status not in {"PASS", "FAIL"}:
             stats["unbound_qc"] += 1
             return

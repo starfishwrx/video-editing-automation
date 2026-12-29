@@ -14,7 +14,7 @@ from orchestrator.domain.timeline import (Asset, AudioEvent, Canvas, EditTimelin
                                          Sentence, SubtitleEvent, TimelineError, VideoEvent)
 from orchestrator.media.probe import probe_media
 from orchestrator.media.timeline_render import render_timeline, _frame_plan, subtitle_ass
-from orchestrator.quality.production_qc import check_production
+from orchestrator.quality.render_validation import validate_render
 
 FFMPEG, FFPROBE = shutil.which("ffmpeg"), shutil.which("ffprobe")
 
@@ -104,36 +104,27 @@ class TimelineRenderTests(unittest.TestCase):
             with wave.open(path, "rb") as w:
                 self.assertEqual(w.getnframes(), self.receipt["audio"]["samples"])
 
-    def test_valid_render_is_still_uncertified(self):
-        qc = check_production(self.t, self.out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
-        self.assertEqual(qc["structure_media"]["status"], "PASS")
-        self.assertEqual(qc["status"], "UNCERTIFIED")
-        self.assertEqual(qc["content_semantics"]["status"], "NOT_RUN")
-        self.assertFalse(qc["formal_delivery_allowed"])
+    def test_valid_render_has_no_structure_issues_and_writes_no_qc_report(self):
+        self.assertEqual(validate_render(self.t, self.out, ffmpeg=FFMPEG, ffprobe=FFPROBE), [])
+        self.assertFalse((self.out / "production_qc.json").exists())
 
     def test_changed_revision_does_not_reuse_content_or_render(self):
-        qc = check_production(replace(self.t, revision=2), self.out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
-        self.assertEqual(qc["status"], "BLOCKED")
-        self.assertIn("RENDER_REVISION", str(qc))
+        issues = validate_render(replace(self.t, revision=2), self.out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
+        self.assertIn("RENDER_REVISION", str(issues))
 
-    def test_content_gap_blocks_delivery_without_mislabeling_valid_media(self):
+    def test_content_gap_is_not_a_render_structure_error(self):
         t = replace(self.t, unresolved=({"sentence_id": "s1", "reason": "quantity evidence unverified"},))
         out = self.root / "unresolved-content"
         render_timeline(t, out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
-        qc = check_production(t, out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
-        self.assertEqual(qc["structure_media"]["status"], "PASS")
-        self.assertEqual(qc["content_semantics"]["status"], "BLOCKED")
-        self.assertEqual(qc["status"], "BLOCKED")
-        self.assertFalse(qc["formal_delivery_allowed"])
+        self.assertEqual(validate_render(t, out, ffmpeg=FFMPEG, ffprobe=FFPROBE), [])
 
-    def test_invalid_unresolved_type_still_returns_blocked_report(self):
+    def test_invalid_unresolved_type_is_a_structure_error(self):
         for index, value in enumerate((None, 42, "fake")):
             out = self.root / f"bad-unresolved-{index}"
             with self.subTest(value=value):
-                qc = check_production(replace(self.t, unresolved=value), out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
-                self.assertEqual(qc["status"], "BLOCKED")
-                self.assertEqual(qc["structure_media"]["status"], "FAIL")
-                self.assertTrue((out / "production_qc.json").is_file())
+                issues = validate_render(replace(self.t, unresolved=value), out, ffmpeg=FFMPEG, ffprobe=FFPROBE)
+                self.assertTrue(issues)
+                self.assertFalse((out / "production_qc.json").exists())
 
     def test_cannot_overwrite_existing_output(self):
         with self.assertRaisesRegex(TimelineError, "OUTPUT_EXISTS"):

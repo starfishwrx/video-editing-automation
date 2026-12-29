@@ -33,6 +33,7 @@ def _parser():
 
 
 def _frozen_call(args, root):
+    rt.check(rt.safe_runtime(root), "OLD_RUNTIME_DISABLED")
     command = ["uv", "run", "--locked", "--no-sync", "python", "-m", "tools.catalog_bot",
                args.action, str(args.batch.resolve()), "--host", str(rt.HOST),
                "--state-dir", str(rt.STATE), "--config", str(rt.CONFIG), "--_frozen"]
@@ -49,6 +50,7 @@ def _frozen_call(args, root):
 
 
 def _operate(args, root, batch, tasks, stage):
+    rt.delivery_guard(tasks, stage)
     queue = catalog.prepare(batch, tasks, args.repair, args.action != "check")
     path = batch / "queues" / (rt.digest(queue) + ".json")
     if not path.exists():
@@ -56,18 +58,24 @@ def _operate(args, root, batch, tasks, stage):
     rt.check(rt.read(path) == queue, "QUEUE_DRIFT")
     dry = rt.dispatch(root, batch, path, queue, stage, True)
     rt.delivery_guard(tasks, args.action, dry)
+    if args.action == "check":
+        return
     if stage == "ship":
         for task in queue:
             status = describe(batch, task["record_id"], root.name)
             rt.check(status.get("qc") == "PASS" and status.get("resume_stage") == "delivery"
                      and not status.get("issues"), "LOCAL_PASS_REQUIRED:" + task["record_id"])
-    if args.action == "check":
-        return
     rt.load(batch)
     for task in queue:
         rt.save(batch / "submitted" / (task["record_id"] + ".json"), task, replace=True)
     rt.check(rt.read(path) == queue, "QUEUE_DRIFT")
-    rt.dispatch(root, batch, path, queue, stage, False)
+    if stage == "local":
+        (batch / "drafts").mkdir(exist_ok=True)
+    try:
+        rt.dispatch(root, batch, path, queue, stage, False)
+    finally:
+        for task in queue:
+            _output(describe(batch, task["record_id"], root.name))
 
 
 def main(argv=None):
@@ -77,6 +85,7 @@ def main(argv=None):
     rt.check(not args.repair or args.action == "local", "REPAIR_REQUIRES_LOCAL")
     rt.check(args.action == "init" or args.orders is None, "ORDERS_ONLY_WITH_INIT")
     rt.check(args.action == "bank" or args.source is None, "SOURCE_ONLY_WITH_BANK")
+    rt.delivery_guard([], args.action)
     if args.action == "init":
         rt.check(not args._frozen and args.orders and not args.record, "INIT_REQUIRES_ALL_ORDERS")
         orders = catalog.validate(rt.read(args.orders))
@@ -86,15 +95,20 @@ def main(argv=None):
         (batch / "picks").mkdir(exist_ok=True)
     else:
         root, orders = rt.load(batch)
-        if not args._frozen and root.resolve() != rt.PACKAGE.resolve():
-            return _frozen_call(args, root)
         if args._frozen:
             rt.check(root.resolve() == rt.PACKAGE.resolve(), "FROZEN_ENTRY_CHANGED")
+            rt.check(rt.safe_runtime(root), "OLD_RUNTIME_DISABLED")
+        if args.action in {"check", "local", "ship"} and not args._frozen:
+            if rt.safe_runtime(root):
+                if root.resolve() != rt.PACKAGE.resolve():
+                    return _frozen_call(args, root)
+            else:
+                rt.check(args.action == "check", "OLD_RUNTIME_DISABLED")
     tasks = [task for task in orders if not args.record or task["record_id"] in args.record]
     rt.check(bool(tasks) and (not args.record or len(tasks) == len(args.record)), "UNKNOWN_RECORD")
     _output({"package": root.name, "skills": {category: str(root / rt.SKILLS[category])
              for category in sorted({task["category"] for task in tasks})},
-             "edit_plan": str(root / rt.REF), "qc": "catalog_agent_qc.json",
+             "edit_plan": str(root / rt.REF), "qc": "lean_review" if rt.safe_runtime(root) else "OLD_RUNTIME_DISABLED",
              "records": [task["record_id"] for task in tasks]})
     if args.action == "status":
         for task in tasks:
@@ -105,6 +119,11 @@ def main(argv=None):
     if args.action == "bank":
         rt.check(args.source, "NO_TABLE")
         _output(catalog.bank(batch, tasks, args.source))
+        return 0
+    if args.action == "check" and not rt.safe_runtime(root):
+        queue = catalog.prepare(batch, tasks, [], False)
+        _output({"status": "PLAN_CHECKED", "engine": "plan-only", "qc": "lean_review" if rt.safe_runtime(root) else "OLD_RUNTIME_DISABLED",
+                 "records": [task["record_id"] for task in queue]})
         return 0
     rt.check(not args.repair or len(tasks) == 1, "REPAIR_ONE_ORDER_AT_A_TIME")
     if args.repair:

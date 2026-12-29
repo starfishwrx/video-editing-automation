@@ -13,7 +13,7 @@ from orchestrator.application.production import prepare_timeline
 from orchestrator.audio.final_assets import prepare_narration
 
 from orchestrator.domain.timeline import EditTimeline, TimelineError
-from orchestrator.quality.production_qc import check_production
+from orchestrator.quality.render_validation import validate_render
 from test_timeline_render import FFMPEG, FFPROBE, make_media
 
 PACKAGE = Path(__file__).resolve().parents[2]
@@ -137,18 +137,16 @@ class ProductionTimelineTests(unittest.TestCase):
         self.assertTrue((report / "render/preview.mp4").is_file())
         self.assertFalse(list(report.rglob("draft_*.json")))
         t = EditTimeline.load(report / "timeline.json")
-        qc = json.loads((report / "render/production_qc.json").read_text(encoding="utf-8"))
-        self.assertEqual(qc["structure_media"]["status"], "PASS")
-        self.assertFalse(qc["formal_delivery_allowed"])
+        self.assertEqual(validate_render(t, report / "render", ffmpeg=FFMPEG, ffprobe=FFPROBE), [])
+        self.assertFalse((report / "render/production_qc.json").exists())
         receipt = json.loads((report / "render/render_receipt.json").read_text(encoding="utf-8"))
         changed = replace(t, subtitles=(replace(t.subtitles[0], text="wrong subtitle"),))
         from orchestrator.media.timeline_render import timeline_identity
         changed.save(report / "render/timeline.json")
         receipt["timeline_identity"] = timeline_identity(changed)
         (report / "render/render_receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-        qc = check_production(changed, report / "render", ffmpeg=FFMPEG, ffprobe=FFPROBE)
-        self.assertEqual(qc["status"], "BLOCKED")
-        self.assertIn("SUBTITLE_NARRATION_TEXT_MISMATCH", str(qc))
+        issues = validate_render(changed, report / "render", ffmpeg=FFMPEG, ffprobe=FFPROBE)
+        self.assertIn("SUBTITLE_NARRATION_TEXT_MISMATCH", str(issues))
 
 
 if __name__ == "__main__":

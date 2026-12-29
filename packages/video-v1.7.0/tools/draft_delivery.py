@@ -338,7 +338,7 @@ def main():
         if args.command == "verify-shared":
             receipt = verify_shared(args.draft, args.reference_root)
         elif args.command == "publish-shared":
-            receipt = publish_shared(args.source, args.share, args.name, args.work)
+            raise RuntimeError("QC_MODULE_REMOVED")
         else:
             receipt = restore_generated(args.source, args.task, args.result, args.destination,
                                         confirmed=args.confirm_generated_version)

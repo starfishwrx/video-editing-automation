@@ -1,5 +1,7 @@
 # RFC — 架构与关键设计决策
 
+> 纸卫查表新单使用 [轻量独立审片](adr/0030-lean-review.md)。正式单先 local 审片，授权后用 ship 发货。旧模型、数字判定和恢复入口不适用于新单。
+
 按 [ADR 0028](adr/0028-terra-review.md) 将纸卫新稿的制作、媒体准备与独立审片分开限流。
 
 本文记录已经定案、后续 agent 不应重新争论的边界。实现细节见 `docs/architecture.md` 与 `docs/subsystems/`；决策背景、状态及证据见 [ADR 索引](adr/README.md)。

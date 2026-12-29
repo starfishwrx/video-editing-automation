@@ -1,5 +1,7 @@
 # 逐句画面与独立质检
 
+> 纸卫查表新单使用 [轻量独立审片](../adr/0030-lean-review.md)。正式单先 local 审片，授权后用 ship 发货。旧模型、数字判定和恢复入口不适用于新单。
+
 按[剪辑清单](../../packages/video-v1.7.0/doubao-jianying-orchestrator/references/edit_plan.md)记录对应口播、已确认原片与时间窗。禁止自动扩展到商品目录或对整库逐条发起识别。
 
 - `vision/source_review.py` 对点名原片按解码时间戳取帧。`vision/window_catalog.py` 记录动作、结果和不确定处。缓存命中不能代替成稿检查。

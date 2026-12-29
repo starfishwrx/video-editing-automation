@@ -170,8 +170,8 @@ def _media_probe(path: Path, kind: str, ffprobe: str, commands: _MediaCommands |
             raise ValueError("CATALOG_ROTATED_MATERIAL_SIZE_MISMATCH:" + str(path))
     duration = streams[0].get("duration")
     if not duration and kind == "video":
-        from tools.acceptance.catalog_cut_qc import _source_timing
-        duration = _source_timing(str(path), pe.file_hash(path), ffprobe).duration
+        from tools.acceptance.media_timing import source_timing
+        duration = source_timing(str(path), pe.file_hash(path), ffprobe).duration
     if not duration:
         duration = (payload.get("format") or {}).get("duration")
     duration = float(duration)
@@ -482,5 +482,5 @@ def windows_check(task: dict, draft: Path, *, ffprobe: str | None = None) -> dic
 
 
 def qc_status(report: dict, *, draft: Path, task: dict, report_dir: Path) -> str:
-    from tools.acceptance import catalog_cut_qc
-    return catalog_cut_qc.report_status(report, draft=draft, task=task, report_dir=report_dir)
+    from tools.acceptance import lean_review
+    return lean_review.report_status(report, draft=draft, task=task, report_dir=report_dir)

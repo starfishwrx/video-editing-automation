@@ -133,6 +133,16 @@ def robocopy(src, dst):
 
 
 def _ship_staged(args, root, original_source=None, original_identity=None):
+    if args.style == 'unc' and not args.skip_dist:
+        try:
+            from tools.acceptance.delivery_gate import authorize_source
+            if not getattr(args, "task_dir", None) or original_source is None:
+                raise ValueError('DELIVERY_TASK_REQUIRED')
+            authorize_source(args.task_dir, original_source)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log(json.dumps({'status': 'BLOCKED', 'reason': str(exc),
+                            'formal_delivery_allowed': False}, ensure_ascii=False))
+            return 11
     try:
         require_ship_dependencies(PIPE_ROOT)
         from tools.draft_delivery import delivery_paths, publish_tree, verify_shared, verify_shared_tree
@@ -216,7 +226,18 @@ def main():
     ap.add_argument('--skip-dist', action='store_true')
     ap.add_argument('--work', type=Path, help='new private delivery evidence directory')
     ap.add_argument('--delivery-path', type=Path, help='optional relative NAS draft path')
+    ap.add_argument('--task-dir', type=Path, help='current task directory for formal delivery')
     args = ap.parse_args()
+    if args.style == 'unc' and not args.skip_dist:
+        try:
+            from tools.acceptance.delivery_gate import authorize_source
+            if not args.task_dir:
+                raise ValueError('DELIVERY_TASK_REQUIRED')
+            authorize_source(args.task_dir, Path(args.draft))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log(json.dumps({'status': 'BLOCKED', 'reason': str(exc),
+                            'formal_delivery_allowed': False}, ensure_ascii=False))
+            return 11
     try:
         require_ship_dependencies(PIPE_ROOT)
         from tools.draft_delivery import collect_delivery_stage, delivery_paths

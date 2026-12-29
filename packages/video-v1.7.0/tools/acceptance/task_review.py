@@ -27,61 +27,35 @@ def evaluate_task(task_dir: pathlib.Path, task: dict, drafts: list[str],
                    files_verified=bool(checks) and all(c["ok"] for c in checks), checks=checks)
     package_path = eval_dir / ("package-" + identity["sha256"] + ".json")
     pe.write_once(package_path, package)
-    output_by_name = {path.name: path for path in outputs}
-    report_rows = list(qc_reports) if isinstance(qc_reports, list) else []
-    qc_files = [pathlib.Path(str(row.get("report") or "")) if isinstance(row, dict)
-                else pathlib.Path("") for row in report_rows]
-    qc_payloads = [read_json(path) if path.is_file() else {} for path in qc_files]
-    qc_payloads = [row if isinstance(row, dict) else {} for row in qc_payloads]
-    catalog = "catalog_draft" in task
-    statuses = []
-    seen_drafts = set()
-    qc_identity_valid = len(report_rows) == len(outputs) and bool(outputs)
-    for ref, report, path in zip(report_rows, qc_payloads, qc_files):
-        draft_name = ref.get("draft") if isinstance(ref, dict) else None
-        target = output_by_name.get(str(draft_name))
-        if catalog and target is not None:
-            from tools.acceptance import catalog_draft as catalog_intake
-            try:
-                status = catalog_intake.qc_status(report, draft=target, task=task, report_dir=path.parent)
-                identity_ok = status in {"PASS", "FAIL"}
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-                status, identity_ok = "UNCERTIFIED", False
-        else:
-            status = pe.visual_qc_contract.report_status(report)
-            identity_ok = bool(target is not None and pe.visual_qc_contract.report_matches_draft(report, target))
-        statuses.append(status)
-        if target is None or str(draft_name) in seen_drafts or not identity_ok:
-            qc_identity_valid = False
-        if target is not None:
-            seen_drafts.add(str(draft_name))
-    qc_identity_valid = qc_identity_valid and len(seen_drafts) == len(outputs)
-    qc_status = ("FAIL" if "FAIL" in statuses else
-                 "PASS_WITH_DEGRADED" if statuses and len(statuses) == len(drafts)
-                 and qc_identity_valid
-                 and all(s in {"PASS", "PASS_WITH_DEGRADED"} for s in statuses)
-                 and "PASS_WITH_DEGRADED" in statuses else
-                 "PASS" if len(statuses) == len(drafts) and statuses and qc_identity_valid
-                 and all(s == "PASS" for s in statuses)
-                 else "UNCERTIFIED")
-    contract_status = ("VALIDATED" if catalog and qc_identity_valid and statuses
-                       and all(s in {"PASS", "FAIL"} for s in statuses) else
-                       "VALIDATED" if not catalog and len(qc_payloads) == len(drafts) and qc_payloads and qc_identity_valid
-                       and all(isinstance(row.get("response_contract"), dict)
-                               and row["response_contract"].get("status") == "VALIDATED"
-                               and status in {"PASS", "PASS_WITH_DEGRADED", "FAIL"}
-                               for row, status in zip(qc_payloads, statuses)) else "UNCERTIFIED")
-    if catalog:
-        from tools.acceptance.catalog_cut_qc import selected_schema
-    qc = dict(binding, qc_status=qc_status, contract_status=contract_status,
-              response_version=(selected_schema(task) if catalog else qc_payloads[0].get("response_contract", {}).get("version")
-                                if qc_payloads and len({r.get("response_contract", {}).get("version") for r in qc_payloads}) == 1
-                                else "MIXED_OR_MISSING"),
-              status="FAIL" if qc_status == "FAIL" else "PASS" if qc_status in {"PASS", "PASS_WITH_DEGRADED"} else "UNCERTIFIED",
-              reports=[{"path": str(p), "sha256": pe.file_hash(p)} for p in qc_files if p.is_file()])
+    proof_map = {"DRAFT-PACKAGE": package_path}
+    # Evaluate only the new review that is bound to the active task and draft.
+    from . import delivery_gate
+    refs = qc_reports if isinstance(qc_reports, list) else []
+    done = {"record_id": task.get("record_id"), "run_id": frozen["run_id"],
+            "drafts": drafts, "qc_reports": refs}
+    try:
+        if pe.read(task_dir / "eval" / "active_contract.json") != frozen:
+            raise ValueError("ACTIVE_CONTRACT_CHANGED")
+        statuses = delivery_gate.qc_statuses(task_dir, done, draft_root, task=task)
+    except (OSError, ValueError, KeyError, TypeError):
+        statuses = ["UNCERTIFIED"]
+    identity_valid = len(statuses) == len(drafts) and all(s in {"PASS", "FAIL"} for s in statuses)
+    status = ("FAIL" if "FAIL" in statuses else "PASS" if identity_valid and statuses
+              and all(s == "PASS" for s in statuses) else "UNCERTIFIED")
+    report_paths = [pathlib.Path(ref["report"]) for ref in refs
+                    if isinstance(ref, dict) and isinstance(ref.get("report"), str)]
+    report_proofs = []
+    if identity_valid:
+        try:
+            report_proofs = [{"path": str(path), "sha256": pe.file_hash(path)} for path in report_paths]
+        except OSError:
+            status, identity_valid, report_proofs = "UNCERTIFIED", False, []
+    qc = dict(binding, qc_status=status,
+              contract_status="VALIDATED" if identity_valid else "UNCERTIFIED",
+              response_version="lean_review", status=status, reports=report_proofs)
     qc_path = eval_dir / ("qc-" + pe.digest(qc) + ".json")
     pe.write_once(qc_path, qc)
-    proof_map = {"DRAFT-PACKAGE": package_path, "VISUAL-QC": qc_path}
+    proof_map["VISUAL-QC"] = qc_path
     try:
         runtime = pe.runtime_identity(runtime_root)
     except (OSError, ValueError, KeyError) as exc:
